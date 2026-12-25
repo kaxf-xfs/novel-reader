@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  @font-face { font-family: 'CangErJinKai04'; src: url('../../assets/fonts/CangEr-JinKai04.ttf'); }
+  html { margin: 0; background: #000; }
+  /* 固定成一台 390×844 的手机；transform 让弹层（position: fixed）也以它为边界。 */
+  body { margin: 0; width: 390px; height: 844px; overflow: hidden; transform: translateZ(0); position: relative;
+         font-family: "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; -webkit-font-smoothing: antialiased; }
+  #root { display: flex; flex-direction: column; width: 390px; height: 844px; }
+</style>
+</head>
+<body><div id="root"></div><script src="./out/bundle.js"></script></body>
+</html>

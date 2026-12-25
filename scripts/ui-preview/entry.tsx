@@ -1,0 +1,272 @@
+// 界面预览入口：按 location.hash 渲染一个场景，给无头浏览器截图用（用法见 README.md）。
+// 所有示例文字都是为截图现写的，不是任何一本真实小说的内容。
+// 这个目录不参与 App 打包，也不在 tsc 的检查范围内（tsconfig 的 exclude）。
+import { Buffer } from 'buffer';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createRoot } from 'react-dom/client';
+import { ScrollView, View } from 'react-native';
+
+import { EMPTY_PACE, recordAdvance } from '../../src/lib/atlas/pace';
+import { savePace } from '../../src/lib/atlas/paceStore';
+import type { AtlasChapter } from '../../src/lib/atlas/sections';
+import { InMemoryBookRepository, type Bookmark } from '../../src/lib/import/repository';
+import type { ThemeId } from '../../src/lib/settings/settings';
+import { InMemorySettingsGateway } from '../../src/lib/settings/store';
+import { computeReaderStyles } from '../../src/lib/settings/styles';
+import { BookAtlas } from '../../src/reader/atlas/BookAtlas';
+import { ProgressJumpSheet } from '../../src/reader/ProgressJumpSheet';
+import { TypesetBlock } from '../../src/reader/typeset/TypesetBlock';
+import { ReaderScreen } from '../../src/screens/ReaderScreen';
+import { AiConfigProvider } from '../../src/settings/AiConfigContext';
+import { ReaderSettingsSheet } from '../../src/settings/ReaderSettingsSheet';
+import { SettingsProvider, useSettings } from '../../src/settings/SettingsContext';
+import { FakeFileGateway, seedReader } from '../../src/test-utils/fakes';
+
+(globalThis as unknown as { Buffer: typeof Buffer }).Buffer = Buffer;
+
+const CH12 = [
+  '雨是后半夜落下来的。起初只有檐角几声，像谁在暗处数着铜钱，不多时便连成了一片。',
+  '沈砚把灯芯拨亮了些，抬头道:"你方才说,那柄剑不在藏锋阁?"',
+  '“不在。”老者把斗笠搁在门边，声音压得很低，“三日前就有人取走了，留下的只是个空匣子......”',
+  '所谓“藏锋阁”，不过是山门后一间不起眼的石屋。可屋里那只空匣，沈砚是亲眼见过的。',
+  '※　　　　　　※　　　　　　※',
+  '更多精校小说尽在某某书屋下载：www.example-books.com',
+  '天亮时雨还没停.',
+  '"师兄!"少女提着裙角从回廊那头跑来,"掌门让你即刻去前殿──他说,有客自北边来."',
+  '沈砚应了一声，却没有动。他望着檐下垂落的雨线，忽然想起师父说过的话：',
+  '“剑在匣中，是器；剑在心里，才是命。”',
+  '他把这句话在心里默念了一遍，才转身往前殿走去。回廊尽头的铜铃被风吹得轻响，一声，又一声。',
+].join('\n');
+
+const CH13 = [
+  '前殿里只点了两盏灯。',
+  '来客坐在下首，一身灰布长衫，膝上横着一只狭长的木匣。见沈砚进来，他并不起身，只是笑了笑。',
+  '“沈少侠，久仰。”',
+  '“阁下是？”',
+  '“一个送东西的人。”那人把木匣往前推了半尺，“有人托我把它带回来，物归原主。”',
+].join('\n');
+
+const BOOK = [
+  { title: '第十二章 夜雨听剑', body: CH12 },
+  { title: '第十三章 北来之客', body: CH13 },
+  { title: '第十四章 匣中', body: '匣子打开的时候，殿里的灯暗了一瞬。' },
+];
+
+/** 卷首：卷标题自己是一条记录，后面跟着这一卷的第一章。 */
+const VOLUME_BOOK = [
+  { title: '第二卷 初入江湖', body: '山门之外，才是江湖。' },
+  {
+    title: '第一百一十九章 渡口',
+    body: [
+      '船是黄昏时靠岸的。',
+      '“客官，往南还是往北？”船家把缆绳绕了两圈，头也不抬。',
+      '沈砚望着对岸的灯火，没有立刻回答。',
+    ].join('\n'),
+  },
+  { title: '第一百二十章', body: ['这一章没有名字。', '“有些事，不必有名字。”'].join('\n') },
+];
+
+function Provider({ theme, extra, children }: { theme: ThemeId; extra?: object; children: ReactNode }) {
+  const gateway = useMemo(() => new InMemorySettingsGateway(), []);
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    void gateway.write(JSON.stringify({ themeId: theme, ...extra })).then(() => setReady(true));
+  }, [gateway, theme, extra]);
+  if (!ready) return null;
+  return <SettingsProvider gateway={gateway}>{children}</SettingsProvider>;
+}
+
+function ReaderScene({ chapter = 0, volume = false }: { chapter?: number; volume?: boolean }) {
+  const [deps, setDeps] = useState<{ repo: InMemoryBookRepository; fs: FakeFileGateway } | null>(null);
+  useEffect(() => {
+    const repo = new InMemoryBookRepository();
+    const fs = new FakeFileGateway();
+    void seedReader(repo, fs, { bookId: 'demo', title: '长夜听剑录', chapters: volume ? VOLUME_BOOK : BOOK, progressChapterIndex: chapter }).then(() =>
+      setDeps({ repo, fs }),
+    );
+  }, [chapter, volume]);
+  const aiGateway = useMemo(() => new InMemorySettingsGateway(), []);
+  if (!deps) return null;
+  return (
+    <AiConfigProvider gateway={aiGateway}>
+      <ReaderScreen repo={deps.repo} fs={deps.fs} bookId="demo" onBack={() => {}} />
+    </AiConfigProvider>
+  );
+}
+
+/** 排版面板背后垫的一页正文（直接用精排块渲染，看开关的效果）。 */
+function PageBehind() {
+  const { settings } = useSettings();
+  const rs = useMemo(() => computeReaderStyles(settings), [settings]);
+  const options = { layout: settings.typesetLayout, dialogue: settings.typesetDialogue, cleanup: settings.typesetCleanup };
+  const blocks = [BOOK[0].title, ...CH12.split('\n')];
+  return (
+    <ScrollView style={{ flex: 1, backgroundColor: rs.theme.background }} contentContainerStyle={{ paddingHorizontal: 24, paddingTop: 30 }}>
+      {blocks.map((t, i) => (
+        <TypesetBlock key={i} text={t} isTitle={i === 0} rs={rs} options={options} highlightTerm={null} />
+      ))}
+    </ScrollView>
+  );
+}
+
+// ── 全书地图用的假书：11 卷、2,463 章，章节长短用固定种子生成 ─────────────
+function rng(seed: number) {
+  let s = seed;
+  return () => {
+    s = (s * 1664525 + 1013904223) % 4294967296;
+    return s / 4294967296;
+  };
+}
+
+const VOLUMES: Array<[string, number]> = [
+  ['第一卷 山门旧事', 118],
+  ['第二卷 初入江湖', 204],
+  ['第三卷 北境风雪', 263],
+  ['第四卷 藏锋', 187],
+  ['第五卷 群峰会', 240],
+  ['第六卷 南渡', 310],
+  ['第七卷 故人', 152],
+  ['第八卷 长夜', 278],
+  ['第九卷 问剑', 221],
+  ['第十卷 归墟', 196],
+  ['第十一卷 听雨', 294],
+];
+const NAMES = ['夜雨听剑', '北来之客', '匣中', '故人书', '山门雪', '渡口', '旧约', '孤灯', '问路', '归人', '一剑', '风起'];
+
+function volumeBook(): AtlasChapter[] {
+  const rand = rng(7);
+  const out: AtlasChapter[] = [];
+  let cursor = 0;
+  const push = (title: string, level: 0 | 1, bytes: number) => {
+    out.push({ index: out.length, title, level, byteStart: cursor, byteEnd: cursor + bytes });
+    cursor += bytes;
+  };
+  let n = 0;
+  for (const [vol, count] of VOLUMES) {
+    push(vol, 0, 60);
+    for (let i = 1; i < count; i++) {
+      n += 1;
+      const r = rand();
+      const bytes = r < 0.12 ? 3600 + rand() * 1500 : r > 0.9 ? 17000 + rand() * 9000 : 8200 + rand() * 3800;
+      push(`第${n}章 ${NAMES[n % NAMES.length]}`, 1, Math.round(bytes));
+    }
+  }
+  return out;
+}
+
+function flatBook(): AtlasChapter[] {
+  const rand = rng(11);
+  const out: AtlasChapter[] = [];
+  let cursor = 0;
+  for (let i = 0; i < 1591; i++) {
+    const bytes = Math.round(rand() > 0.9 ? 15000 + rand() * 6000 : 7000 + rand() * 3500);
+    out.push({ index: i, title: `第${i + 1}章 ${NAMES[i % NAMES.length]}`, level: 1, byteStart: cursor, byteEnd: cursor + bytes });
+    cursor += bytes;
+  }
+  return out;
+}
+
+const NOW = new Date(2026, 11, 24, 22, 30, 0).getTime();
+
+function AtlasScene({ flat, select, noPace, top }: { flat?: boolean; select?: number; noPace?: boolean; top?: boolean }) {
+  const chapters = useMemo(() => (flat ? flatBook() : volumeBook()), [flat]);
+  const current = flat ? 842 : top ? 61 : 118 + 204 + 263 + 73;
+  const [gateway, setGateway] = useState<InMemorySettingsGateway | null>(null);
+  useEffect(() => {
+    const g = new InMemorySettingsGateway();
+    let pace = EMPTY_PACE;
+    if (!noPace) {
+      // 近 7 天每天读二十来章，每章三千多字用四分钟左右。
+      for (let d = 0; d < 7; d++) {
+        for (let i = 0; i < 18 + (d % 3) * 4; i++) {
+          pace = recordAdvance(pace, { chars: 3300, elapsedMs: 4.1 * 60_000, now: NOW - d * 86_400_000 - i * 60_000 });
+        }
+      }
+    }
+    void savePace(g, pace).then(() => setGateway(g));
+  }, [noPace]);
+  const bookmarks: Bookmark[] = [current - 61, current - 40, current - 12, current + 30].map((c, i) => ({
+    id: `b${i}`, bookId: 'demo', chapterIndex: c, blockIndex: 3, snippet: '', createdAt: NOW,
+  }));
+  const repo = useMemo(() => ({ listBookmarks: async () => bookmarks }), []);
+
+  // 需要「预览别的章」的截图时，等地图渲染出来后在天际线上点一下。
+  useEffect(() => {
+    if (select == null || !gateway) return;
+    const timer = setTimeout(() => {
+      const el = document.querySelector('[data-testid^="atlas-skyline-"]') as HTMLElement | null;
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      const x = r.left + (select % 34) * 10 + 3;
+      const y = r.top + Math.floor(select / 34) * 29 + 6;
+      const opts = { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 };
+      el.dispatchEvent(new MouseEvent('mousedown', opts));
+      el.dispatchEvent(new MouseEvent('mouseup', opts));
+    }, 600);
+    return () => clearTimeout(timer);
+  }, [select, gateway]);
+
+  if (!gateway) return null;
+  return (
+    <BookAtlas
+      visible
+      onClose={() => {}}
+      onJump={() => {}}
+      repo={repo}
+      bookId="demo"
+      bookTitle={flat ? '北荒纪事' : '长夜听剑录'}
+      chapters={chapters}
+      currentChapterIndex={current}
+      getChapterFraction={() => 0.35}
+      paceGateway={gateway}
+      now={() => NOW}
+    />
+  );
+}
+
+function JumpScene() {
+  const toc = BOOK.map((c, i) => ({ index: i, title: c.title }));
+  return (
+    <View style={{ flex: 1 }}>
+      <PageBehind />
+      <ProgressJumpSheet visible chapters={toc} currentIndex={1} onJump={() => {}} onClose={() => {}} onOpenAtlas={() => {}} />
+    </View>
+  );
+}
+
+function SettingsScene() {
+  return (
+    <View style={{ flex: 1 }}>
+      <PageBehind />
+      <ReaderSettingsSheet visible onClose={() => {}} />
+    </View>
+  );
+}
+
+const OFF = { typesetLayout: false, typesetDialogue: false, typesetCleanup: false };
+
+function App() {
+  const [scene, themeRaw, arg] = location.hash.replace('#', '').split('-');
+  const theme = (themeRaw || 'dark') as ThemeId;
+  const font = arg === 'kai' ? { fontId: 'cangEr' } : {};
+  switch (scene) {
+    case 'reader':
+      return <Provider theme={theme} extra={font}><ReaderScene volume={arg === 'vol'} /></Provider>;
+    case 'readeroff':
+      return <Provider theme={theme} extra={{ ...OFF, ...font }}><ReaderScene /></Provider>;
+    case 'page':
+      return <Provider theme={theme} extra={font}><PageBehind /></Provider>;
+    case 'atlas':
+      return <Provider theme={theme}><AtlasScene select={arg === 'pick' ? 40 : undefined} noPace={arg === 'nopace'} top={arg === 'top' || arg === 'nopace'} /></Provider>;
+    case 'atlasflat':
+      return <Provider theme={theme}><AtlasScene flat /></Provider>;
+    case 'jump':
+      return <Provider theme={theme}><JumpScene /></Provider>;
+    case 'settings':
+      return <Provider theme={theme}><SettingsScene /></Provider>;
+    default:
+      return null;
+  }
+}
+
+createRoot(document.getElementById('root')!).render(<App />);

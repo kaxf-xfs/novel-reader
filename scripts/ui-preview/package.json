@@ -1,0 +1,16 @@
+{
+  "name": "novel-reader-ui-preview",
+  "private": true,
+  "version": "0.0.0",
+  "description": "把阅读器的界面打成网页、用无头浏览器截手机尺寸图。只在开发机上用，不参与 App 打包。",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "buffer": "^6.0.3",
+    "esbuild": "^0.25.0",
+    "react": "19.2.3",
+    "react-dom": "19.2.3",
+    "react-native-web": "~0.21.0"
+  }
+}
