@@ -12,7 +12,15 @@ import type { ChatMessage } from './client';
 import type { SummarizeFn } from './summarize';
 
 const EXTRACT_SYS =
-  '从问题中提取用于检索的关键词与人名/别名，只输出词，用逗号分隔，不要解释。';
+  '从问题中提取用于检索的关键词与人名/别名，只输出词，用逗号分隔，不要解释。' +
+  '优先专有名词（人名、别名、地名、门派、物品、功法、事件名）；不要输出「主角」「关系」「后来」这类到处都有的泛词。' +
+  '如果问题里有「他/她/那个人/这件事」之类的指代，请结合【上一轮对话】把指代的名字写出来。';
+
+/** 追问时给扩词用的上一轮问答（让「那他后来呢」能检索到具体的人）。 */
+export interface QueryHistoryTurn {
+  question: string;
+  answer: string;
+}
 
 /** 宽松解析 LLM 扩词输出：去序号前缀、去纯数字、去空、去重、cap。 */
 function parseTerms(raw: string): string[] {
@@ -48,10 +56,14 @@ export async function extractQueryTerms(
   deps: { chat: SummarizeFn },
   question: string,
   signal?: AbortSignal,
+  previous?: QueryHistoryTurn | null,
 ): Promise<string[]> {
+  const user = previous
+    ? `【上一轮对话】\n读者：${previous.question}\n助手：${previous.answer.slice(0, 400)}\n\n【问题】${question}`
+    : question;
   const messages: ChatMessage[] = [
     { role: 'system', content: EXTRACT_SYS },
-    { role: 'user', content: question },
+    { role: 'user', content: user },
   ];
   try {
     const raw = await deps.chat(messages, signal);
@@ -123,4 +135,93 @@ export async function retrieveRelevantPassages(
     }
   }
   return out;
+}
+
+export interface ScannedPassage {
+  chapterIdx: number;
+  blockIndex: number;
+  text: string;
+  /** 这一段命中了几个不同的检索词（越多越相关）。 */
+  score: number;
+}
+
+/**
+ * 不依赖摘要的原文检索：从 cutoff 往回逐章读「已读」原文，找含检索词的段落。
+ *
+ * 为什么需要它：章小结要先花一轮模型调用才有；一本已经读到几百章、却从没整理过的长篇，
+ * 不该让读者先等全书整理完才能问「墨大夫是谁」。这条路只读本地文件，立刻可用。
+ *
+ * 防剧透：只读 idx ≤ cutoff 的章（循环上界就是 cutoff，另有逐条断言兜底）。
+ * 有界：最多扫 maxChapters 章、最多花 budgetMs 毫秒（15–20MB 的长篇不会卡住提问）；
+ * 从最近读过的章往回扫，所以预算不够时丢的是最久远的部分。
+ * 选段：按「命中不同检索词的个数」降序，同分取更近的章；输出按章节顺序排。
+ */
+export async function scanReadPassages(
+  deps: { fs: FileGateway; now?: () => number },
+  params: {
+    book: BookRecord;
+    chapters: ChapterRecord[];
+    terms: string[];
+    cutoff: number;
+    /** 已经由别的途径取过原文的章，跳过不重复读。 */
+    skipIdx?: Iterable<number>;
+    maxBlocks?: number;
+    maxChapters?: number;
+    budgetMs?: number;
+    signal?: AbortSignal;
+  },
+): Promise<{ passages: ScannedPassage[]; scannedChapters: number; exhausted: boolean }> {
+  const { fs } = deps;
+  const now = deps.now ?? Date.now;
+  const { book, chapters, cutoff, maxBlocks = 12, maxChapters = 4000, budgetMs = 2500, signal } = params;
+  // 单字词在原文里到处都是，只会带来噪音。
+  const terms = Array.from(new Set(params.terms.map((t) => t.trim()).filter((t) => t.length >= 2)));
+  const skip = new Set(params.skipIdx ?? []);
+  const last = Math.min(cutoff, chapters.length - 1);
+  if (terms.length === 0 || last < 0) return { passages: [], scannedChapters: 0, exhausted: true };
+
+  const started = now();
+  const found: ScannedPassage[] = [];
+  let scanned = 0;
+  let exhausted = true;
+  for (let i = last; i >= 0; i--) {
+    if (signal?.aborted) break;
+    if (scanned >= maxChapters || now() - started > budgetMs) {
+      exhausted = false;
+      break;
+    }
+    if (skip.has(i)) continue;
+    const chapter = chapters[i];
+    if (!chapter || chapter.index > cutoff) continue; // 防剧透兜底
+    const raw = await readChapterText(fs, book.normalizedPath, chapter); // i ≤ cutoff → spoiler-safe
+    scanned += 1;
+    // 先整章粗筛：一个词都不含就不用切段。
+    if (!terms.some((t) => raw.includes(t))) continue;
+    const blocks = splitBlocks(raw);
+    for (let bi = 1; bi < blocks.length; bi++) {
+      const block = blocks[bi];
+      let score = 0;
+      let firstHit: string | null = null;
+      for (const t of terms) {
+        if (block.includes(t)) {
+          score += 1;
+          if (!firstHit) firstHit = t;
+        }
+      }
+      if (!firstHit) continue;
+      found.push({
+        chapterIdx: chapter.index,
+        blockIndex: bi,
+        text: makeSearchSnippet(block, firstHit, { before: 80, after: 200 }),
+        score,
+      });
+    }
+  }
+
+  const picked = found
+    .sort((a, b) => b.score - a.score || b.chapterIdx - a.chapterIdx || a.blockIndex - b.blockIndex)
+    .slice(0, maxBlocks)
+    .filter((p) => p.chapterIdx <= cutoff)
+    .sort((a, b) => a.chapterIdx - b.chapterIdx || a.blockIndex - b.blockIndex);
+  return { passages: picked, scannedChapters: scanned, exhausted };
 }
