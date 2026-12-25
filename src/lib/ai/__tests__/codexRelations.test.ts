@@ -1,5 +1,5 @@
 import type { Character, Relation } from '../codex';
-import { buildGroupedRoster, egoNetwork, isTreeKind, primaryGroup, UNGROUPED } from '../codexRelations';
+import { buildGroupedRoster, egoNetwork, isTreeKind, neighborRelations, primaryGroup, UNGROUPED } from '../codexRelations';
 
 function char(over: Partial<Character>): Character {
   return { name: 'X', aliases: [], identity: [], groups: [], firstChapterIdx: 0, ...over };
@@ -138,6 +138,103 @@ describe('egoNetwork', () => {
     const relations: Relation[] = [{ from: 'A', to: 'B', kind: '师徒', idx: 1 }];
     const { edges } = egoNetwork('A', characters, relations, { width: 200, height: 200 });
     expect(edges).toHaveLength(1);
-    expect(edges[0].kind).toBe('师徒');
+    expect(edges[0].kinds).toEqual(['师徒']);
+    expect(edges[0].to).toBe('B');
+  });
+});
+
+describe('egoNetwork — aggregation and layout (polish)', () => {
+  it('merges multiple relations with the same neighbor into one node and one edge', () => {
+    const characters = [char({ name: 'A' }), char({ name: 'B' })];
+    const relations: Relation[] = [
+      { from: 'A', to: 'B', kind: '师徒', idx: 1 },
+      { from: 'B', to: 'A', kind: '仇敌', idx: 2 },
+      { from: 'A', to: 'B', kind: '师徒', idx: 3 },
+    ];
+    const { nodes, edges, hiddenCount } = egoNetwork('A', characters, relations, { width: 300, height: 240 });
+    expect(nodes.map((n) => n.name)).toEqual(['A', 'B']);
+    expect(edges).toHaveLength(1);
+    expect(edges[0].kinds).toEqual(['师徒', '仇敌']);
+    expect(hiddenCount).toBe(0);
+  });
+
+  it('starts at 12 o-clock and keeps every node inside the box with margins', () => {
+    const characters = [char({ name: 'A' }), ...Array.from({ length: 6 }, (_, i) => char({ name: `N${i}` }))];
+    const relations: Relation[] = Array.from({ length: 6 }, (_, i) => ({ from: 'A', to: `N${i}`, kind: 'k', idx: i }));
+    const { nodes } = egoNetwork('A', characters, relations, { width: 320, height: 260 });
+    const first = nodes[1];
+    expect(first.x).toBeCloseTo(160, 5);
+    expect(first.y).toBeLessThan(130);
+    for (const n of nodes) {
+      expect(n.x).toBeGreaterThanOrEqual(30);
+      expect(n.x).toBeLessThanOrEqual(290);
+      expect(n.y).toBeGreaterThanOrEqual(10);
+      expect(n.y).toBeLessThanOrEqual(260 - 30);
+    }
+  });
+
+  it('keeps the more important neighbors over the cap and reports hiddenCount', () => {
+    const characters = [
+      char({ name: 'F' }),
+      ...Array.from({ length: 10 }, (_, i) => char({ name: `N${i}` })),
+    ];
+    const relations: Relation[] = [
+      ...Array.from({ length: 10 }, (_, i) => ({ from: 'F', to: `N${i}`, kind: 'k', idx: i })),
+      // N9 有很多别的关系 => 更重要
+      ...Array.from({ length: 5 }, (_, i) => ({ from: 'N9', to: `N${i}`, kind: 'x', idx: i })),
+    ];
+    const { nodes, hiddenCount } = egoNetwork('F', characters, relations, { width: 320, height: 280 });
+    expect(nodes).toHaveLength(9);
+    expect(hiddenCount).toBe(2);
+    expect(nodes.some((n) => n.name === 'N9')).toBe(true);
+  });
+
+  it('ignores neighbors that are not in the character list', () => {
+    const characters = [char({ name: 'A' })];
+    const relations: Relation[] = [{ from: 'A', to: '幽灵', kind: 'k', idx: 1 }];
+    expect(egoNetwork('A', characters, relations, { width: 200, height: 200 }).nodes).toHaveLength(1);
+  });
+});
+
+describe('neighborRelations', () => {
+  it('aggregates kinds per neighbor, deduped, in first-seen order', () => {
+    const characters = [char({ name: 'A' }), char({ name: 'B' }), char({ name: 'C' })];
+    const relations: Relation[] = [
+      { from: 'A', to: 'B', kind: '师徒', idx: 1 },
+      { from: 'C', to: 'A', kind: '结盟', idx: 1 },
+      { from: 'B', to: 'A', kind: '仇敌', idx: 1 },
+      { from: 'B', to: 'C', kind: '无关', idx: 1 },
+    ];
+    expect(neighborRelations('A', characters, relations)).toEqual([
+      { name: 'B', kinds: ['师徒', '仇敌'] },
+      { name: 'C', kinds: ['结盟'] },
+    ]);
+  });
+});
+
+describe('buildGroupedRoster — ordering', () => {
+  it('sorts larger groups first and UNGROUPED last', () => {
+    const characters = [
+      char({ name: 'a' }),
+      char({ name: 'b', groups: [{ name: '小门', idx: 1 }] }),
+      char({ name: 'c', groups: [{ name: '大门', idx: 1 }] }),
+      char({ name: 'd', groups: [{ name: '大门', idx: 1 }] }),
+      char({ name: 'e' }),
+      char({ name: 'f' }),
+    ];
+    expect(buildGroupedRoster(characters, []).map((s) => s.group)).toEqual(['大门', '小门', UNGROUPED]);
+  });
+
+  it('does not duplicate chips when the same relation exists in both directions', () => {
+    const characters = [
+      char({ name: 'A', groups: [{ name: 'G1', idx: 1 }] }),
+      char({ name: 'B', groups: [{ name: 'G2', idx: 1 }] }),
+    ];
+    const relations: Relation[] = [
+      { from: 'A', to: 'B', kind: '仇敌', idx: 1 },
+      { from: 'B', to: 'A', kind: '仇敌', idx: 2 },
+    ];
+    const a = buildGroupedRoster(characters, relations).flatMap((s) => s.nodes).find((n) => n.name === 'A')!;
+    expect(a.chips).toHaveLength(1);
   });
 });

@@ -30,6 +30,11 @@ function codexWith(over: Partial<Codex>): Codex {
   return { ...EMPTY_CODEX, ...over };
 }
 
+/** 已经整理出一点内容的图鉴（「整理到当前进度」只在这种情况下出现在顶部；全空时页面中间另有「开始整理」）。 */
+const SOME_CODEX: Codex = codexWith({
+  characters: [{ name: '张三', aliases: [], identity: [{ text: '少年侠客', idx: 0 }], groups: [], firstChapterIdx: 0 }],
+});
+
 describe('CodexModal', () => {
   it('shows the config gate when not configured', async () => {
     const onOpenSettings = jest.fn();
@@ -69,7 +74,7 @@ describe('CodexModal', () => {
 
   it('shows the complete-to-progress button when complete=false, and triggers onComplete', async () => {
     const onComplete = jest.fn();
-    const { findByTestId } = renderWithSettings(<CodexModal {...base} complete={false} currentChapterLabel="第四十二章 破阵" onComplete={onComplete} />);
+    const { findByTestId } = renderWithSettings(<CodexModal {...base} codex={SOME_CODEX} complete={false} currentChapterLabel="第四十二章 破阵" onComplete={onComplete} />);
     const btn = await findByTestId('codex-complete');
     expect(btn).toHaveTextContent('第四十二章 破阵', { exact: false });
     fireEvent.press(btn);
@@ -77,7 +82,7 @@ describe('CodexModal', () => {
   });
 
   it('shows the complete-to-progress button label as-is when the chapter title is not of the form "第N章" (e.g. front matter)', async () => {
-    const { findByTestId } = renderWithSettings(<CodexModal {...base} complete={false} currentChapterLabel="楔子" />);
+    const { findByTestId } = renderWithSettings(<CodexModal {...base} codex={SOME_CODEX} complete={false} currentChapterLabel="楔子" />);
     const btn = await findByTestId('codex-complete');
     expect(btn).toHaveTextContent('楔子', { exact: false });
     expect(btn).not.toHaveTextContent('第楔子章', { exact: false });
@@ -87,7 +92,9 @@ describe('CodexModal', () => {
     const onRebuild = jest.fn();
     const { findByTestId, queryByTestId } = renderWithSettings(<CodexModal {...base} versionMismatch onRebuild={onRebuild} />);
     fireEvent.press(await findByTestId('codex-rebuild'));
-    expect(onRebuild).toHaveBeenCalled();
+    expect(onRebuild).not.toHaveBeenCalled(); // 需要二次确认
+    fireEvent.press(await findByTestId('codex-rebuild-confirm'));
+    expect(onRebuild).toHaveBeenCalledTimes(1);
 
     const { queryByTestId: queryNoMismatch } = renderWithSettings(<CodexModal {...base} versionMismatch={false} />);
     expect(queryNoMismatch('codex-rebuild')).toBeNull();
@@ -99,6 +106,7 @@ describe('CodexModal', () => {
       <CodexModal {...base} busy progress={{ done: 3, total: 10 }} error="AI 请求失败，请重试。" onCancel={onCancel} />,
     );
     expect(await findByTestId('codex-progress')).toHaveTextContent('3/10', { exact: false });
+    expect(await findByTestId('codex-error')).toHaveTextContent('AI 请求失败，请重试。');
     fireEvent.press(await findByTestId('codex-cancel'));
     expect(onCancel).toHaveBeenCalled();
     expect(await findByTestId('codex-error')).toHaveStyle({ color: '#d9534f' });
@@ -152,7 +160,7 @@ describe('CodexModal — search and full field display (增量 8.5)', () => {
     };
     const { getByTestId, getByText } = renderWithSettings(<CodexModal {...defaultProps()} codex={codex} />);
     fireEvent.press(getByTestId('codex-character-张三'));
-    expect(getByText('玄天真人')).toBeTruthy();
+    expect(getByText('又名 玄天真人')).toBeTruthy();
     expect(getByText('青云门')).toBeTruthy();
     expect(getByText('初入宗门')).toBeTruthy();
   });
@@ -184,7 +192,7 @@ describe('CodexModal — search and full field display (增量 8.5)', () => {
     };
     const { getByTestId, getByText } = renderWithSettings(<CodexModal {...defaultProps()} codex={codex} />);
     fireEvent.press(getByTestId('codex-tab-terms'));
-    expect(getByText('功法')).toBeTruthy();
+    expect(getByText('功法')).toBeTruthy(); // 分组标题（chip 文案是「功法 1」，不会撞）
     expect(getByText('地理')).toBeTruthy();
   });
 
