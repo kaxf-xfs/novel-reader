@@ -16,8 +16,10 @@
 - 每个 task：worker(sonnet) 走 TDD（先写失败测试→实现→重构）→ reviewer(sonnet) 审阅 → verify 全绿。
 - 逻辑模块（编码/解析/索引/store）用 Jest 严格断言，fixture 用 `reference/example_novels` 的 9 本真实样本。
 - 装机/滚动/排版视觉等由用户真机手动 verify。
+- 界面改动交付前先自己看一眼：`scripts/ui-preview/`（react-native-web + 无头 Chrome）能按 390×844 截阅读页、排版面板、进度面板、全书地图的图，用法见该目录 README。它看得出布局、截断、配色，看不出字体和手势，不能代替真机。
 
 ## 关键约束
 - 大文件（15–20MB txt）**绝不整本进 React state**：导入时一次性建章节索引，阅读时按 offset 滑窗加载。
 - 编码混杂（UTF-8 / UTF-8-BOM / GBK-GB18030），必须自动探测+转码。
 - 竖屏、上下连续滑动阅读；UI 要求简洁现代高级。
+- **段落序号（blockIndex）是基准，显示层不许增删段落**：阅读进度、书签、全文搜索落点、AI 伴读的防剧透边界都按它算。正文的显示加工（精排：`src/lib/typeset`）只能「一个块进、一个节点出」——可以换样式、换标点、不画某一行，不能合并或拆分段落。

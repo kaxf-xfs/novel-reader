@@ -24,6 +24,8 @@ interface ProgressJumpSheetProps {
   currentIndex: number;
   onJump: (index: number) => void;
   onClose: () => void;
+  /** 传了就在滑轨下面多一个「全书地图」入口（见 reader/atlas/BookAtlas）。 */
+  onOpenAtlas?: () => void;
 }
 
 export function ProgressJumpSheet({
@@ -32,6 +34,7 @@ export function ProgressJumpSheet({
   currentIndex,
   onJump,
   onClose,
+  onOpenAtlas,
 }: ProgressJumpSheetProps) {
   const { settings } = useSettings();
   const theme = resolveTheme(settings.themeId);
@@ -112,6 +115,22 @@ export function ProgressJumpSheet({
             />
           </View>
         </View>
+        {onOpenAtlas ? (
+          <Pressable
+            testID="atlas-open"
+            accessibilityRole="button"
+            onPress={onOpenAtlas}
+            style={({ pressed }) => [
+              styles.atlasEntry,
+              { borderColor: theme.border },
+              pressed && styles.atlasEntryPressed,
+            ]}
+          >
+            <Text style={[styles.atlasEntryText, { color: theme.text }]}>全书地图</Text>
+            <Text style={[styles.atlasEntryHint, { color: theme.subtle }]}>各卷篇幅 · 剩余时间</Text>
+            <Text style={[styles.atlasEntryArrow, { color: theme.subtle }]}>›</Text>
+          </Pressable>
+        ) : null}
       </View>
     </Modal>
   );
@@ -140,4 +159,17 @@ const styles = StyleSheet.create({
     marginLeft: -9,
     top: -7,
   },
+  atlasEntry: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    height: 48,
+    marginTop: 6,
+    paddingHorizontal: 16,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  atlasEntryPressed: { opacity: 0.6 },
+  atlasEntryText: { fontSize: 15, fontWeight: '600' },
+  atlasEntryHint: { flex: 1, fontSize: 12.5, marginLeft: 10 },
+  atlasEntryArrow: { fontSize: 20, lineHeight: 22 },
 });
