@@ -45,31 +45,49 @@ import { AiSettingsModal } from '../settings/AiSettingsModal';
 import { TocSheet } from '../reader/TocSheet';
 import { ProgressJumpSheet } from '../reader/ProgressJumpSheet';
 import { BookmarksSheet } from '../reader/BookmarksSheet';
-import { AiPanel, type AiRunParams } from '../reader/AiPanel';
+import { AiPanel, type AiSuggestion } from '../reader/AiPanel';
+import { useAiChat, type AiChatRunParams, type AiChatRunResult } from '../reader/useAiChat';
+import { useCodexSession } from '../reader/useCodexSession';
 import { useReadingSession } from '../reader/useReadingSession';
 import { useAutoSummarize } from '../reader/useAutoSummarize';
 import {
+  backfillAllSummaries,
   buildReadContext,
   buildAskContext,
   askBookMessages,
   storySoFarMessages,
-  characterMessages,
 } from '../lib/ai/companion';
+import type { ChatStore } from '../lib/ai/chatThread';
+import { defaultChatStore } from '../lib/ai/expoChatStore';
+import { getStreamingFetch } from '../lib/ai/streamFetch';
+import { charactersInText } from '../lib/ai/codexPresence';
+import { rankCharacters } from '../lib/ai/codexRank';
 import { isRecapDue, buildResumeRecap, generateRecentRecap } from '../lib/ai/recap';
 import { ResumeRecapCard } from '../reader/ResumeRecapCard';
-import { chatComplete, AiError, type ChatMessage, type ChatResult } from '../lib/ai/client';
+import { chatComplete, chatStream, type ChatMessage, type ChatResult } from '../lib/ai/client';
 import type { SummarizeFn } from '../lib/ai/summarize';
 import { CodexModal } from '../reader/CodexModal';
-import { ensureCodex } from '../lib/ai/ensureCodex';
 import type { PolishChatFn } from '../lib/ai/codexPolish';
-import { codexForCutoff, EMPTY_CODEX, type Codex } from '../lib/ai/codex';
+import { codexForCutoff } from '../lib/ai/codex';
 
 interface ReaderScreenProps {
   repo: BookRepository;
   fs: FileGateway;
   bookId: string;
   onBack: () => void;
+  /** 问书对话的存储；不传就用按书落盘的默认实现（测试里注入内存版）。 */
+  chatStore?: ChatStore;
 }
+
+/** 点了回答里的出处、跳去看原文之前读到的位置。 */
+interface ReturnPoint {
+  chapterIndex: number;
+  blockIndex: number;
+  title: string;
+}
+
+/** 「本章出场」多看一屏：读者眼前正在看的这几段也算。 */
+const PRESENT_LOOKAHEAD_BLOCKS = 10;
 
 interface FlatBlockItem {
   key: string;
@@ -104,7 +122,7 @@ async function loadChapterBlocks(
   }));
 }
 
-export function ReaderScreen({ repo, fs, bookId, onBack }: ReaderScreenProps) {
+export function ReaderScreen({ repo, fs, bookId, onBack, chatStore }: ReaderScreenProps) {
   const { settings } = useSettings();
   const rs = useMemo(() => computeReaderStyles(settings), [settings]);
   const status = useReaderStatus();
@@ -123,13 +141,11 @@ export function ReaderScreen({ repo, fs, bookId, onBack }: ReaderScreenProps) {
   const [showAi, setShowAi] = useState(false);
   const [showAiSettings, setShowAiSettings] = useState(false);
   const [showCodex, setShowCodex] = useState(false);
-  const [codex, setCodex] = useState<Codex>(EMPTY_CODEX);
-  const [codexComplete, setCodexComplete] = useState(false);
-  const [codexVersionMismatch, setCodexVersionMismatch] = useState(false);
-  const [codexBusy, setCodexBusy] = useState(false);
-  const [codexProgress, setCodexProgress] = useState<{ done: number; total: number } | null>(null);
-  const [codexError, setCodexError] = useState<string | null>(null);
-  const codexAbortRef = useRef<AbortController | null>(null);
+  // 图鉴/问书面板只要打开过一次，就把本地缓存的图鉴读进来（建议问题、本章出场都要用）。
+  const [aiDataWanted, setAiDataWanted] = useState(false);
+  const [returnPoint, setReturnPoint] = useState<ReturnPoint | null>(null);
+  const returnPointRef = useRef<ReturnPoint | null>(null);
+  returnPointRef.current = returnPoint;
   const [showRecap, setShowRecap] = useState(false);
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
   const [highlightTerm, setHighlightTerm] = useState<string | null>(null);
@@ -341,10 +357,20 @@ export function ReaderScreen({ repo, fs, bookId, onBack }: ReaderScreenProps) {
       mountedRef.current = false;
       if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
       if (revealTimerRef.current) clearTimeout(revealTimerRef.current);
-      // Abort any in-flight codex extraction so it doesn't keep sending book
-      // text to the AI backend after the reader itself is gone.
-      codexAbortRef.current?.abort();
+      // 读者点出处跳去看了前面的章节、还没决定留下就退出了：把进度放回原来读到的地方，
+      // 不让「查一下出处」变成「进度倒退一百章」。（图鉴/问书各自的 hook 会在卸载时中止
+      // 在途请求，不会在阅读页关掉之后继续往外发书的内容。）
+      const rp = returnPointRef.current;
+      if (rp) {
+        void repo.saveProgress({
+          bookId,
+          chapterIndex: rp.chapterIndex,
+          charOffset: rp.blockIndex,
+          updatedAt: Date.now(),
+        });
+      }
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Position the list at the pending anchor (initial restore OR a jump) once
@@ -451,56 +477,6 @@ export function ReaderScreen({ repo, fs, bookId, onBack }: ReaderScreenProps) {
     [fs, book, chapters],
   );
 
-  // AI 伴读：拼「已读内容」上下文（map-reduce 小结 + 当前章已读原文），按模式
-  // 选择 prompt，再发一次真正的问答请求。防剧透边界在 buildReadContext /
-  // buildAskContext 内部（ask 走查询感知的 buildAskContext，recap/人物走 buildReadContext）。
-  const runAi = useCallback(
-    async ({ mode, input, onProgress, signal }: AiRunParams): Promise<string> => {
-      if (!book || !chapters) throw new Error('book not loaded');
-      // maxTokens 700：容纳 v2 更丰富的章小结（~450 字），避免 finish_reason:length 截断。
-      const chat: SummarizeFn = async (messages, sig) =>
-        (
-          await chatComplete({ config: aiConfig, messages, signal: sig, maxTokens: 700, temperature: 0.3 })
-        ).content;
-      const { contextText } =
-        mode === 'ask'
-          ? await buildAskContext(
-              { chat, fs, repo },
-              {
-                book,
-                chapters,
-                currentChapterIndex,
-                currentBlockIndex: currentBlockIndexRef.current,
-                model: aiConfig.model,
-                question: input,
-                signal,
-                onProgress,
-              },
-            )
-          : await buildReadContext(
-              { chat, fs, repo },
-              {
-                book,
-                chapters,
-                currentChapterIndex,
-                currentBlockIndex: currentBlockIndexRef.current,
-                model: aiConfig.model,
-                signal,
-                onProgress,
-              },
-            );
-      const messages =
-        mode === 'ask'
-          ? askBookMessages(contextText, input)
-          : mode === 'recap'
-            ? storySoFarMessages(contextText)
-            : characterMessages(contextText, input);
-      const res = await chatComplete({ config: aiConfig, messages, signal, temperature: 0.4 });
-      return res.content;
-    },
-    [aiConfig, book, chapters, currentChapterIndex, fs, repo],
-  );
-
   // 增量7 T3：后台自动小结——章节前进后台静默补建/升级已读章的小结缓存，供
   // AI 伴读复用（不打断阅读、无进度 UI）。maxTokens 提到 ~700 以容纳 v2 更长摘要。
   const aiChat: SummarizeFn = useCallback(
@@ -571,67 +547,146 @@ export function ReaderScreen({ repo, fs, bookId, onBack }: ReaderScreenProps) {
     [cachedChat, book, chapters, fs, repo, currentChapterIndex, aiConfig.model],
   );
 
-  const runEnsureCodex = useCallback(
-    async (forceRebuild: boolean) => {
-      if (!book || !chapters) return;
-      const cutoff = currentChapterIndex - 1;
-      if (cutoff < 0) return;
-      setCodexBusy(true);
-      setCodexError(null);
-      setCodexProgress(null);
-      const ctrl = new AbortController();
-      codexAbortRef.current = ctrl;
-      try {
-        const res = await ensureCodex(
-          { chat: codexChat, polishChat, summarizeChat: aiChat, fs, repo },
-          {
-            book,
-            chapters,
-            cutoff,
-            model: aiConfig.model,
-            autoOn: aiConfig.autoSummarize,
-            forceRebuild,
-            signal: ctrl.signal,
-            onProgress: (done, total) => setCodexProgress({ done, total }),
-          },
-        );
-        if (ctrl.signal.aborted) return;
-        setCodex(res.codex);
-        setCodexComplete(res.complete);
-        setCodexVersionMismatch(res.versionMismatch);
-      } catch (e) {
-        if (ctrl.signal.aborted) return;
-        setCodexError(e instanceof AiError ? errorTextFor(e) : 'AI 请求失败，请重试。');
-      } finally {
-        setCodexBusy(false);
-        setCodexProgress(null);
-        codexAbortRef.current = null;
+  // AI 已启用 + 已填 key（configured）且已同意外发（consented）——所有会往外发书内容的
+  // 自动动作都必须过这两道门；面板和图鉴弹窗用的是同一组布尔值。
+  const aiConfigured = aiConfig.enabled && aiConfig.apiKey.length > 0;
+  const aiConsented = aiConfig.consentAt !== null;
+
+  // 已读图鉴：打开即显示本地缓存；弹窗开着（且过了门）时自动增量更新。关掉弹窗整理照常
+  // 进行（弹窗里明说了、也能停），离开阅读页才中止——有检查点，下次接着来。
+  // 同意门仍然在前：没同意时 active=false，不会在同意页出现之前悄悄发请求；读者在弹窗里
+  // 点「同意并继续」后 active 变 true，立刻开始，不用关掉重开。
+  const codexSession = useCodexSession({
+    repo,
+    fs,
+    book,
+    chapters,
+    currentChapterIndex,
+    model: aiConfig.model,
+    autoOn: aiConfig.autoSummarize,
+    wantCache: aiDataWanted,
+    active: showCodex && aiConfigured && aiConsented,
+    chat: codexChat,
+    polishChat,
+    summarizeChat: aiChat,
+  });
+
+  // 防剧透的唯一展示门：裸图鉴只在这里按「读完的最后一章」过滤一次，之后所有界面
+  // （图鉴弹窗、建议问题、本章出场）都只拿过滤后的结果。
+  const cutoff = currentChapterIndex - 1;
+  const displayCodex = useMemo(() => codexForCutoff(codexSession.codex, cutoff), [codexSession.codex, cutoff]);
+
+  // 「本章出场」：在当前章读到的位置（外加眼前这一屏）里出现过的已知人物。纯本地匹配。
+  // 面板/弹窗打开时算一次即可（阅读位置是 ref，不随滚动重渲染）。
+  const presentNames = useMemo(() => {
+    if (!(showCodex || showAi) || displayCodex.characters.length === 0) return [];
+    const upto = currentBlockIndexRef.current + PRESENT_LOOKAHEAD_BLOCKS;
+    const text = blocks
+      .filter((b) => b.chapterIndex === currentChapterIndex && b.blockIndex <= upto)
+      .map((b) => b.text)
+      .join('\n');
+    return charactersInText(displayCodex.characters, text);
+  }, [showCodex, showAi, displayCodex, blocks, currentChapterIndex]);
+
+  // 问书：拼「已读内容」上下文（最近章节的梗概 + 检索到的已读原文 + 当前章读到的位置），
+  // 再流式生成回答。防剧透边界在 buildReadContext / buildAskContext 内部。
+  const runChat = useCallback(
+    async ({ kind, question, history, onStage, onDelta, signal }: AiChatRunParams): Promise<AiChatRunResult> => {
+      if (!book || !chapters) throw new Error('book not loaded');
+      const deps = { chat: aiChat, fs, repo };
+      const onProgress = (done: number, total: number) => onStage({ kind: 'summarize', done, total });
+      if (kind === 'backfill') {
+        await backfillAllSummaries(deps, {
+          book, chapters, currentChapterIndex, model: aiConfig.model, signal, onProgress,
+        });
+        return { text: '已整理完全部读过的章节，之后的回答会参考完整的前情。' };
       }
+      const base = {
+        book,
+        chapters,
+        currentChapterIndex,
+        currentBlockIndex: currentBlockIndexRef.current,
+        model: aiConfig.model,
+        signal,
+        onProgress,
+      };
+      const ctx =
+        kind === 'ask'
+          ? await buildAskContext(deps, {
+              ...base,
+              question,
+              previous: history.length > 0 ? history[history.length - 1] : null,
+              onSearchStart: () => onStage({ kind: 'search' }),
+            })
+          : await buildReadContext(deps, base);
+      onStage({ kind: 'answer' });
+      const messages =
+        kind === 'ask'
+          ? askBookMessages(ctx.contextText, question, {
+              bookTitle: book.title,
+              currentChapterNo: currentChapterIndex + 1,
+              history,
+            })
+          : storySoFarMessages(ctx.contextText);
+      const res = await chatStream({
+        config: aiConfig,
+        messages,
+        signal,
+        temperature: 0.4,
+        onDelta,
+        fetchImpl: getStreamingFetch() ?? undefined,
+      });
+      return { text: res.content, coverage: ctx.coverage, missingChapters: ctx.missingChapters };
     },
-    [book, chapters, currentChapterIndex, codexChat, polishChat, aiChat, fs, repo, aiConfig.model, aiConfig.autoSummarize],
+    [aiConfig, aiChat, book, chapters, currentChapterIndex, fs, repo],
   );
 
-  // 首次打开图鉴时自动加载一次（等价于按一次「补全到当前进度」）。必须同时满足
-  // configured（已启用+已填 key）与 consented（已同意）——与 CodexModal 的
-  // 同名 props 用的是完全相同的两个布尔表达式。否则用户在弹窗展示同意页之前，
-  // 这个副作用就已经悄悄发起了真实 AI 请求。consentAt 也在依赖数组中，这样
-  // 用户在弹窗停留期间点「同意并继续」时会立即补触发一次加载，而不必关闭重开。
-  useEffect(() => {
-    if (showCodex && aiConfig.enabled && aiConfig.apiKey.length > 0 && aiConfig.consentAt !== null) {
-      runEnsureCodex(false);
+  const chatStoreResolved = useMemo(() => chatStore ?? defaultChatStore(), [chatStore]);
+  const aiChatSession = useAiChat({
+    store: chatStoreResolved,
+    bookId,
+    getChapterIdx: () => currentChapterIndex,
+    run: runChat,
+  });
+
+  // 建议问题：前情提要 + 眼前这章 + 本章出场（没有就取最重要的）两个人物 + 两个通用问题。
+  const aiSuggestions = useMemo<AiSuggestion[]>(() => {
+    const list: AiSuggestion[] = [];
+    if (currentChapterIndex > 0) list.push({ label: '前情提要', text: '前情提要', kind: 'recap' });
+    list.push({ label: '这一章讲到哪了？', text: '这一章到目前为止讲了什么？', kind: 'ask' });
+    const present = new Set(presentNames);
+    const ranked = rankCharacters(displayCodex.characters, displayCodex.relations);
+    const names = [...ranked.filter((c) => present.has(c.name)), ...ranked.filter((c) => !present.has(c.name))]
+      .slice(0, 2)
+      .map((c) => c.name);
+    for (const name of names) {
+      list.push({ label: `${name}是谁？`, text: `${name}是谁？到目前为止做过哪些事，和哪些人有关系？`, kind: 'ask' });
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showCodex, aiConfig.enabled, aiConfig.apiKey, aiConfig.consentAt]);
+    list.push({ label: '目前出场的主要人物有哪些？', text: '目前出场的主要人物有哪些？各自是什么身份？', kind: 'ask' });
+    list.push({ label: '有哪些还没解开的谜团？', text: '到目前为止，有哪些还没解开的谜团或伏笔？', kind: 'ask' });
+    return list;
+  }, [currentChapterIndex, presentNames, displayCodex]);
 
-  // 关闭图鉴（按钮/背景/编程式）时中止任何进行中的提取，避免用户已离开
-  // 弹窗后仍在后台悄悄调用 AI、占用该书的提取锁。镜像 AiPanel 的
-  // `[!visible] → abort` 处理方式。
-  useEffect(() => {
-    if (!showCodex) codexAbortRef.current?.abort();
-  }, [showCodex]);
+  const openAi = useCallback(() => {
+    setAiDataWanted(true);
+    setShowAi(true);
+  }, []);
+  const openCodex = useCallback(() => {
+    setAiDataWanted(true);
+    setShowCodex(true);
+  }, []);
 
-  const cutoff = currentChapterIndex - 1;
-  const displayCodex = useMemo(() => codexForCutoff(codex, cutoff), [codex, cutoff]);
+  // 人物卡上的「问 AI」：先关图鉴再开问书（iOS 上两个 Modal 不能同时可见），并直接把问题发出去。
+  const askAboutCharacter = useCallback(
+    (name: string) => {
+      setShowCodex(false);
+      setShowAi(true);
+      if (aiConfigured && aiConsented) {
+        aiChatSession.send(`${name}是谁？到目前为止做过哪些事，和哪些人有关系？`, 'ask');
+      }
+    },
+    [aiConfigured, aiConsented, aiChatSession],
+  );
 
   // 打开书签列表时刷新（先展示 sheet，再异步填充列表，避免列表加载延迟阻塞开关反馈）
   const openBookmarks = useCallback(async () => {
@@ -740,6 +795,32 @@ export function ReaderScreen({ repo, fs, bookId, onBack }: ReaderScreenProps) {
     () => (chapters ?? []).map((c) => ({ index: c.index, title: c.title })),
     [chapters],
   );
+
+  // 点回答里的出处 → 关面板、跳到那一章，并记住刚才读到哪（只记第一次：连着点几个出处，
+  // 「回去」回的始终是真正在读的位置）。
+  const openCitation = useCallback(
+    (chapterIdx: number) => {
+      setShowAi(false);
+      if (chapterIdx === currentChapterIndex) return;
+      setReturnPoint(
+        (prev) =>
+          prev ?? {
+            chapterIndex: currentChapterIndex,
+            blockIndex: currentBlockIndexRef.current,
+            title: chapters?.[currentChapterIndex]?.title ?? '',
+          },
+      );
+      void jumpToChapter(chapterIdx);
+    },
+    [currentChapterIndex, chapters, jumpToChapter],
+  );
+
+  const backToReturnPoint = useCallback(() => {
+    const rp = returnPointRef.current;
+    if (!rp) return;
+    setReturnPoint(null);
+    void jumpToChapter(rp.chapterIndex, rp.blockIndex);
+  }, [jumpToChapter]);
 
   const listHeader = useMemo(() => {
     if (lo <= 0) return null;
@@ -878,8 +959,42 @@ export function ReaderScreen({ repo, fs, bookId, onBack }: ReaderScreenProps) {
             onPress={() => jumpToChapter(currentChapterIndex + 1)}
           />
           <BarButton label="排版" color={rs.theme.accent} onPress={() => setShowSettings(true)} />
-          <BarButton label="AI" color={rs.theme.accent} onPress={() => setShowAi(true)} />
-          <BarButton label="图鉴" color={rs.theme.accent} onPress={() => setShowCodex(true)} />
+          <BarButton label="AI" color={rs.theme.accent} onPress={openAi} />
+          <BarButton label="图鉴" color={rs.theme.accent} onPress={openCodex} />
+        </View>
+      )}
+
+      {/* 点出处跳走之后的「回去」胶囊：反色实底，浮在正文上；底栏出现时往上让。 */}
+      {returnPoint && !loading && error === null && (
+        <View
+          testID="reader-return-pill"
+          pointerEvents="box-none"
+          style={[styles.returnWrap, { bottom: chromeVisible ? 96 : 40 }]}
+        >
+          <View style={[styles.returnPill, { backgroundColor: rs.theme.heading }]}>
+            <Pressable
+              testID="reader-return"
+              accessibilityRole="button"
+              onPress={backToReturnPoint}
+              style={({ pressed }) => [styles.returnMain, pressed && styles.pressed]}
+            >
+              <Text numberOfLines={1} style={[styles.returnText, { color: rs.theme.background }]}>
+                回到刚才读的位置
+                {returnPoint.title ? <Text style={styles.returnTitle}>{`  ${returnPoint.title}`}</Text> : null}
+              </Text>
+            </Pressable>
+            <View style={[styles.returnDivider, { backgroundColor: rs.theme.background }]} />
+            <Pressable
+              testID="reader-return-dismiss"
+              accessibilityRole="button"
+              accessibilityLabel="留在这里"
+              onPress={() => setReturnPoint(null)}
+              hitSlop={10}
+              style={({ pressed }) => [styles.returnClose, pressed && styles.pressed]}
+            >
+              <Text style={[styles.returnCloseText, { color: rs.theme.background }]}>留在这</Text>
+            </Pressable>
+          </View>
         </View>
       )}
 
@@ -926,8 +1041,8 @@ export function ReaderScreen({ repo, fs, bookId, onBack }: ReaderScreenProps) {
       <AiPanel
         visible={showAi}
         onClose={() => setShowAi(false)}
-        configured={aiConfig.enabled && aiConfig.apiKey.length > 0}
-        consented={aiConfig.consentAt !== null}
+        configured={aiConfigured}
+        consented={aiConsented}
         onOpenSettings={() => {
           // Close this panel before opening settings — never have two
           // Modal-backed sheets simultaneously visible (see Bug B in the
@@ -937,44 +1052,42 @@ export function ReaderScreen({ repo, fs, bookId, onBack }: ReaderScreenProps) {
           setShowAiSettings(true);
         }}
         onConsent={() => updateAiConfig({ consentAt: Date.now() })}
-        run={runAi}
+        chat={aiChatSession}
+        scopeLabel={currentTitle}
+        suggestions={aiSuggestions}
+        currentChapterIdx={currentChapterIndex}
+        chapterTitleOf={(idx) => chapterTitles[idx]}
+        onOpenCitation={openCitation}
       />
       <AiSettingsModal visible={showAiSettings} onClose={() => setShowAiSettings(false)} />
       <CodexModal
         visible={showCodex}
         onClose={() => setShowCodex(false)}
-        configured={aiConfig.enabled && aiConfig.apiKey.length > 0}
-        consented={aiConfig.consentAt !== null}
+        configured={aiConfigured}
+        consented={aiConsented}
         onOpenSettings={() => {
           setShowCodex(false);
           setShowAiSettings(true);
         }}
         onConsent={() => updateAiConfig({ consentAt: Date.now() })}
         codex={displayCodex}
-        complete={codexComplete}
-        versionMismatch={codexVersionMismatch}
+        loaded={codexSession.loaded}
+        hasReadChapters={cutoff >= 0}
+        pendingChapters={codexSession.pendingChapters}
+        presentNames={presentNames}
+        complete={codexSession.complete}
+        versionMismatch={codexSession.versionMismatch}
         currentChapterLabel={currentTitle}
-        busy={codexBusy}
-        progress={codexProgress}
-        error={codexError}
-        onComplete={() => runEnsureCodex(false)}
-        onRebuild={() => runEnsureCodex(true)}
-        onCancel={() => codexAbortRef.current?.abort()}
+        busy={codexSession.busy}
+        progress={codexSession.progress}
+        error={codexSession.error}
+        onComplete={() => codexSession.ensure(false)}
+        onRebuild={() => codexSession.ensure(true)}
+        onCancel={codexSession.cancel}
+        onAskAbout={askAboutCharacter}
       />
     </View>
   );
-}
-
-function errorTextFor(e: AiError): string {
-  switch (e.kind) {
-    case 'no-key': return '还没配置 API Key，请先到 AI 设置填写。';
-    case 'cancelled': return '已取消。';
-    case 'timeout': return '请求超时，请重试。';
-    case 'insufficient-balance': return 'API 余额不足。';
-    case 'rate-limited': return '请求过于频繁，请稍后再试。';
-    case 'network': return '网络错误，请检查连接。';
-    default: return 'AI 请求失败，请重试。';
-  }
 }
 
 interface BarButtonProps {
@@ -1041,6 +1154,14 @@ const styles = StyleSheet.create({
   barButton: { paddingVertical: 6, paddingHorizontal: 6 },
   barButtonText: { fontSize: 14, fontWeight: '500' },
   barButtonDisabled: { opacity: 0.35 },
+  returnWrap: { position: 'absolute', left: 0, right: 0, alignItems: 'center' },
+  returnPill: { flexDirection: 'row', alignItems: 'center', height: 44, maxWidth: '88%', borderRadius: 22, paddingLeft: 18, paddingRight: 6 },
+  returnMain: { flexShrink: 1, height: 44, justifyContent: 'center', paddingRight: 14 },
+  returnText: { fontSize: 14, fontWeight: '600' },
+  returnTitle: { fontWeight: '400', opacity: 0.7 },
+  returnDivider: { width: StyleSheet.hairlineWidth, height: 18, opacity: 0.35 },
+  returnClose: { height: 44, justifyContent: 'center', paddingHorizontal: 12 },
+  returnCloseText: { fontSize: 13.5, opacity: 0.75 },
   percentText: { fontSize: 13, minWidth: 44, textAlign: 'center' },
   centerSpinner: { flex: 1 },
   centerMessage: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },

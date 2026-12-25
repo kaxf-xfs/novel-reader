@@ -414,7 +414,9 @@ describe('ReaderScreen', () => {
     expect(await findByTestId('codex-need-config')).toBeTruthy(); // 默认未配置 AI
   });
 
-  it('aborts an in-flight codex extraction when the modal is closed', async () => {
+  // 行为变更（AI 打磨）：整理长篇要好几分钟，不能逼读者盯着弹窗等。关掉弹窗整理照常进行
+  //（弹窗里写明了、也有「停止」），离开阅读页才中止——不会在阅读页关掉之后继续往外发书的内容。
+  it('keeps a codex extraction running when the modal is closed, and aborts it when the reader unmounts', async () => {
     const { repo, fs } = setup();
     // progressChapterIndex:1 → cutoff=0，才有章节可供 ensureCodex 处理（cutoff<0 会直接短路，不会调用 chat）。
     await seedReader(repo, fs, { bookId: 'bcodexabort', chapters: CHAPTERS, progressChapterIndex: 1 });
@@ -440,7 +442,7 @@ describe('ReaderScreen', () => {
     global.fetch = fetchMock as unknown as typeof fetch;
 
     try {
-      const { findByText, findByTestId, getByTestId } = renderWithSettings(
+      const { findByText, findByTestId, getByTestId, queryByTestId, unmount } = renderWithSettings(
         <AiConfigProvider gateway={aiGateway}>
           <ReaderScreen repo={repo} fs={fs} bookId="bcodexabort" onBack={() => {}} />
         </AiConfigProvider>,
@@ -452,10 +454,21 @@ describe('ReaderScreen', () => {
 
       await waitFor(() => expect(fetchMock).toHaveBeenCalled());
       expect(capturedSignal?.aborted).toBe(false);
+      // 进行中要明说「关掉也会继续」，并给出停止键
+      expect(await findByTestId('codex-busy')).toHaveTextContent('可以先关掉继续看书', { exact: false });
 
       fireEvent.press(await findByTestId('codex-close'));
+      await waitFor(() => expect(queryByTestId('codex-modal')).toBeNull());
+      expect(capturedSignal?.aborted).toBe(false);
 
-      await waitFor(() => expect(capturedSignal?.aborted).toBe(true));
+      // 再打开：还在跑，进度条还在，没有另起一个重复的整理
+      const callsBefore = fetchMock.mock.calls.length;
+      fireEvent.press(await findByText('图鉴'));
+      expect(await findByTestId('codex-busy')).toBeTruthy();
+      expect(fetchMock.mock.calls.length).toBe(callsBefore);
+
+      unmount();
+      expect(capturedSignal?.aborted).toBe(true);
     } finally {
       global.fetch = originalFetch;
     }

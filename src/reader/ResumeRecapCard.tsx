@@ -2,6 +2,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { AiError } from '../lib/ai/client';
+import { aiErrorText } from '../lib/ai/errorText';
 import { resolveTheme } from '../lib/settings/styles';
 import { useSettings } from '../settings/SettingsContext';
 
@@ -62,9 +64,10 @@ export function ResumeRecapCard({
           setState({ phase: 'needs-generation' });
         }
       })
-      .catch(() => {
+      .catch((e: unknown) => {
         if (ctrl.signal.aborted) return;
-        setState({ phase: 'error', message: '加载回顾失败，请重试。' });
+        // AI 服务给了明确原因（余额、网络、key…）就说原因——文案只有 errorText.ts 一个来源。
+        setState({ phase: 'error', message: e instanceof AiError ? aiErrorText(e) : '加载回顾失败，请重试。' });
       });
     return () => {
       // 用 abortRef.current 而非闭包里的 ctrl：若组件在 generating 阶段被直接卸载
@@ -90,9 +93,9 @@ export function ResumeRecapCard({
         if (ctrl.signal.aborted) return;
         setState({ phase: 'text', text });
       })
-      .catch(() => {
+      .catch((e: unknown) => {
         if (ctrl.signal.aborted) return;
-        setState({ phase: 'error', message: '生成回顾失败，请重试。' });
+        setState({ phase: 'error', message: e instanceof AiError ? aiErrorText(e) : '生成回顾失败，请重试。' });
       })
       .finally(() => {
         runningRef.current = false;
