@@ -18,6 +18,8 @@ export interface ReadingSpot {
   chapterNumber: number;
   /** 这一章开头到当前位置的滚动距离（px）。 */
   offset: number;
+  /** 当时屏幕顶上那一段是这一章起的第几块（恢复时要先把它之前的块都排出来）。 */
+  index: number;
   /** 记录时的排版特征；排版变了旧的 offset 就不准，直接回到章首。 */
   layoutSig: string;
 }

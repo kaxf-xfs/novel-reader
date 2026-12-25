@@ -323,8 +323,9 @@ export class MockBackend {
         }
         progress('writer', 'thinking_delta', { delta: '先想想这一章怎么开头。' });
         const text = this.o.chapterText(n);
-        for (let i = 0; i < text.length; i += this.o.chunkChars) {
+        for (let i = 0, k = 0; i < text.length; i += this.o.chunkChars, k += 1) {
           await this.pass('writer-chunk');
+          if (this.gate?.step === `writer-chunk-${k}`) await this.gate.promise;
           progress('writer', 'streaming', { delta: text.slice(i, i + this.o.chunkChars) });
         }
         stepDone('writer', '正文创作', { fullOutput: text, payload: { truncated: false } });

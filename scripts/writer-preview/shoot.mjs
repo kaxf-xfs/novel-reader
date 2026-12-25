@@ -1,0 +1,82 @@
+// 用无头 Chrome 按手机尺寸（390×844，2 倍像素）给预览的各个场景截图。无窗口、无声音。
+// 用法：node scripts/writer-preview/shoot.mjs <预览目录> <截图输出目录> [场景名...]
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const [dist, outDir, ...only] = process.argv.slice(2);
+if (!dist || !outDir) {
+  console.error('用法：node shoot.mjs <预览目录> <截图输出目录> [场景名...]');
+  process.exit(1);
+}
+const CHROME = [
+  process.env.CHROME_PATH,
+  'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+  '/usr/bin/google-chrome',
+].find((p) => p && existsSync(p));
+if (!CHROME) {
+  console.error('找不到 Chrome，用 CHROME_PATH 指定');
+  process.exit(1);
+}
+
+// name → [地址参数, 虚拟时间预算（毫秒）]
+const SHOTS = {
+  '01-welcome': ['scene=welcome', 2500],
+  '02-home': ['scene=home', 3000],
+  '03-home-offline': ['scene=offline', 9000],
+  '04-connection': ['scene=home&do=click:conn-pill,wait:900', 4500],
+  '05-saves': ['scene=saves', 3000],
+  '06-saves-new': ['scene=saves&do=click:new-save,wait:900', 4500],
+  '07-story-reading': ['scene=story-choose&theme=dark&do=top', 3500],
+  '08-story-cards': ['scene=story-choose&theme=dark&do=end', 3500],
+  '09-story-card-selected': ['scene=story-choose&theme=dark&do=end,click:card-5,wait:400,end', 4500],
+  '10-story-writing-start': ['scene=story-writing&theme=dark&do=hold:writer-chunk-0,end,click:card-0,wait:300,click:card-0-go,wait:1200,end', 6000],
+  '11-story-writing-stream': ['scene=story-writing&theme=dark&do=hold:writer-chunk-34,end,click:card-0,wait:300,click:card-0-go,wait:3500,end', 9000],
+  '12-story-review': ['scene=story-review&theme=dark&do=end,wait:400,end', 4500],
+  '13-story-advancing': ['scene=story-review&theme=dark&do=hold:director_actions,end,click:review-approve,wait:900,end', 5500],
+  '14-story-failed': ['scene=story-failed&theme=dark&do=end,click:card-0,wait:300,click:card-0-go,wait:1500,end,wait:300,end', 7000],
+  '15-story-offline': ['scene=story-offline&theme=dark', 9000],
+  '16-story-opening': ['scene=story-opening&theme=warmWhite', 3500],
+  '17-story-compose': ['scene=story-choose&theme=dark&do=end,click:alt-custom,wait:900', 5000],
+  '18-story-toc': ['scene=story-choose&theme=dark&do=click:open-toc,wait:900', 4500],
+  '19-story-more': ['scene=story-choose&theme=dark&do=click:open-more,wait:900', 4500],
+  '20-story-cards-paper': ['scene=story-choose&theme=paper&do=end', 3500],
+  '21-story-cards-sepia-kai': ['scene=story-choose&theme=sepia&font=cangEr&do=end', 4000],
+  '22-story-reading-warm-kai': ['scene=story-choose&theme=warmWhite&font=cangEr&do=top', 4000],
+  '23-story-cards-green': ['scene=story-choose&theme=green&do=end', 3500],
+  '24-story-cards-black': ['scene=story-choose&theme=black&do=end,click:card-3,wait:500', 4500],
+  '25-story-stale': ['scene=story-stale&theme=dark&do=end,wait:400,end', 4500],
+  '26-story-phase2applied': ['scene=story-phase2applied&theme=paper&do=end,wait:400,end', 4500],
+  '27-direct-home': ['scene=direct-home', 3000],
+  '28-direct-new': ['scene=direct-home&do=click:direct-new,wait:900', 4500],
+  '29-direct-play': ['scene=direct-play&theme=dark&do=wait:400,end:direct-list,wait:300,end:direct-list', 4500],
+  '30-direct-play-top': ['scene=direct-play&theme=sepia&do=top:direct-list', 4000],
+  '31-direct-writing': ['scene=direct-writing&theme=dark&do=wait:1500', 4500],
+  '32-story-polling': ['scene=story-writing-polling&theme=dark&do=hold:critic,end,click:card-0,wait:300,click:card-0-go,wait:3500,end', 9000],
+};
+
+mkdirSync(outDir, { recursive: true });
+const base = pathToFileURL(resolve(dist, 'index.html')).href;
+for (const [name, [query, budget]] of Object.entries(SHOTS)) {
+  if (only.length && !only.some((o) => name.includes(o))) continue;
+  const file = resolve(outDir, `${name}.png`);
+  execFileSync(
+    CHROME,
+    [
+      '--headless=new',
+      '--disable-gpu',
+      '--mute-audio',
+      '--hide-scrollbars',
+      '--allow-file-access-from-files',
+      '--force-device-scale-factor=2',
+      '--window-size=390,844',
+      `--virtual-time-budget=${budget}`,
+      `--screenshot=${file}`,
+      `${base}?${query}`,
+    ],
+    { stdio: 'ignore', timeout: 60_000 },
+  );
+  console.log('✓', name);
+}
