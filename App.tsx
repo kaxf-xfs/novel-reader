@@ -12,6 +12,8 @@ import { AiConfigProvider } from './src/settings/AiConfigContext';
 import { LibraryScreen } from './src/screens/LibraryScreen';
 import { ReaderScreen } from './src/screens/ReaderScreen';
 import { StatsScreen } from './src/screens/StatsScreen';
+import { HomeTabs } from './src/writer/HomeTabs';
+import { createDeviceServices } from './src/writer/deviceServices';
 
 type Screen = { name: 'library' } | { name: 'reader'; bookId: string } | { name: 'stats' };
 
@@ -28,6 +30,8 @@ export default function App() {
   const fs = useMemo(() => new ExpoFileGateway(), []);
   const settingsGateway = useMemo(() => new ExpoSettingsGateway(), []);
   const aiGateway = useMemo(() => new ExpoSettingsGateway('ai-config.json'), []);
+  // AI 写作功能区（「创作」tab）：网络和落盘的实现从这里注入
+  const writerServices = useMemo(() => createDeviceServices(), []);
 
   const openBook = useCallback((bookId: string) => {
     setScreen({ name: 'reader', bookId });
@@ -47,7 +51,10 @@ export default function App() {
         <View style={styles.container}>
           <StatusBar style="dark" />
           {screen.name === 'library' ? (
-            <LibraryScreen repo={repo} fs={fs} onOpenBook={openBook} onOpenStats={openStats} />
+            <HomeTabs
+              library={<LibraryScreen repo={repo} fs={fs} onOpenBook={openBook} onOpenStats={openStats} />}
+              services={writerServices}
+            />
           ) : screen.name === 'reader' ? (
             <ReaderScreen repo={repo} fs={fs} bookId={screen.bookId} onBack={backToLibrary} />
           ) : (
