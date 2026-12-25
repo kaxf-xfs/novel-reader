@@ -181,7 +181,6 @@ function AtlasBody({
       readChars: bytesToChars(readBytes),
       remainingChars,
       percent: totalBytes > 0 ? (readBytes / totalBytes) * 100 : 0,
-      readFraction: totalBytes > 0 ? readBytes / totalBytes : 0,
       cpm,
       measured,
       chapterLeft: formatReadTime(minutesToRead(bytesToChars(curBytes * (1 - fraction)), cpm)),

@@ -13,6 +13,8 @@ describe('isSceneDivider', () => {
     '* * *',
     '☆☆☆',
     '~~~~~~',
+    '━━━━━━━━',
+    '────────',
   ])('recognises %s', (line) => {
     expect(isSceneDivider(line)).toBe(true);
   });
@@ -43,6 +45,12 @@ describe('isSiteWatermark', () => {
     '更多电子书请访问爱下电子书,简体:https://ixdzs8.com;繁体:https://ixdzs8.tw',
     '------章节内容开始-------',
     '请记住本站最新网址 www.example.org',
+    '网址：ＤＩUSHUＷU.ＣＯＭ',
+    '丟书屋(DIUSHUWU.CＯM)',
+    '在浏览器中输入：DIUSHUWU.COM',
+    '作者有话要说：喜欢小说的欢迎访问：丟书屋 DIUSHUWU.COM',
+    '作者：爱小说，爱丟书屋：DIUSHUWU.COM，十万本小说等着你',
+    '更多好看的文章：DIUSHUWU．COM',
   ])('flags %s', (line) => {
     expect(isSiteWatermark(line)).toBe(true);
   });
@@ -56,6 +64,20 @@ describe('isSiteWatermark', () => {
     'Mr. Smith 走了进来。',
     '',
   ])('keeps %s', (line) => {
+    expect(isSiteWatermark(line)).toBe(false);
+  });
+
+  // 都市文里人物会上网、会留邮箱：带网址的叙述是正文，藏掉就是丢了一段。
+  it.each([
+    '他打开了 www.baidu.com，搜了半天也没找到。',
+    '我的邮箱是 abc@163.com',
+    '“加我邮箱 abc@163.com 吧。”她说。',
+    '他在浏览器里输入 www.baidu.com，开始下载小说。',
+    '屏幕上跳出一行字，说 www.example.com 无法访问，他皱起了眉。',
+    'Thank you.Me too',
+    '她笑着说了句 See you.Top secret，就挂了电话。',
+    '林默把 github.com 上的代码又看了一遍。',
+  ])('keeps prose that merely mentions a link: %s', (line) => {
     expect(isSiteWatermark(line)).toBe(false);
   });
 

@@ -777,7 +777,7 @@ export function ReaderScreen({ repo, fs, bookId, onBack }: ReaderScreenProps) {
   // 长卷（全书地图 + 阅读节奏）：入口在进度面板里；节奏样本在读者自然读完一章时记一笔。
   const [showAtlas, setShowAtlas] = useState(false);
   const paceGateway = useMemo(() => defaultPaceGateway(), []);
-  usePaceTracker({ gateway: paceGateway, chapters, currentChapterIndex, paused: restoring });
+  usePaceTracker({ gateway: paceGateway, chapters, currentChapterIndex, paused: restoring, windowStart: lo });
   const chapterFraction = useCallback(() => {
     const inChapter = blocks.reduce((n, b) => (b.chapterIndex === currentChapterIndex ? n + 1 : n), 0);
     return inChapter > 1 ? currentBlockIndexRef.current / inChapter : 0;

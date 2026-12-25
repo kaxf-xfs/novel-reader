@@ -1,7 +1,7 @@
 /**
  * 精排 · 对话着色：把一段正文切成「叙述」和「对话」两种片段。
  *
- * 网文四分之一的段落以引号开头（9 本样本实测 7%–27%），对话和叙述用同一个颜色时，
+ * 网文里含对话的段落占 19%–62%（9 本样本实测），对话和叙述用同一个颜色时，
  * 一屏文字是一整块灰。给引号里的话换一种字色，眼睛能直接跳着找「谁说了什么」。
  *
  * 规则：
@@ -25,6 +25,10 @@ const STRAIGHT = '"';
 const SENTENCE_PUNCT_RE = /[，。！？…～、；,!?~—]/;
 /** 引号前是这些（或在段首），说明后面是说出来的话。 */
 const SPEECH_LEAD_RE = /[：:，,]$/;
+/** 引号前是句末标点：前一句话已经说完，后面的引号是一句新的话。 */
+const SENTENCE_END_RE = /[。！？…—～!?]$/;
+/** 开引号后面紧跟这些（或到了段尾），说明它站在闭引号的位置上。 */
+const CLOSE_POSITION_RE = /[\s，。！？；：、,.!?;:）)]/;
 const NAME_QUOTE_MAX = 8;
 
 interface Range {
@@ -54,6 +58,15 @@ function findQuoteRanges(text: string): Range[] {
     }
     if (straightOpen) continue;
     if (OPENERS.includes(c)) {
+      // 盗版文本常把闭引号也打成开引号（“你好“，他说）。已经在引号里、又遇到同一种
+      // 开引号、它后面还是标点或段尾——那它其实是闭引号，不然整段后半截都会被染成对话。
+      const next = i + 1 < text.length ? text[i + 1] : '';
+      if (depth === 1 && c === text[start] && (next === '' || CLOSE_POSITION_RE.test(next))) {
+        depth = 0;
+        ranges.push({ start, end: i + 1, closed: true });
+        start = -1;
+        continue;
+      }
       if (depth === 0) start = i;
       depth += 1;
     } else if (CLOSERS.includes(c) && depth > 0) {
@@ -77,6 +90,8 @@ function isNameQuote(text: string, r: Range): boolean {
   const before = text.slice(0, r.start).trimEnd();
   if (before.length === 0) return false; // 段首
   if (SPEECH_LEAD_RE.test(before)) return false; // 「他说：」「她道，」之后
+  if (SENTENCE_END_RE.test(before)) return false; // 上一句已经说完：「他怒喝一声。“滚”」
+  if (r.end === text.length) return false; // 段落就停在引号上：「她应了一声“嗯”」
   return true;
 }
 

@@ -36,7 +36,9 @@ export interface AtlasSection {
 const SINGLE_SECTION_MAX = 60;
 /** 段数上限：再多，卷列表就长得没法一眼看完。 */
 const MAX_SECTIONS = 24;
-const RUN_SIZES = [50, 100, 200, 500, 1000];
+const RUN_SIZES = [50, 100, 200, 500];
+/** 一段最多这么多条记录：再多，展开时一次要画的柱子太多。 */
+const MAX_SECTION_RECORDS = 500;
 /** 只有一条记录、内容不足这么多字节的「卷」是「第七集完」这类标记，并进上一段。 */
 const STUB_BYTES = 600;
 /** 卷章同行至少要覆盖这么大比例的章节，才按它分段。 */
@@ -116,7 +118,8 @@ function byTitlePrefix(chapters: AtlasChapter[]): AtlasSection[] | null {
 function byRuns(chapters: AtlasChapter[]): AtlasSection[] {
   const n = chapters.length;
   if (n <= SINGLE_SECTION_MAX) return [make(chapters, 0, n - 1, '全书')];
-  const size = RUN_SIZES.find((s) => Math.ceil(n / s) <= MAX_SECTIONS) ?? Math.ceil(n / MAX_SECTIONS);
+  // 上万章的书宁可段数超一点，也不让单段超过上限。
+  const size = RUN_SIZES.find((s) => Math.ceil(n / s) <= MAX_SECTIONS) ?? MAX_SECTION_RECORDS;
   const out: AtlasSection[] = [];
   for (let first = 0; first < n; first += size) {
     const last = Math.min(n - 1, first + size - 1);
@@ -125,9 +128,33 @@ function byRuns(chapters: AtlasChapter[]): AtlasSection[] {
   return out;
 }
 
+/**
+ * 一卷太长就均分成几段（「第三卷 魔道入侵 · 1/3」）。
+ * 地图展开一段时一章画一根柱子，一口气画上千根会卡。
+ */
+function splitOversized(chapters: AtlasChapter[], sections: AtlasSection[]): AtlasSection[] {
+  const out: AtlasSection[] = [];
+  for (const sec of sections) {
+    const count = sec.last - sec.first + 1;
+    if (count <= MAX_SECTION_RECORDS) {
+      out.push(sec);
+      continue;
+    }
+    const parts = Math.ceil(count / MAX_SECTION_RECORDS);
+    const size = Math.ceil(count / parts);
+    for (let k = 0; k < parts; k++) {
+      const first = sec.first + k * size;
+      const last = Math.min(sec.last, first + size - 1);
+      out.push(make(chapters, first, last, `${sec.title} · ${k + 1}/${parts}`));
+    }
+  }
+  return out;
+}
+
 export function buildSections(chapters: AtlasChapter[]): AtlasSection[] {
   if (chapters.length === 0) return [];
-  return byVolumes(chapters) ?? byTitlePrefix(chapters) ?? byRuns(chapters);
+  const named = byVolumes(chapters) ?? byTitlePrefix(chapters);
+  return named ? splitOversized(chapters, named) : byRuns(chapters);
 }
 
 /** 某一章落在第几段；越界时夹到最近的一段，没有段返回 -1。 */

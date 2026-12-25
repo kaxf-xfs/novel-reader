@@ -79,6 +79,25 @@ describe('ReaderScreen × 精排', () => {
     expect(ch1.map((b) => b.blockIndex)).toEqual([0, 1, 2, 3, 4]);
     expect(ch1[3].text).toMatch(/example-books/);
   });
+
+  it('a bookmark that sits exactly on a hidden watermark line still jumps and saves that position', async () => {
+    const { getByTestId, getByText, findByText, repo } = await renderReader();
+    // 书签是在关着「文本净化」时加的，位置正好是那行水印（第 1 章第 3 段）
+    await repo.addBookmark({
+      id: 'wm', bookId: 'nl', chapterIndex: 0, blockIndex: 3, snippet: '那行水印', createdAt: Date.now(),
+    });
+    const saveSpy = jest.spyOn(repo, 'saveProgress');
+
+    tapSurface(getByTestId('reader-surface'));
+    fireEvent.press(getByText('书签'));
+    fireEvent.press(await findByText('那行水印'));
+
+    // 段落序号没变，所以落点仍然是第 3 段；正文照常显示
+    await waitFor(() =>
+      expect(saveSpy).toHaveBeenCalledWith(expect.objectContaining({ chapterIndex: 0, charOffset: 3 })),
+    );
+    expect(await findByText(/内容一。/)).toBeTruthy();
+  });
 });
 
 describe('ReaderScreen × 长卷', () => {

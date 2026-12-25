@@ -56,6 +56,20 @@ describe('splitDialogue', () => {
     expect(join('他低喝道，“走”')).toBe('他低喝道，[“走”]');
   });
 
+  it('colours a short quote that follows a finished sentence or ends the paragraph', () => {
+    expect(join('他怒喝一声。“滚”')).toBe('他怒喝一声。[“滚”]');
+    expect(join('“好。”他说。“嗯”她点头。')).toBe('[“好。”]他说。[“嗯”]她点头。');
+    expect(join('她应了一声“嗯”')).toBe('她应了一声[“嗯”]');
+  });
+
+  it('treats a second opening quote in closing position as the closing quote', () => {
+    // 盗版文本里左右引号不分
+    expect(join('“你好“，他说。然后转身走了。')).toBe('[“你好“]，他说。然后转身走了。');
+    expect(join('“走吧“')).toBe('[“走吧“]');
+    // 真正的嵌套（后面跟着字）不受影响
+    expect(join('“他说“等我”就走了。”')).toBe('[“他说“等我”就走了。”]');
+  });
+
   it('colours short quotes that carry sentence punctuation', () => {
     expect(join('众人齐声喝道“好！”声震屋瓦。')).toBe('众人齐声喝道[“好！”]声震屋瓦。');
   });

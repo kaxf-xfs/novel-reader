@@ -109,6 +109,28 @@ describe('buildSections', () => {
     expect(s[0].title).toBe('第 1–500 章');
   });
 
+  it('splits an oversized volume evenly so no section draws more than 500 bars', () => {
+    const chapters = book(1300, 3000, {
+      0: { title: '第一卷 甲', level: 0 },
+      1200: { title: '第二卷 乙', level: 0 },
+    });
+    const s = buildSections(chapters);
+    expect(s.map((x) => [x.title, x.first, x.last])).toEqual([
+      ['第一卷 甲 · 1/3', 0, 399],
+      ['第一卷 甲 · 2/3', 400, 799],
+      ['第一卷 甲 · 3/3', 800, 1199],
+      ['第二卷 乙', 1200, 1299],
+    ]);
+    // 卷标题只在第一段里占一条
+    expect(s.map((x) => x.chapterCount)).toEqual([399, 400, 400, 99]);
+  });
+
+  it('never lets a section exceed 500 records, even for a 20,000-chapter flat book', () => {
+    const s = buildSections(book(20000, 10));
+    expect(Math.max(...s.map((x) => x.last - x.first + 1))).toBeLessThanOrEqual(500);
+    expect(s[s.length - 1].last).toBe(19999);
+  });
+
   it('covers every chapter exactly once, in order', () => {
     for (const chapters of [
       book(1),
