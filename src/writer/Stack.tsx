@@ -10,6 +10,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { Animated, Easing, PanResponder, StyleSheet, View, useWindowDimensions } from 'react-native';
 
 import type { DataContext, Novel } from '../lib/writer/types';
+import { NAV_HEIGHT, insets } from './theme';
 import { NATIVE_DRIVER } from './ui';
 
 export type Route =
@@ -192,5 +193,6 @@ const styles = StyleSheet.create({
     shadowRadius: 16,
     shadowOffset: { width: -4, height: 0 },
   },
-  edge: { position: 'absolute', left: 0, top: 0, bottom: 0, width: EDGE_WIDTH },
+  // 从导航栏下面开始：这条看不见的边会挡住它底下的点击，不能压在返回按钮上
+  edge: { position: 'absolute', left: 0, top: insets.top + NAV_HEIGHT, bottom: 0, width: EDGE_WIDTH },
 });

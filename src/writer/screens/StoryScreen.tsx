@@ -302,7 +302,10 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
     if (phase.kind === 'advancing') return '正在准备行动卡';
     const n = topChapter ?? chapters[startIndex]?.number;
     if (chapters.length === 0) return sessionName;
-    return n ? `${sessionName} · 第 ${n} / ${chapters.length} 章` : sessionName;
+    if (!n) return sessionName;
+    // 屏幕顶上是还没进章节列表的那一章（刚写完、待确认）：不写「第 3 / 2 章」这种对不上的数
+    if (!chapters.some((c) => c.number === n)) return `${sessionName} · 第 ${n} 章`;
+    return `${sessionName} · 第 ${n} / ${chapters.length} 章`;
   }, [phase, topChapter, chapters, startIndex, sessionName]);
 
   // ── 收尾面板（列表的 footer） ───────────────────────────────────────────

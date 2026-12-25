@@ -1,7 +1,8 @@
 // 用无头 Chrome 按手机尺寸（390×844，2 倍像素）给预览的各个场景截图。无窗口、无声音。
 // 用法：node scripts/writer-preview/shoot.mjs <预览目录> <截图输出目录> [场景名...]
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -57,26 +58,87 @@ const SHOTS = {
   '32-story-polling': ['scene=story-writing-polling&theme=dark&do=hold:critic,end,click:card-0,wait:300,click:card-0-go,wait:3500,end', 9000],
 };
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function killTree(child) {
+  try {
+    if (process.platform === 'win32') execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+    else child.kill('SIGKILL');
+  } catch {
+    /* 已经退出 */
+  }
+}
+
+/** 起一个无头浏览器截一张图。文件出现且大小不再变就算成，然后结束浏览器。 */
+async function shoot(args, file) {
+  const child = spawn(CHROME, args, { stdio: 'ignore' });
+  let exited = false;
+  child.on('exit', () => {
+    exited = true;
+  });
+  const deadline = Date.now() + SHOT_TIMEOUT_MS;
+  let lastSize = -1;
+  let ok = false;
+  while (Date.now() < deadline) {
+    await sleep(400);
+    if (existsSync(file)) {
+      const size = statSync(file).size;
+      if (size > 0 && size === lastSize) {
+        ok = true;
+        break;
+      }
+      lastSize = size;
+    } else if (exited) {
+      break;
+    }
+  }
+  if (!exited) killTree(child);
+  return ok;
+}
+
 mkdirSync(outDir, { recursive: true });
+// 用单独的浏览器配置目录：不和正在用的 Chrome 共用一份配置（共用时命令会被转交给已开着的
+// 那个浏览器，既截不到图，还可能在用户眼前弹出标签页）。
+const profile = resolve(tmpdir(), 'writer-preview-chrome-profile');
 const base = pathToFileURL(resolve(dist, 'index.html')).href;
+const SHOT_TIMEOUT_MS = Number(process.env.SHOT_TIMEOUT_MS) || 120_000;
+const failed = [];
 for (const [name, [query, budget]] of Object.entries(SHOTS)) {
   if (only.length && !only.some((o) => name.includes(o))) continue;
   const file = resolve(outDir, `${name}.png`);
-  execFileSync(
-    CHROME,
-    [
-      '--headless=new',
-      '--disable-gpu',
-      '--mute-audio',
-      '--hide-scrollbars',
-      '--allow-file-access-from-files',
-      '--force-device-scale-factor=2',
-      '--window-size=390,844',
-      `--virtual-time-budget=${budget}`,
-      `--screenshot=${file}`,
-      `${base}?${query}`,
-    ],
-    { stdio: 'ignore', timeout: 60_000 },
-  );
+  const args = [
+    '--headless=new',
+    `--user-data-dir=${profile}`,
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-extensions',
+    '--disable-background-networking',
+    '--disable-component-update',
+    '--disable-sync',
+    '--disable-gpu',
+    '--mute-audio',
+    '--hide-scrollbars',
+    '--allow-file-access-from-files',
+    '--force-device-scale-factor=2',
+    '--window-size=390,844',
+    `--virtual-time-budget=${budget}`,
+    `--screenshot=${file}`,
+    `${base}?${query}`,
+  ];
+  // 截图写出来就算成：有时浏览器截完迟迟不退出（机器忙、后台任务没收尾），不等它，直接结束掉
+  let ok = false;
+  for (let attempt = 0; attempt < 2 && !ok; attempt += 1) {
+    rmSync(file, { force: true });
+    ok = await shoot(args, file);
+  }
+  if (!ok) {
+    failed.push(name);
+    console.log('✗', name);
+    continue;
+  }
   console.log('✓', name);
+}
+if (failed.length) {
+  console.log(`没截成的 ${failed.length} 张：${failed.join(', ')}`);
+  process.exitCode = 1;
 }
