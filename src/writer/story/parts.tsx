@@ -86,9 +86,11 @@ export function draftItems(draft: Draft, first: boolean, afterIntent = false): S
   const heading = hasHeading && blocks[0].type === 'heading' ? blocks[0].text : draft.title ?? '';
   const body = hasHeading ? blocks.slice(1) : blocks;
   const { eyebrow, lines } = splitHeading(heading, draft.number);
+  // 知道章号之后，key 就和它进了章节列表之后的一样：点头、存好的那一刻不会整章重新挂载
+  const prefix = typeof draft.number === 'number' ? `c${draft.number}` : 'draft';
   const items: StoryItem[] = [];
-  if (lines[0]) items.push({ key: 'draft-head', kind: 'head', number: draft.number, eyebrow, lines, chars: 0, first, afterIntent });
-  items.push(...blockItems('draft', body));
+  if (lines[0]) items.push({ key: `${prefix}-head`, kind: 'head', number: draft.number, eyebrow, lines, chars: 0, first, afterIntent });
+  items.push(...blockItems(prefix, body));
   return items;
 }
 
@@ -97,6 +99,20 @@ export function draftItems(draft: Draft, first: boolean, afterIntent = false): S
 interface BlockProps {
   item: StoryItem;
   rs: ReaderStyles;
+}
+
+/** 两个列表项画出来是不是一样的。正文边写边刷新时，每次都会重新生成一批内容相同的新对象。 */
+function sameItem(a: StoryItem, b: StoryItem): boolean {
+  if (a === b) return true;
+  if (a.kind !== b.kind || a.key !== b.key) return false;
+  if (a.kind === 'para' && b.kind === 'para') {
+    if (a.spans.length !== b.spans.length) return false;
+    return a.spans.every((s, i) => s.text === b.spans[i].text && s.bold === b.spans[i].bold && s.italic === b.spans[i].italic);
+  }
+  if (a.kind === 'head' && b.kind === 'head') {
+    return a.eyebrow === b.eyebrow && a.chars === b.chars && a.first === b.first && a.afterIntent === b.afterIntent && a.lines.join('\n') === b.lines.join('\n');
+  }
+  return a.kind === 'rule';
 }
 
 export const StoryBlock = memo(function StoryBlock({ item, rs }: BlockProps) {
@@ -141,7 +157,7 @@ export const StoryBlock = memo(function StoryBlock({ item, rs }: BlockProps) {
     );
   }
   return null;
-});
+}, (prev, next) => prev.rs === next.rs && sameItem(prev.item, next.item));
 
 /** 「你选了」：这一章是照着什么写的。 */
 export function IntentLine({ intent, divider }: { intent: ChapterIntent; divider: boolean }) {
@@ -188,9 +204,11 @@ interface TrackerProps {
   /** 正文已经写了多少字、想了多少字。 */
   draft?: Draft | null;
   revising?: boolean;
+  /** 现在问不到电脑（连着几次轮询都失败）。 */
+  offline?: boolean;
 }
 
-export function Tracker({ stages, current, link, startedAt, draft, revising }: TrackerProps) {
+export function Tracker({ stages, current, link, startedAt, draft, revising, offline }: TrackerProps) {
   const p = usePalette();
   useTicker(true);
   const curIdx = stageIndex(current);
@@ -239,8 +257,10 @@ export function Tracker({ stages, current, link, startedAt, draft, revising }: T
         </Text>
         {startedAt !== null && <Text style={[styles.trackTime, { color: p.muted }]}>{formatElapsed(Date.now() - startedAt)}</Text>}
       </View>
-      <Text style={[styles.trackHint, { color: link === 'polling' ? p.warn : p.faint }]}>
-        {link === 'polling'
+      <Text style={[styles.trackHint, { color: offline || link === 'polling' ? p.warn : p.muted }]}>
+        {offline
+          ? '现在连不上电脑。它多半还在写，连上之后会自动接着显示；也可以在右上角「更多」里放弃这次生成。'
+          : link === 'polling'
           ? '实时连接断了，电脑那边还在写。写完会自动显示出来。'
           : '可以锁屏或者切去别处，写完会自动存好，回来就能看到。'}
       </Text>

@@ -240,3 +240,16 @@ describe('辅助判断', () => {
     expect(draftAlreadySaved(null, [ch(1)])).toBe(false);
   });
 });
+
+describe('reconcile：评审后补的几条', () => {
+  it('第二段在跑、待审记录已经没了（后台正在收尾）→ 接着等，不当成「没有行动卡」', () => {
+    const live: LiveRun = { runId: 'run-2', startedAt: iso(60_000), steps: [{ stepId: 'character_update', status: 'done', finishedAt: iso(9_000) }, { stepId: 'memory_update', status: 'done', finishedAt: iso(4_000) }] };
+    expect(run({ live, latestRun: completedRun('run-1', 1) }).phase).toEqual({ kind: 'advancing', stage: 'cards', link: 'polling', runId: 'run-2' });
+  });
+
+  it('live_run 的时间解析不出来 → 当成旧的，不会一直显示「正在写」', () => {
+    const live = { runId: 'x', startedAt: 'not-a-date', steps: [] } as LiveRun;
+    expect(run({ live, latestRun: completedRun('run-1', 1) }).phase.kind).toBe('choose');
+    expect(run({ live: { runId: 'y' } as LiveRun, latestRun: completedRun('run-1', 1) }).phase.kind).toBe('choose');
+  });
+});

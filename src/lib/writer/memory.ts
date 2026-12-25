@@ -106,6 +106,7 @@ export class WriterMemory {
   private blob: Blob = { v: 1, saves: {}, direct: {} };
   private loaded: Promise<void> | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private writing: Promise<void> = Promise.resolve();
   private listeners = new Set<() => void>();
 
   constructor(private readonly gateway: SettingsGateway) {}
@@ -143,7 +144,10 @@ export class WriterMemory {
 
   patchSave(ctx: DataContext, patch: Partial<SaveMemory>): SaveMemory {
     const key = saveKey(ctx);
-    const next = { ...(this.blob.saves[key] ?? emptySave(ctx)), ...patch, novelId: ctx.novelId, sessionId: ctx.sessionId };
+    const prev = this.blob.saves[key];
+    // 轮询时每几秒会来记一次同样的东西：没变化就不通知、不落盘
+    if (prev && (Object.keys(patch) as Array<keyof SaveMemory>).every((k) => prev[k] === patch[k])) return prev;
+    const next = { ...(prev ?? emptySave(ctx)), ...patch, novelId: ctx.novelId, sessionId: ctx.sessionId };
     this.blob.saves[key] = next;
     prune(this.blob.saves, MAX_SAVES);
     this.schedule();
@@ -189,10 +193,11 @@ export class WriterMemory {
       clearTimeout(this.timer);
       this.timer = null;
     }
-    try {
-      await this.gateway.write(JSON.stringify(this.blob));
-    } catch {
+    // 串行写：前一次没写完就排在它后面，避免旧内容后到、把新内容盖掉
+    const json = JSON.stringify(this.blob);
+    this.writing = this.writing.then(() => this.gateway.write(json)).catch(() => {
       /* 落盘失败只是下次冷启动不记得，不打扰用户 */
-    }
+    });
+    await this.writing;
   }
 }

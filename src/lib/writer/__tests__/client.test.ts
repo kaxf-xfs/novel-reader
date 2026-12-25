@@ -1,6 +1,6 @@
 import { WriterClient } from '../client';
 import { sanitizeWriterConfig, type WriterServer } from '../config';
-import { WriterError, describeError, cleanServerMessage } from '../errors';
+import { WriterError, cleanServerMessage, describeError, reasonText, toWriterError } from '../errors';
 import { createFakeTransport, PROBE_OK, type FakeHandler, type FakeRequest } from '../testing/fakeTransport';
 
 const LAN = 'http://192.168.1.2:3000';
@@ -182,6 +182,14 @@ describe('给用户看的话', () => {
     expect(describeError(new WriterError('unreachable')).suggestSettings).toBe(true);
     expect(describeError(new WriterError('not-configured')).suggestSettings).toBe(true);
     expect(describeError(new WriterError('server', { detail: 'x' })).suggestSettings).toBe(false);
+  });
+
+  it('中文原因直接用；英文原因放在人话后面；程序异常的原文不带出去', () => {
+    expect(reasonText('Error: 余额不足', '后台没说原因。')).toBe('余额不足');
+    expect(reasonText('ECONNRESET', '后台没说原因。')).toBe('后台没说原因（后台原话：ECONNRESET）');
+    expect(reasonText('', '后台没说原因。')).toBe('后台没说原因。');
+    expect(toWriterError(new TypeError("Cannot read properties of undefined (reading 'x')")).detail).toBeUndefined();
+    expect(describeError(new Error('boom')).hint).toBe('稍后再试一次。');
   });
 
   it('服务端原因过长时截断', () => {

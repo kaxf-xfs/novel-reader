@@ -188,8 +188,9 @@ function liveLastActivity(live: LiveRun): number {
 export function isLiveFresh(live: LiveRun | null, now: number): live is LiveRun {
   if (!live?.runId) return false;
   const last = liveLastActivity(live);
-  // 时间解析不出来（老格式）：宁可当它还活着
-  return last === 0 || now - last < LIVE_STALE_MS;
+  // 时间解析不出来：没法判断新旧。宁可当它是旧的——真有一轮在跑，写完会出现待审记录；
+  // 反过来把一份崩溃留下的记录当成「还在写」，界面会一直转圈
+  return last !== 0 && now - last < LIVE_STALE_MS;
 }
 
 export function draftFromApproval(a: AwaitingApproval): Draft {
@@ -284,7 +285,12 @@ export function reconcile(input: ReconcileInput): ReconcileResult {
         phase: { kind: 'writing', stage: stageFromSteps(live.steps, 'prepare'), link: 'polling', revising: false },
       };
     }
-    // 第二段在跑、待审记录却已经没了：马上就结束，按「刚做完」往下判断
+    // 第二段在跑、待审记录却已经没了：后台正在收尾（或者在电脑上点的头）。接着等它，
+    // 不能当成「没有行动卡」——那样读者会再发起一章，和后台撞车
+    return {
+      ...base,
+      phase: { kind: 'advancing', stage: stageFromSteps(live.steps, 'cards'), link: 'polling', runId: live.runId },
+    };
   }
 
   // 3. 后台是安静的
@@ -394,6 +400,8 @@ export interface StoryState {
   regenerating: boolean;
   /** 正在提交一个很快的动作（丢弃、放弃这次生成）。 */
   busy: boolean;
+  /** 生成中轮询连着几次都连不上电脑（后台多半还在写，只是现在问不到）。 */
+  unreachable: boolean;
 }
 
 export function initialStoryState(ctx: DataContext): StoryState {
@@ -409,5 +417,6 @@ export function initialStoryState(ctx: DataContext): StoryState {
     banner: null,
     regenerating: false,
     busy: false,
+    unreachable: false,
   };
 }

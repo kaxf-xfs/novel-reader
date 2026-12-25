@@ -274,6 +274,22 @@ describe('本地记忆', () => {
     await expect(broken.flush()).resolves.toBeUndefined();
   });
 
+  it('内容没变就不通知、不重复落盘（轮询时每几秒会来记一次同样的东西）', async () => {
+    let writes = 0;
+    const g = { read: async () => null, write: async () => { writes += 1; } };
+    const m = new WriterMemory(g);
+    await m.ready();
+    let n = 0;
+    m.subscribe(() => { n += 1; });
+    m.patchSave(ctx, { chapterCount: 2, status: 'choose' });
+    await m.flush();
+    m.patchSave(ctx, { chapterCount: 2, status: 'choose' });
+    m.patchSave(ctx, { chapterCount: 2 });
+    await m.flush();
+    expect(n).toBe(1);
+    expect(writes).toBe(2); // 第二次 flush 是显式调用的；重复的 patch 本身没有再安排落盘
+  });
+
   it('变化时通知订阅者', async () => {
     const m = new WriterMemory(new InMemorySettingsGateway());
     await m.ready();

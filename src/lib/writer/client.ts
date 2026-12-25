@@ -40,6 +40,8 @@ const PROBE_PATH = '/api/reading-prefs';
 const PROBE_TIMEOUT_MS = 6_000;
 const DEFAULT_TIMEOUT_MS = 30_000;
 const CONNECT_TIMEOUT_MS = 12_000;
+/** 流式请求：有的隧道会把响应头压到第一段数据才一起给，多等一会儿。 */
+const STREAM_CONNECT_TIMEOUT_MS = 25_000;
 /** 探路结果的有效期：过了就在下次请求前重新确认。 */
 const RESOLVE_TTL_MS = 5 * 60_000;
 
@@ -153,7 +155,7 @@ export class WriterClient {
         url: server.url + path,
         headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
         body: JSON.stringify(opts.body),
-        connectTimeoutMs: CONNECT_TIMEOUT_MS,
+        connectTimeoutMs: STREAM_CONNECT_TIMEOUT_MS,
         idleTimeoutMs: opts.idleTimeoutMs,
         signal: opts.signal,
         onHeaders: (s, contentType) => {

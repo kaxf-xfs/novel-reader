@@ -10,7 +10,7 @@
  */
 
 import type { WriterApi } from './api';
-import { WriterError, cleanServerMessage, describeError, isConnectivityError, toWriterError } from './errors';
+import { WriterError, cleanServerMessage, describeError, isConnectivityError, reasonText, toWriterError } from './errors';
 import type { WriterMemory } from './memory';
 import { buildStartBody, normalizeOptions, type ChapterIntent } from './options';
 import type { SseEvent } from './sse';
@@ -58,6 +58,10 @@ const FLUSH_MS = 120;
 const MAX_REATTACH = 3;
 /** 离开前台超过这么久，回来时直接放弃旧连接、改为对账。 */
 const BACKGROUND_DROP_MS = 20_000;
+/** 轮询连着这么多次连不上，就告诉读者「现在连不上电脑」。 */
+const UNREACHABLE_AFTER = 3;
+/** 连不上时轮询间隔最长拉到这么久。 */
+const MAX_POLL_BACKOFF_MS = 20_000;
 /** 「出卡」一直没结果的最长等待。 */
 const ADVANCE_MAX_MS = 30 * 60_000;
 
@@ -82,6 +86,7 @@ export class StoryController {
   private deltaBuf = '';
   private thinkBuf = 0;
   private reattachCount = 0;
+  private pollFailures = 0;
   private bannerFromSync = false;
   private disposed = false;
 
@@ -180,6 +185,8 @@ export class StoryController {
         this.api.getLive(this.ctx),
       ]);
       if (stale()) return;
+      this.pollFailures = 0;
+      if (this.state.unreachable) this.set({ unreachable: false });
       const input = {
         ctx: this.ctx,
         snapshot: { chapters, pending, live } as Parameters<typeof reconcile>[0]['snapshot'],
@@ -234,9 +241,13 @@ export class StoryController {
         this.bannerFromSync = true;
         this.set({ banner: { tone: 'error', title: copy.title, hint: copy.hint } });
       }
-      // 轮询中连不上：保持原状态，稍后再问
+      // 轮询中连不上：保持原状态，稍后再问；连着几次都不通就明说，不能一直「还在写」
       const k = this.state.phase.kind;
-      if (k === 'writing' || k === 'advancing') this.schedulePoll(this.pollMs * 2);
+      if (k === 'writing' || k === 'advancing') {
+        this.pollFailures += 1;
+        if (this.pollFailures >= UNREACHABLE_AFTER && !this.state.unreachable) this.set({ unreachable: true });
+        this.schedulePoll(Math.min(this.pollMs * 2 * Math.max(1, this.pollFailures), MAX_POLL_BACKOFF_MS));
+      }
     } finally {
       if (!this.disposed && seq === this.syncSeq && !opts.quiet) this.set({ syncing: false });
     }
@@ -327,6 +338,8 @@ export class StoryController {
 
   private dropStream(): void {
     this.flushDeltas();
+    this.syncSeq += 1; // 在飞的对账结果作废：它看到的是发起这一轮之前的后台
+    if (this.state.syncing) this.set({ syncing: false });
     this.streamGen += 1;
     this.stream?.abort();
     this.stream = null;
@@ -398,6 +411,8 @@ export class StoryController {
     if (phase.kind !== 'review' || phase.stale) return;
     const runId = phase.approval.runId;
     const now = this.now();
+    this.dropStream();
+    this.stopPolling();
     this.steps = [];
     this.reattachCount = 0;
     this.setMemo({ kind: 'advancing', runId, startedAt: now });
@@ -416,6 +431,8 @@ export class StoryController {
     if (phase.kind !== 'review' || phase.stale || phase.approval.phase2Applied) return;
     const { runId, chapter_number, chapter_title } = phase.approval;
     const now = this.now();
+    this.dropStream();
+    this.stopPolling();
     this.steps = [];
     this.setMemo({ kind: 'revising', runId, startedAt: now });
     this.set({
@@ -600,12 +617,12 @@ export class StoryController {
           break;
         }
         case 'error': {
-          const reason = cleanServerMessage(data.message) || '这一章没写成。';
+          const reason = reasonText(data.message, '后台没说原因。');
           finish(() => this.failWrite(reason));
           break;
         }
         case 'done': {
-          if (data.phase === 'failed') finish(() => this.failWrite(stepError || '这一章没写成。'));
+          if (data.phase === 'failed') finish(() => this.failWrite(reasonText(stepError, '后台没说原因。')));
           break;
         }
         default:
@@ -637,7 +654,7 @@ export class StoryController {
         this.set({ banner: { tone: 'error', title: copy.title, hint: copy.hint } });
         await this.sync({ quiet: true });
       } else {
-        this.failWrite(err.kind === 'server' && err.detail ? err.detail : `${copy.title}。${copy.hint}`);
+        this.failWrite(err.kind === 'server' ? reasonText(err.detail, '后台没说原因。') : `${copy.title}。${copy.hint}`);
       }
     }
   }
@@ -759,8 +776,7 @@ export class StoryController {
         terminal = true;
         this.stream = null;
         this.setMemo(null);
-        const reason = cleanServerMessage(data.message);
-        this.set({ banner: { tone: 'error', title: '行动卡没出成', hint: reason || '可以再试一次。' } });
+        this.set({ banner: { tone: 'error', title: '行动卡没出成', hint: reasonText(data.message, '可以再试一次。') } });
         void this.sync({ quiet: true });
       }
     };
@@ -776,9 +792,10 @@ export class StoryController {
       const err = toWriterError(e);
       if (err.kind === 'aborted') return;
       if (err.kind === 'busy') {
-        // 同一轮已经在后台跑着：不算一次重连，接着等
+        // 同一轮已经在后台跑着：不算一次重连，接着等；顺便对一次账，更新进度、检查有没有等太久
         if (reattach) this.reattachCount = Math.max(0, this.reattachCount - 1);
         this.toPolling(this.pollMs);
+        void this.sync({ quiet: true });
         return;
       }
       if (isConnectivityError(err)) {

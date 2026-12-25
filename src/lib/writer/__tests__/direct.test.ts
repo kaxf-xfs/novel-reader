@@ -133,10 +133,13 @@ describe('DirectController', () => {
   it('请求没送到：说明没送达，重试只再发一次', async () => {
     const { backend, api } = setup();
     const save = await api.directCreate('xl', 'deepseek');
-    const c = new DirectController({ api, id: save.id, pollMs: 10 });
+    const c = new DirectController({ api, id: save.id, pollMs: 10, startGraceMs: 80 });
     await c.open();
     backend.loseNextStreamRequest = true;
     c.send({ text: '【清晨】', kind: 'opening' }, '【清晨】');
+    // 宽限期内先不下结论（请求可能还在路上）
+    await new Promise((r) => setTimeout(r, 30));
+    expect(c.getState().live?.phase).not.toBe('error');
     const failed = await until(c, (s) => s.live?.phase === 'error', 4000);
     expect(failed.live?.error).toBe('这一轮好像没有送到电脑上。');
     c.retry();

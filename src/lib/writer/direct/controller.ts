@@ -7,7 +7,7 @@
  */
 
 import type { WriterApi } from '../api';
-import { cleanServerMessage, describeError, isConnectivityError, toWriterError } from '../errors';
+import { describeError, isConnectivityError, reasonText, toWriterError } from '../errors';
 import type { SseEvent } from '../sse';
 import type { DirectJob, DirectSave, DirectUserKind } from '../types';
 
@@ -42,10 +42,14 @@ export interface DirectControllerDeps {
   id: string;
   now?: () => number;
   pollMs?: number;
+  /** 请求发出后多久还看不到后台有这一轮，才认为没送到（测试里调小）。 */
+  startGraceMs?: number;
 }
 
 const FLUSH_MS = 120;
 const BACKGROUND_DROP_MS = 20_000;
+/** 请求发出后这么久还看不到后台有这一轮，才认为没送到。 */
+const START_GRACE_MS = 20_000;
 
 type Listener = (s: DirectState) => void;
 
@@ -55,6 +59,7 @@ export class DirectController {
   private readonly api: WriterApi;
   private readonly id: string;
   private readonly pollMs: number;
+  private readonly startGraceMs: number;
   private readonly nowFn: () => number;
   private stream: AbortController | null = null;
   private gen = 0;
@@ -71,6 +76,7 @@ export class DirectController {
     this.api = deps.api;
     this.id = deps.id;
     this.pollMs = deps.pollMs ?? 3_000;
+    this.startGraceMs = deps.startGraceMs ?? START_GRACE_MS;
     this.nowFn = deps.now ?? Date.now;
   }
 
@@ -223,7 +229,7 @@ export class DirectController {
         finished = true;
         this.stream = null;
         this.flush();
-        this.patchLive({ phase: 'error', error: cleanServerMessage(d.message) || '这一轮没写成。' });
+        this.patchLive({ phase: 'error', error: reasonText(d.message, '后台没说原因。') });
       }
     };
 
@@ -246,7 +252,7 @@ export class DirectController {
         return;
       }
       const copy = describeError(err);
-      this.patchLive({ phase: 'error', error: err.kind === 'server' && err.detail ? err.detail : `${copy.title}。${copy.hint}` });
+      this.patchLive({ phase: 'error', error: err.kind === 'server' ? reasonText(err.detail, '后台没说原因。') : `${copy.title}。${copy.hint}` });
     }
   }
 
@@ -292,7 +298,7 @@ export class DirectController {
       link: 'polling' as const,
     };
     if (job.phase === 'error') {
-      this.set({ live: { ...base, phase: 'error', thinkingChars: 0, content: '', error: cleanServerMessage(job.error) || '这一轮没写成。' } });
+      this.set({ live: { ...base, phase: 'error', thinkingChars: 0, content: '', error: reasonText(job.error, '后台没说原因。') } });
       return;
     }
     this.set({
@@ -319,7 +325,13 @@ export class DirectController {
     const live = this.state.live;
     if (!live || live.phase === 'error') return;
     const landed = this.sawJob || this.mark(this.state.save) !== this.beforeMark;
-    if (landed) this.set({ live: null });
-    else this.set({ live: { ...live, phase: 'error', error: '这一轮好像没有送到电脑上。' } });
+    if (landed) {
+      this.set({ live: null });
+    } else if (this.nowFn() - live.startedAt < this.startGraceMs) {
+      // 请求可能只是还在路上、后台还没登记：先别下结论，再问几次
+      this.startPolling(this.pollMs);
+    } else {
+      this.set({ live: { ...live, phase: 'error', error: '这一轮好像没有送到电脑上。' } });
+    }
   }
 }

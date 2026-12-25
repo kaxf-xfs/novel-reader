@@ -157,7 +157,8 @@ export function createXhrTransport(
       };
       xhr.onerror = () => fail('network');
       xhr.ontimeout = () => fail('timeout');
-      xhr.onabort = () => fail('aborted');
+      // 系统掐掉的请求（切后台等）也会走 onabort：只有我们自己取消的才算 aborted，其余按断线处理
+      xhr.onabort = () => fail(req.signal?.aborted ? 'aborted' : 'network');
 
       try {
         xhr.open(req.method, req.url, true);

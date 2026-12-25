@@ -115,11 +115,23 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
   const restore = useRef<{ offset: number; index: number } | null>(null);
   const [restoring, setRestoring] = useState(false);
   const decided = useRef(false);
+  const pinFirst = useRef(false);
 
   useEffect(() => {
-    if (decided.current || phase.kind === 'loading') return;
+    if (phase.kind === 'loading') return;
+    if (decided.current) {
+      // 空存档写出了第一章：从它排起并钉住，之后再写新章时它不会从列表顶上消失
+      if (pinFirst.current && chapters.length > 0) {
+        pinFirst.current = false;
+        setAnchor(0);
+      }
+      return;
+    }
     decided.current = true;
-    if (chapters.length === 0) return;
+    if (chapters.length === 0) {
+      pinFirst.current = true;
+      return;
+    }
     const spot = memory.getSave(ctx)?.reading;
     const idx = spot ? chapters.findIndex((c) => c.number === spot.chapterNumber) : -1;
     if (spot && idx >= 0) {
@@ -347,7 +359,7 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
       )}
 
       {phase.kind === 'writing' && draftChars > 0 && (
-        <WritingTail label={phase.stage === 'check' ? '写完了，正在通读一遍…' : phase.link === 'polling' ? '电脑那边还在写…' : '还在写…'} />
+        <WritingTail label={state.unreachable ? '现在连不上电脑，连上后接着显示' : phase.stage === 'check' ? '写完了，正在通读一遍…' : phase.link === 'polling' ? '电脑那边还在写…' : '还在写…'} />
       )}
 
       {phase.kind === 'review' && (
@@ -369,7 +381,7 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
         <FadeIn id="advancing">
           <EndMark />
           <PanelTitle title="正在准备接下来的走向" hint="先把这一章发生的事记下来，再想几种往下走的可能。" />
-          <Tracker stages={['memory', 'cards']} current={phase.stage} link={phase.link} startedAt={state.runStartedAt} />
+          <Tracker stages={['memory', 'cards']} current={phase.stage} link={phase.link} startedAt={state.runStartedAt} offline={state.unreachable} />
         </FadeIn>
       )}
 
@@ -477,7 +489,7 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
               item.kind === 'intent' ? (
                 <IntentLine intent={item.intent} divider={chapterBlocks.length > 0} />
               ) : item.kind === 'tracker' && phase.kind === 'writing' ? (
-                <Tracker stages={['prepare', 'write', 'check']} current={phase.stage} link={phase.link} startedAt={state.runStartedAt} draft={draft} revising={phase.revising} />
+                <Tracker stages={['prepare', 'write', 'check']} current={phase.stage} link={phase.link} startedAt={state.runStartedAt} draft={draft} revising={phase.revising} offline={state.unreachable} />
               ) : (
                 <StoryBlock item={item} rs={rs} />
               )

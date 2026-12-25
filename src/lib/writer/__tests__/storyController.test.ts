@@ -343,3 +343,44 @@ describe('StoryController：失败和反悔', () => {
     controller.dispose();
   });
 });
+
+describe('StoryController：评审后补的几条', () => {
+  it('生成中电脑一直连不上：连着几次之后明说连不上（不再只说「还在写」），连上后自动恢复', async () => {
+    const { controller, backend } = setup({ chapters: 1 });
+    await controller.open();
+    backend.dropNextStreamAfter = 2;
+    const release = backend.holdBefore('critic');
+    controller.start(intentFromOpening('接着写', undefined, 'continue'));
+    await until(controller, (s) => s.phase.kind === 'writing' && s.phase.link === 'polling');
+    backend.offline = true;
+    const off = await until(controller, (s) => s.unreachable, 6000);
+    expect(off.phase.kind).toBe('writing'); // 状态不乱跳，只是多了「连不上」
+    backend.offline = false;
+    release();
+    const s = await until(controller, phaseIs('review'), 6000);
+    expect(s.unreachable).toBe(false);
+    controller.dispose();
+  }, 15000);
+
+  it('发起新的一轮时，之前还在路上的对账结果作废（不会用旧快照盖掉「正在写」）', async () => {
+    const { controller, backend } = setup({ chapters: 1 });
+    await controller.open();
+    backend.holdBefore('critic');
+    const slow = controller.sync(); // 这次对账看到的是「还没开始写」
+    controller.start(intentFromOpening('接着写', undefined, 'continue'));
+    await slow;
+    expect(controller.getState().phase.kind).toBe('writing');
+    expect(controller.getState().syncing).toBe(false);
+    controller.dispose();
+  });
+
+  it('后台报的是英文原因：前面加一句人话，原文当补充', async () => {
+    const { controller, backend } = setup({ chapters: 1 });
+    await controller.open();
+    backend.failWriterWith = 'fetch failed: 429 Too Many Requests';
+    controller.start(intentFromOpening('接着写', undefined, 'continue'));
+    const failed = await until(controller, phaseIs('failed'));
+    expect(failed.phase.kind === 'failed' && failed.phase.reason).toBe('后台没说原因（后台原话：fetch failed: 429 Too Many Requests）');
+    controller.dispose();
+  });
+});

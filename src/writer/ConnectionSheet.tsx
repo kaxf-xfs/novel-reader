@@ -115,7 +115,7 @@ export function ConnectionSheet({ visible, onClose }: ConnectionSheetProps) {
                     </Text>
                     <Text style={[styles.rowMeta, { color: pr?.state === 'fail' ? p.danger : p.muted }]} numberOfLines={1}>
                       {s.label || defaultServerLabel(s.url)}
-                      {pr?.state === 'ok' ? ` · 通了，${pr.ms} 毫秒` : pr?.state === 'fail' ? ` · ${pr.reason}` : ' · 正在试…'}
+                      {pr?.state === 'ok' ? ` · 通了${pr.ms >= 1 ? `，${Math.round(pr.ms)} 毫秒` : ''}` :pr?.state === 'fail' ? ` · ${pr.reason}` : ' · 正在试…'}
                     </Text>
                   </View>
                   <Tap onPress={() => remove(s.id)} accessibilityLabel={`删除地址 ${displayHost(s.url)}`} style={styles.rowRemove} scale={0.9} testID={`remove-${i}`}>

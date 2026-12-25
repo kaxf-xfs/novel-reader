@@ -48,7 +48,22 @@ export function isWriterError(e: unknown): e is WriterError {
 
 export function toWriterError(e: unknown): WriterError {
   if (isWriterError(e)) return e;
-  return new WriterError('server', { detail: cleanServerMessage(e instanceof Error ? e.message : String(e)) });
+  // 不是我们自己分类过的错（多半是程序里的异常）：原文对用户没有意义，不带出去
+  return new WriterError('server');
+}
+
+const HAS_CJK = /[\u3400-\u9fff]/;
+
+/**
+ * 后台给的失败原因 → 给用户看的一句话。
+ * 中文原因直接用；英文原因（比如上游模型接口的报错）放在一句人话后面当补充，不当标题。
+ */
+export function reasonText(raw: unknown, fallback: string): string {
+  const msg = cleanServerMessage(raw);
+  if (!msg) return fallback;
+  if (HAS_CJK.test(msg)) return msg;
+  const short = msg.length > 90 ? `${msg.slice(0, 90)}…` : msg;
+  return `${fallback.replace(/[。.]$/, '')}（后台原话：${short}）`;
 }
 
 /** 这类错误说明「这条地址现在走不通」，可以换一条地址再试。 */
@@ -134,7 +149,7 @@ export function describeError(e: unknown): ErrorCopy {
     default:
       return {
         title: '写作服务报了个错',
-        hint: err.detail ? err.detail : '稍后再试一次。',
+        hint: reasonText(err.detail, '稍后再试一次。'),
         suggestSettings: false,
       };
   }

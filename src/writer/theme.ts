@@ -55,6 +55,17 @@ export function contrastRatio(a: string, b: string): number {
   return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
 }
 
+/**
+ * 把 color 一点点往 toward 靠，直到它和 against 的对比度够 min 为止。
+ * 阅读主题里的强调色、次要文字色是给大块正文配的，直接拿来做小字和按钮
+ * 在个别主题下不够清楚（米黄、护眼的次要文字只有 2.8:1），用它补到够。
+ */
+export function ensureContrast(color: string, against: string, min: number, toward: string): string {
+  let c = color;
+  for (let i = 0; i < 20 && contrastRatio(c, against) < min; i += 1) c = mix(c, toward, 0.08);
+  return c;
+}
+
 // ── 配色 ───────────────────────────────────────────────────────────────────
 
 export interface Palette {
@@ -107,7 +118,7 @@ export const SHELL: Palette = {
   muted: '#7c766a',
   faint: '#a8a293',
   hair: '#eae7df',
-  outline: '#e2ded4',
+  outline: '#dcd8cd',
   accent: '#2c7a6b',
   accentSoft: '#eaf3f0',
   onAccent: '#ffffff',
@@ -122,28 +133,41 @@ export const SHELL: Palette = {
 /** 阅读面：从阅读主题推出一整套。 */
 export function paletteFromTheme(theme: Theme): Palette {
   const dark = luminance(theme.background) < 0.3;
-  const { background: bg, text, heading, subtle, border, accent } = theme;
+  const { background: bg, text, heading, subtle, border } = theme;
+  const surface = mix(bg, text, dark ? 0.07 : 0.045);
+  const surfaceRaised = mix(bg, text, dark ? 0.12 : 0.08);
+  // 往「更实」的方向补对比度：深色主题往亮处走，浅色主题往暗处走
+  const stronger = dark ? '#ffffff' : '#000000';
+  // 强调色既当小字（压在卡片上）又当按钮底色（上面压字），两头都要够
   const onAccentLight = '#ffffff';
   const onAccentDark = mix(bg, '#000000', dark ? 0.2 : 0.75);
+  let accent = ensureContrast(theme.accent, surfaceRaised, 4.5, stronger);
+  const pickOn = (a: string) => (contrastRatio(a, onAccentLight) >= contrastRatio(a, onAccentDark) ? onAccentLight : onAccentDark);
+  accent = ensureContrast(accent, pickOn(accent), 4.5, stronger);
+  const dangerBase = dark ? '#e08a7c' : '#b23b2e';
+  const warnBase = dark ? '#d9b06a' : '#8f6418';
+  const dangerSoft = mix(bg, dangerBase, 0.13);
+  const warnSoft = mix(bg, warnBase, 0.13);
+  const muted = ensureContrast(subtle, surfaceRaised, 3.6, text);
   return {
     dark,
     bg,
-    surface: mix(bg, text, dark ? 0.07 : 0.045),
-    surfaceRaised: mix(bg, text, dark ? 0.12 : 0.08),
-    field: dark ? mix(bg, text, 0.07) : mix(bg, '#ffffff', 0.6),
+    surface,
+    surfaceRaised,
+    field: dark ? surface : mix(bg, '#ffffff', 0.6),
     text,
     heading,
-    muted: subtle,
-    faint: mix(subtle, bg, 0.35),
+    muted,
+    faint: mix(muted, bg, 0.35),
     hair: border,
     outline: mix(bg, text, dark ? 0.2 : 0.16),
     accent,
     accentSoft: mix(bg, accent, dark ? 0.2 : 0.14),
-    onAccent: contrastRatio(accent, onAccentLight) >= contrastRatio(accent, onAccentDark) ? onAccentLight : onAccentDark,
-    danger: dark ? '#e08a7c' : '#b23b2e',
-    dangerSoft: mix(bg, dark ? '#e08a7c' : '#b23b2e', 0.13),
-    warn: dark ? '#d9b06a' : '#8f6418',
-    warnSoft: mix(bg, dark ? '#d9b06a' : '#8f6418', 0.13),
+    onAccent: pickOn(accent),
+    danger: ensureContrast(dangerBase, dangerSoft, 4.5, stronger),
+    dangerSoft,
+    warn: ensureContrast(warnBase, warnSoft, 4.5, stronger),
+    warnSoft,
     scrim: dark ? 'rgba(0, 0, 0, 0.55)' : 'rgba(22, 20, 16, 0.38)',
     skeleton: mix(bg, text, dark ? 0.1 : 0.07),
   };

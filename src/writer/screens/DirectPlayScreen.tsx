@@ -50,7 +50,7 @@ function userLabel(kind: DirectUserKind): string {
 function userText(text: string, kind: DirectUserKind): string {
   if (kind === 'option') {
     const opt = parseDirectReply(`# 选项\n${text}`).options[0];
-    if (opt) return [opt.label, opt.detail].filter(Boolean).join('\n');
+    if (opt) return [opt.label.replace(/^【|】$/g, ''), opt.detail].filter(Boolean).join('\n');
   }
   return text.replace(/\*\*/g, '').replace(/^【|】$/g, '');
 }
@@ -61,7 +61,7 @@ function replyItems(prefix: string, text: string, headingFallback: string): { it
   const heading = p.heading || headingFallback;
   if (heading) {
     const { eyebrow, lines } = splitHeading(heading);
-    items.push({ key: `${prefix}-head`, kind: 'head', eyebrow, lines, chars: 0, first: true });
+    items.push({ key: `${prefix}-head`, kind: 'head', eyebrow, lines, chars: 0, first: false, afterIntent: true });
   }
   parseBlocks(p.body).forEach((b, i) => {
     if (b.type === 'paragraph') items.push({ key: `${prefix}-${i}`, kind: 'para', spans: b.spans });
@@ -143,18 +143,16 @@ export function DirectPlayScreen({ id, cardName, opening }: DirectPlayScreenProp
   // 默认只排最后一轮，往前看再一轮一轮加
   const [anchor, setAnchor] = useState<number | null>(null);
   const startIndex = Math.max(0, Math.min(anchor ?? shownTurns.length - 1, shownTurns.length - 1));
-  // 新的一轮写完：从它的开头读起
-  const turnCount = shownTurns.length;
-  const prevCount = useRef(turnCount);
   const listRef = useRef<FlatList<Item>>(null);
-  const [listKey, setListKey] = useState(0);
-  useEffect(() => {
-    if (turnCount > prevCount.current && !live) {
-      setAnchor(turnCount - 1);
-      setListKey((k) => k + 1);
-    }
-    prevCount.current = turnCount;
-  }, [turnCount, live]);
+  // 发出新的一轮之前把「从哪一轮排起」钉住：写完之后上面那一轮还在原处，
+  // 正在读的位置不会因为列表换了开头而跳走
+  const sendTurn = useCallback(
+    (payload: Parameters<DirectController['send']>[0], text: string) => {
+      setAnchor(startIndex);
+      controller.send(payload, text);
+    },
+    [controller, startIndex],
+  );
 
   const turnBlocks = useMemo(
     () => shownTurns.slice(startIndex).flatMap((t, i, arr) => turnItems(t, startIndex + i === shownTurns.length - 1 && !live, i === 0)),
@@ -190,7 +188,7 @@ export function DirectPlayScreen({ id, cardName, opening }: DirectPlayScreenProp
   useEffect(() => () => void (swapTimer.current && clearTimeout(swapTimer.current)), []);
 
   const lastParsed = useMemo(() => (lastTurn ? parseDirectReply(lastTurn.assistant) : null), [lastTurn]);
-  const pick = useCallback((o: DirectOption) => controller.send({ text: o.raw, kind: 'option' }, o.raw), [controller]);
+  const pick = useCallback((o: DirectOption) => sendTurn({ text: o.raw, kind: 'option' }, o.raw), [sendTurn]);
 
   const regenerate = () => {
     setSheet(null);
@@ -199,7 +197,7 @@ export function DirectPlayScreen({ id, cardName, opening }: DirectPlayScreenProp
     setTimeout(() => {
       Alert.alert('重写这一轮？', `现在这一轮会被丢掉，用同一句话再写一次${paid ? '，会再花一次钱' : ''}。`, [
         { text: '不了', style: 'cancel' },
-        { text: '重写', style: 'destructive', onPress: () => controller.send({ regenerate: true }, lastTurn.user) },
+        { text: '重写', style: 'destructive', onPress: () => sendTurn({ regenerate: true }, lastTurn.user) },
       ]);
     }, SHEET_SWAP_MS);
   };
@@ -238,7 +236,7 @@ export function DirectPlayScreen({ id, cardName, opening }: DirectPlayScreenProp
             </>
           ) : (
             <>
-              <PanelTitle title="接下来" hint={lastParsed.optionsHeading.replace(/^【[^】]*】/, '') || '点一个看看，定了再写。'} />
+              <PanelTitle title="接下来" hint="点一个看看，定了再写。" />
               <DirectOptions options={lastParsed.options} onPick={pick} fontFamily={rs.paragraph.fontFamily} />
             </>
           )}
@@ -282,7 +280,6 @@ export function DirectPlayScreen({ id, cardName, opening }: DirectPlayScreenProp
 
         {save && (
           <FlatList
-            key={listKey}
             ref={listRef}
             data={data}
             keyExtractor={(it) => it.key}
@@ -319,7 +316,7 @@ export function DirectPlayScreen({ id, cardName, opening }: DirectPlayScreenProp
           onClose={() => setComposing(false)}
           onSubmit={(_, r) => {
             setComposing(false);
-            controller.send({ text: r.text, kind: turns.length ? 'custom' : 'opening' }, r.text);
+            sendTurn({ text: r.text, kind: turns.length ? 'custom' : 'opening' }, r.text);
           }}
         />
         <ReaderSettingsSheet visible={sheet === 'typography'} onClose={() => setSheet(null)} />
@@ -391,7 +388,7 @@ function LiveStatus({ live }: { live: DirectLive }) {
         </Text>
         <Text style={[styles.liveTime, { color: p.muted }]}>{formatElapsed(Date.now() - live.startedAt)}</Text>
       </View>
-      <Text style={[styles.liveHint, { color: live.link === 'polling' ? p.warn : p.faint }]}>
+      <Text style={[styles.liveHint, { color: live.link === 'polling' ? p.warn : p.muted }]}>
         {live.link === 'polling' ? '实时连接断了，电脑那边还在写。这里每隔几秒更新一次。' : '一轮一般要两三分钟。可以锁屏或者切去别处，写完会自动存好。'}
       </Text>
     </View>
