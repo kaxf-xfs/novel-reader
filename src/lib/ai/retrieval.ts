@@ -1,6 +1,9 @@
 /**
  * 增量 7 Task 5: 问书的查询感知检索。扩词（LLM）+ 章小结关键词打分（纯）+
  * 防剧透抽段（只读候选章、只碰 ≤cutoff）。不复用 searchBook（它扫全书含未读章）。
+ *
+ * 打磨（2026-12）：所有排序都按「词的稀有度」加权。真调时发现，按「命中几个词」排，
+ * 主角的名字到处都是，会把名额全占掉，问一个只出场过一次的人反而检索不到。
  */
 
 import type { FileGateway } from '../import/importBook';
@@ -74,34 +77,88 @@ export async function extractQueryTerms(
   }
 }
 
-/** 对已缓存章小结（level 0）按关键词命中次数打分，降序，只留命中的。 */
+/**
+ * 稀有度权重：一个词命中的单位（章小结 / 原文段）越少，越能把相关内容和无关内容分开。
+ * df=1 → 0.91，df=10 → 0.40，df=1000 → 0.14。主角名这种到处都有的词几乎不加分。
+ */
+export function rarityWeight(df: number): number {
+  return 1 / Math.log(2 + Math.max(0, df));
+}
+
+/** 去空、去重（保持顺序）。 */
+function cleanTerms(terms: string[]): string[] {
+  return Array.from(new Set(terms.map((t) => (t ?? '').trim()).filter(Boolean)));
+}
+
+/**
+ * 对已缓存章小结（level 0）打分，降序，只留命中的。
+ * 分数 = Σ（该词在小结里出现次数的对数饱和 × 该词的稀有度权重），稀有度按「有多少篇小结提到它」算。
+ */
 export function scoreChapterSummaries(
   summaries: SummaryRecord[],
   terms: string[],
 ): { idx: number; score: number }[] {
-  return summaries
-    .filter((s) => s.level === 0)
-    .map((s) => {
-      let score = 0;
-      for (const t of terms) {
-        if (!t) continue;
-        let from = 0;
-        for (;;) {
-          const at = s.summary.indexOf(t, from);
-          if (at === -1) break;
-          score += 1;
-          from = at + t.length;
-        }
+  const clean = cleanTerms(terms);
+  const chapters = summaries.filter((s) => s.level === 0);
+  const counts = chapters.map((s) =>
+    clean.map((t) => {
+      let n = 0;
+      let from = 0;
+      for (;;) {
+        const at = s.summary.indexOf(t, from);
+        if (at === -1) break;
+        n += 1;
+        from = at + t.length;
       }
-      return { idx: s.idx, score };
-    })
+      return n;
+    }),
+  );
+  const weights = clean.map((_, ti) => rarityWeight(counts.reduce((df, row) => df + (row[ti] > 0 ? 1 : 0), 0)));
+  // 次数做对数饱和：一篇小结里把主角名提四遍，不该比「提到了那个稀有名字」更相关。
+  const tf = (n: number) => (n > 0 ? 1 + Math.log(n) : 0);
+  return chapters
+    .map((s, si) => ({ idx: s.idx, score: counts[si].reduce((sum, n, ti) => sum + tf(n) * weights[ti], 0) }))
     .filter((x) => x.score > 0)
-    .sort((a, b) => b.score - a.score);
+    .sort((a, b) => b.score - a.score || a.idx - b.idx);
+}
+
+export interface RetrievedPassage {
+  chapterIdx: number;
+  blockIndex: number;
+  text: string;
+}
+
+/** 一个命中段：原文 + 它命中了哪些检索词。 */
+interface Candidate {
+  chapterIdx: number;
+  blockIndex: number;
+  block: string;
+  hits: string[];
+}
+
+/** 把选中的段落裁成片段：以它命中的最稀有的那个词为中心。按章节顺序输出。 */
+function toPassages<T extends Candidate>(
+  picked: T[],
+  dfOf: (term: string) => number,
+): (RetrievedPassage & { score: number })[] {
+  return picked
+    .slice()
+    .sort((a, b) => a.chapterIdx - b.chapterIdx || a.blockIndex - b.blockIndex)
+    .map((c) => {
+      const rarest = c.hits.reduce((best, t) => (dfOf(t) < dfOf(best) ? t : best), c.hits[0]);
+      return {
+        chapterIdx: c.chapterIdx,
+        blockIndex: c.blockIndex,
+        text: makeSearchSnippet(c.block, rarest, { before: 80, after: 200 }),
+        score: c.hits.reduce((sum, t) => sum + rarityWeight(dfOf(t)), 0),
+      };
+    });
 }
 
 /**
  * 只对候选章（先过滤到 idx ≤ cutoff，防剧透）读原文、抽含任一 term 的正文段，
  * 用 makeSearchSnippet 大窗口裁剪。绝不读 idx > cutoff 的章。I/O 有界（≤ 候选数）。
+ * 段落多于 maxBlocks 时按稀有度加权的分数取前几名（稀有度在候选章范围内统计）。
  */
 export async function retrieveRelevantPassages(
   deps: { fs: FileGateway },
@@ -113,37 +170,45 @@ export async function retrieveRelevantPassages(
     cutoff: number;
     maxBlocks?: number;
   },
-): Promise<{ chapterIdx: number; blockIndex: number; text: string }[]> {
+): Promise<RetrievedPassage[]> {
   const { fs } = deps;
-  const { book, chapters, candidateIdx, terms, cutoff, maxBlocks = 12 } = params;
+  const { book, chapters, candidateIdx, cutoff, maxBlocks = 12 } = params;
+  const terms = cleanTerms(params.terms);
   const safe = candidateIdx.filter((i) => i <= cutoff); // 防剧透硬边界
-  const out: { chapterIdx: number; blockIndex: number; text: string }[] = [];
+  if (terms.length === 0) return [];
 
+  const df = new Map<string, number>();
+  const found: Candidate[] = [];
   for (const i of safe) {
-    if (out.length >= maxBlocks) break;
     const chapter = chapters.find((c) => c.index === i);
     if (!chapter) continue;
     const raw = await readChapterText(fs, book.normalizedPath, chapter); // i ≤ cutoff → spoiler-safe
     const blocks = splitBlocks(raw);
     // 从 block1 起（跳过标题块 0）
     for (let bi = 1; bi < blocks.length; bi++) {
-      const block = blocks[bi];
-      const hit = terms.find((t) => t && block.includes(t));
-      if (!hit) continue;
-      out.push({ chapterIdx: i, blockIndex: bi, text: makeSearchSnippet(block, hit, { before: 80, after: 200 }) });
-      if (out.length >= maxBlocks) break;
+      const hits = terms.filter((t) => blocks[bi].includes(t));
+      if (hits.length === 0) continue;
+      for (const t of hits) df.set(t, (df.get(t) ?? 0) + 1);
+      found.push({ chapterIdx: i, blockIndex: bi, block: blocks[bi], hits });
     }
   }
-  return out;
+  const dfOf = (t: string) => df.get(t) ?? 0;
+  const scoreOf = (c: Candidate) => c.hits.reduce((sum, t) => sum + rarityWeight(dfOf(t)), 0);
+  const picked = found
+    .map((c, order) => ({ c, order, score: scoreOf(c) }))
+    .sort((a, b) => b.score - a.score || a.order - b.order)
+    .slice(0, maxBlocks)
+    .map((x) => x.c);
+  return toPassages(picked, dfOf).map(({ chapterIdx, blockIndex, text }) => ({ chapterIdx, blockIndex, text }));
 }
 
-export interface ScannedPassage {
-  chapterIdx: number;
-  blockIndex: number;
-  text: string;
-  /** 这一段命中了几个不同的检索词（越多越相关）。 */
+export interface ScannedPassage extends RetrievedPassage {
+  /** 稀有度加权后的相关度（越大越相关）。 */
   score: number;
 }
+
+/** 每个检索词额外保留的「最早出现」的段数——人物、设定初次登场的那段往往最能回答「这是谁 / 这是什么」。 */
+const KEEP_EARLIEST = 3;
 
 /**
  * 不依赖摘要的原文检索：从 cutoff 往回逐章读「已读」原文，找含检索词的段落。
@@ -153,8 +218,14 @@ export interface ScannedPassage {
  *
  * 防剧透：只读 idx ≤ cutoff 的章（循环上界就是 cutoff，另有逐条断言兜底）。
  * 有界：最多扫 maxChapters 章、最多花 budgetMs 毫秒（15–20MB 的长篇不会卡住提问）；
- * 从最近读过的章往回扫，所以预算不够时丢的是最久远的部分。
- * 选段：按「命中不同检索词的个数」降序，同分取更近的章；输出按章节顺序排。
+ * 从最近读过的章往回扫，所以预算不够时丢的是最久远的部分。内存也有界：每个词只留
+ * 最近的 maxBlocks 段 + 最早的几段，不会把整本已读原文攥在手里。
+ *
+ * 选段（都按稀有度加权）：
+ *  1. 先保证每个检索词至少有一段——从最稀有的词开始，各取它分数最高的一段
+ *     （同分取最早的：初次登场）。这样只出现过一次的人不会被主角的名字挤掉；
+ *  2. 剩下的名额按分数从高到低补，同分取更近的章。
+ * 输出按章节顺序。
  */
 export async function scanReadPassages(
   deps: { fs: FileGateway; now?: () => number },
@@ -175,13 +246,15 @@ export async function scanReadPassages(
   const now = deps.now ?? Date.now;
   const { book, chapters, cutoff, maxBlocks = 12, maxChapters = 4000, budgetMs = 2500, signal } = params;
   // 单字词在原文里到处都是，只会带来噪音。
-  const terms = Array.from(new Set(params.terms.map((t) => t.trim()).filter((t) => t.length >= 2)));
+  const terms = cleanTerms(params.terms).filter((t) => t.length >= 2);
   const skip = new Set(params.skipIdx ?? []);
   const last = Math.min(cutoff, chapters.length - 1);
-  if (terms.length === 0 || last < 0) return { passages: [], scannedChapters: 0, exhausted: true };
+  if (terms.length === 0 || last < 0 || maxBlocks <= 0) return { passages: [], scannedChapters: 0, exhausted: true };
+
+  const perTerm = new Map<string, { df: number; recent: Candidate[]; earliest: Candidate[] }>();
+  for (const t of terms) perTerm.set(t, { df: 0, recent: [], earliest: [] });
 
   const started = now();
-  const found: ScannedPassage[] = [];
   let scanned = 0;
   let exhausted = true;
   for (let i = last; i >= 0; i--) {
@@ -198,30 +271,47 @@ export async function scanReadPassages(
     // 先整章粗筛：一个词都不含就不用切段。
     if (!terms.some((t) => raw.includes(t))) continue;
     const blocks = splitBlocks(raw);
-    for (let bi = 1; bi < blocks.length; bi++) {
-      const block = blocks[bi];
-      let score = 0;
-      let firstHit: string | null = null;
-      for (const t of terms) {
-        if (block.includes(t)) {
-          score += 1;
-          if (!firstHit) firstHit = t;
+    // 章内倒着走：整体就是严格的「从新到旧」，recent 先装满的一定是最近的，earliest 最后留下的一定是最早的。
+    for (let bi = blocks.length - 1; bi >= 1; bi--) {
+      const hits = terms.filter((t) => blocks[bi].includes(t));
+      if (hits.length === 0) continue;
+      const cand: Candidate = { chapterIdx: chapter.index, blockIndex: bi, block: blocks[bi], hits };
+      for (const t of hits) {
+        const st = perTerm.get(t)!;
+        st.df += 1;
+        if (st.recent.length < maxBlocks) st.recent.push(cand);
+        else {
+          st.earliest.push(cand);
+          if (st.earliest.length > KEEP_EARLIEST) st.earliest.shift();
         }
       }
-      if (!firstHit) continue;
-      found.push({
-        chapterIdx: chapter.index,
-        blockIndex: bi,
-        text: makeSearchSnippet(block, firstHit, { before: 80, after: 200 }),
-        score,
-      });
     }
   }
 
-  const picked = found
-    .sort((a, b) => b.score - a.score || b.chapterIdx - a.chapterIdx || a.blockIndex - b.blockIndex)
-    .slice(0, maxBlocks)
-    .filter((p) => p.chapterIdx <= cutoff)
-    .sort((a, b) => a.chapterIdx - b.chapterIdx || a.blockIndex - b.blockIndex);
-  return { passages: picked, scannedChapters: scanned, exhausted };
+  const dfOf = (t: string) => perTerm.get(t)?.df ?? 0;
+  const scoreOf = (c: Candidate) => c.hits.reduce((sum, t) => sum + rarityWeight(dfOf(t)), 0);
+  const older = (a: Candidate, b: Candidate) => a.chapterIdx - b.chapterIdx || a.blockIndex - b.blockIndex;
+
+  const picked = new Set<Candidate>();
+  // 1) 每个词保底一段，稀有的词先挑。
+  const byRarity = terms.filter((t) => dfOf(t) > 0).sort((a, b) => dfOf(a) - dfOf(b));
+  for (const t of byRarity) {
+    if (picked.size >= maxBlocks) break;
+    const st = perTerm.get(t)!;
+    const pool = [...st.recent, ...st.earliest];
+    if (pool.some((c) => picked.has(c))) continue; // 这个词已经被别的词选中的段落覆盖了
+    const best = pool.reduce((a, b) => (scoreOf(b) > scoreOf(a) || (scoreOf(b) === scoreOf(a) && older(b, a) < 0) ? b : a));
+    picked.add(best);
+  }
+  // 2) 余下名额按分数补，同分取更近的。
+  const rest = new Set<Candidate>();
+  for (const st of perTerm.values()) for (const c of [...st.recent, ...st.earliest]) if (!picked.has(c)) rest.add(c);
+  const ranked = [...rest].sort((a, b) => scoreOf(b) - scoreOf(a) || older(b, a));
+  for (const c of ranked) {
+    if (picked.size >= maxBlocks) break;
+    picked.add(c);
+  }
+
+  const passages = toPassages([...picked].filter((c) => c.chapterIdx <= cutoff), dfOf);
+  return { passages, scannedChapters: scanned, exhausted };
 }

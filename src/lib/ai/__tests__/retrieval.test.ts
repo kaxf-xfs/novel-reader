@@ -2,7 +2,7 @@
  * 增量 7 Task 5: retrieval.ts — 关键词提取 + 章节小结打分 + 防剧透抽段。
  */
 
-import { extractQueryTerms, scoreChapterSummaries, retrieveRelevantPassages } from '../retrieval';
+import { extractQueryTerms, rarityWeight, scoreChapterSummaries, retrieveRelevantPassages } from '../retrieval';
 
 describe('scoreChapterSummaries', () => {
   test('按命中降序、只含命中的条目', () => {
@@ -33,6 +33,42 @@ describe('scoreChapterSummaries', () => {
     ] as any;
     const r = scoreChapterSummaries(sums, ['韩立']);
     expect(r.length).toBe(0);
+  });
+});
+
+describe('rarity weighting (a term found everywhere should barely count)', () => {
+  const rec = (idx: number, summary: string) => ({ idx, summary, level: 0, bookId: 'b', model: 'm', promptVersion: 'v2', createdAt: 1 }) as any;
+
+  test('rarityWeight 随出现面变广而下降', () => {
+    expect(rarityWeight(1)).toBeGreaterThan(rarityWeight(10));
+    expect(rarityWeight(10)).toBeGreaterThan(rarityWeight(1000));
+    expect(rarityWeight(0)).toBeGreaterThan(0);
+  });
+
+  test('章小结打分：只提一次稀有名的章，排在反复提主角名的章前面', () => {
+    const sums = [
+      rec(0, '韩立 韩立 韩立 韩立'),
+      rec(1, '韩立 韩立 韩立'),
+      rec(2, '韩立 遇见 韩铸'),
+      rec(3, '韩立 修炼'),
+      rec(4, '韩立 下山'),
+    ];
+    const r = scoreChapterSummaries(sums, ['韩铸', '韩立']);
+    expect(r[0].idx).toBe(2);
+    expect(r).toHaveLength(5);
+  });
+
+  test('候选章内抽段：超出 maxBlocks 时留下命中稀有词的段，而不是先到先得', async () => {
+    const chapters = Array.from({ length: 2 }, (_, i) => ({ bookId: 'b', index: i, title: `T${i}`, level: 0, byteStart: i, byteEnd: i + 1 })) as any;
+    const fs = {
+      readRange: async (_p: string, s: number) =>
+        Buffer.from(s === 0 ? ['T', '韩立甲', '韩立乙', '韩立丙'].join('\n') : ['T', '韩立丁', '韩铸是二哥'].join('\n'), 'utf8'),
+    } as any;
+    const res = await retrieveRelevantPassages(
+      { fs },
+      { book: { id: 'b', normalizedPath: '/x' } as any, chapters, candidateIdx: [0, 1], terms: ['韩立', '韩铸'], cutoff: 1, maxBlocks: 2 },
+    );
+    expect(res.some((p) => p.text.includes('韩铸是二哥'))).toBe(true);
   });
 });
 

@@ -76,7 +76,41 @@ describe('scanReadPassages', () => {
     const chapters = await repo.getChapters(book.id);
     const { passages } = await scanReadPassages({ fs }, { book, chapters, terms: ['韩立', '墨大夫'], cutoff: 3, maxBlocks: 2 });
     expect(passages.map((p) => p.chapterIdx)).toEqual([1, 2]); // 双命中的 c2 必入选；同分取更近的 c3
-    expect(passages.find((p) => p.chapterIdx === 1)?.score).toBe(2);
+    const both = passages.find((p) => p.chapterIdx === 1)!.score;
+    const one = passages.find((p) => p.chapterIdx === 2)!.score;
+    expect(both).toBeGreaterThan(one);
+  });
+
+  it('a name that appears once is not crowded out by the protagonist, who is everywhere (found in a live run)', async () => {
+    const repo = new InMemoryBookRepository();
+    const fs = new FakeFileGateway();
+    // 第 1 章提到一次「韩铸」；之后 60 章每章都有好几段「韩立」。
+    const chapters = Array.from({ length: 61 }, (_, i) => ({
+      title: `c${i + 1}`,
+      body: i === 0 ? '韩铸是二哥，正挨着弟弟酣睡' : '韩立又修炼了一夜',
+    }));
+    const book = await seedReader(repo, fs, { chapters });
+    const recs = await repo.getChapters(book.id);
+    const { passages } = await scanReadPassages({ fs }, { book, chapters: recs, terms: ['韩铸', '韩立'], cutoff: 60, maxBlocks: 8 });
+    expect(passages).toHaveLength(8);
+    expect(passages[0].chapterIdx).toBe(0);
+    expect(passages[0].text).toContain('韩铸是二哥');
+    // 稀有的那段分数最高
+    expect(Math.max(...passages.map((p) => p.score))).toBe(passages[0].score);
+  });
+
+  it('keeps the earliest mention of a frequent term too (first appearances answer "who is X")', async () => {
+    const repo = new InMemoryBookRepository();
+    const fs = new FakeFileGateway();
+    const chapters = Array.from({ length: 40 }, (_, i) => ({
+      title: `c${i + 1}`,
+      body: i === 0 ? '墨大夫初次登场，是七玄门的大夫' : '墨大夫又来了',
+    }));
+    const book = await seedReader(repo, fs, { chapters });
+    const recs = await repo.getChapters(book.id);
+    const { passages } = await scanReadPassages({ fs }, { book, chapters: recs, terms: ['墨大夫'], cutoff: 39, maxBlocks: 4 });
+    expect(passages.map((p) => p.chapterIdx)).toContain(0);
+    expect(passages[0].text).toContain('初次登场');
   });
 
   it('skips chapters already covered and ignores single-character terms', async () => {
