@@ -57,6 +57,14 @@ describe('sanitizeSettings', () => {
     expect(sanitizeSettings({ libraryLayout: 'grid' as never }).libraryLayout).toBe('hero');
   });
 
+  it('defaults the 精排 switches to on and only accepts real booleans', () => {
+    const d = sanitizeSettings({});
+    expect([d.typesetLayout, d.typesetDialogue, d.typesetCleanup]).toEqual([true, true, true]);
+    expect(sanitizeSettings({ typesetDialogue: false }).typesetDialogue).toBe(false);
+    expect(sanitizeSettings({ typesetCleanup: 'no' as never }).typesetCleanup).toBe(true);
+    expect(sanitizeSettings({ typesetLayout: 0 as never }).typesetLayout).toBe(true);
+  });
+
   it('ignores non-numeric values and keeps the default', () => {
     expect(sanitizeSettings({ fontSize: NaN }).fontSize).toBe(DEFAULT_SETTINGS.fontSize);
     expect(

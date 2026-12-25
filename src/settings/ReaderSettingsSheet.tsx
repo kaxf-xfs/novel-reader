@@ -22,6 +22,13 @@ interface ReaderSettingsSheetProps {
   onClose: () => void;
 }
 
+/** 精排的三个开关（逻辑见 src/lib/typeset）。 */
+const TYPESET_TOGGLES = [
+  { key: 'typesetLayout', label: '章首版式', hint: '序号小字 · 章名大字' },
+  { key: 'typesetDialogue', label: '对话着色', hint: '引号里的话换色' },
+  { key: 'typesetCleanup', label: '文本净化', hint: '标点规范 · 去水印' },
+] as const;
+
 export function ReaderSettingsSheet({ visible, onClose }: ReaderSettingsSheetProps) {
   const { settings, update } = useSettings();
   const theme = resolveTheme(settings.themeId);
@@ -93,6 +100,33 @@ export function ReaderSettingsSheet({ visible, onClose }: ReaderSettingsSheetPro
                 </View>
                 <Text style={[styles.themeLabel, { color: active ? theme.text : theme.subtle }]}>
                   {opt.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
+        {/* 精排：三个独立开关，点一下切换，正文立刻跟着变。 */}
+        <Text style={[styles.sectionLabel, { color: theme.subtle }]}>精排</Text>
+        <View style={styles.segmentRow}>
+          {TYPESET_TOGGLES.map((opt) => {
+            const on = settings[opt.key];
+            return (
+              <Pressable
+                key={opt.key}
+                testID={`typeset-toggle-${opt.key}`}
+                accessibilityRole="switch"
+                accessibilityState={{ checked: on }}
+                accessibilityLabel={`${opt.label}，${opt.hint}`}
+                onPress={() => update({ [opt.key]: !on })}
+                style={[styles.toggle, { borderColor: theme.border }, on && { backgroundColor: accent }]}
+              >
+                <Text style={[styles.toggleLabel, { color: on ? sheetBg : theme.text }]}>{opt.label}</Text>
+                <Text
+                  style={[styles.toggleHint, { color: on ? sheetBg : theme.subtle }, on && styles.toggleHintOn]}
+                  numberOfLines={1}
+                >
+                  {opt.hint}
                 </Text>
               </Pressable>
             );
@@ -211,6 +245,18 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   segmentText: { fontSize: 15, fontWeight: '500' },
+  toggle: {
+    flex: 1,
+    paddingVertical: 9,
+    paddingHorizontal: 4,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    gap: 3,
+  },
+  toggleLabel: { fontSize: 15, fontWeight: '500' },
+  toggleHint: { fontSize: 10.5 },
+  toggleHintOn: { opacity: 0.7 },
   themeRow: { flexDirection: 'row', justifyContent: 'space-between' },
   themeItem: { alignItems: 'center', gap: 6 },
   themeSwatch: {

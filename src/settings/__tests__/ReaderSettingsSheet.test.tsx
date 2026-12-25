@@ -57,4 +57,30 @@ describe('ReaderSettingsSheet', () => {
       expect((await loadSettings(gateway)).fontSize).toBe(19);
     });
   });
+
+  it('shows the three 精排 switches, all on by default', async () => {
+    const { findByTestId, getByTestId } = renderWithSettings(<ReaderSettingsSheet visible onClose={noop} />);
+
+    expect((await findByTestId('typeset-toggle-typesetLayout')).props.accessibilityState).toEqual({ checked: true });
+    expect(getByTestId('typeset-toggle-typesetDialogue').props.accessibilityState).toEqual({ checked: true });
+    expect(getByTestId('typeset-toggle-typesetCleanup').props.accessibilityState).toEqual({ checked: true });
+  });
+
+  it('tapping a 精排 switch turns just that one off and persists it', async () => {
+    const gateway = new InMemorySettingsGateway();
+    const { findByText, getByTestId } = renderWithSettings(
+      <ReaderSettingsSheet visible onClose={noop} />,
+      gateway,
+    );
+
+    fireEvent.press(await findByText('对话着色'));
+
+    await waitFor(async () => {
+      const saved = await loadSettings(gateway);
+      expect(saved.typesetDialogue).toBe(false);
+      expect(saved.typesetLayout).toBe(true);
+      expect(saved.typesetCleanup).toBe(true);
+    });
+    expect(getByTestId('typeset-toggle-typesetDialogue').props.accessibilityState).toEqual({ checked: false });
+  });
 });

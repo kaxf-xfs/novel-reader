@@ -53,8 +53,9 @@ describe('ReaderScreen', () => {
     const { findByText, findAllByText } = renderReader(repo, fs, 'b1');
 
     expect(await findByText(/内容一。/)).toBeTruthy();
-    // Title appears in both the top bar and the chapter heading.
-    expect((await findAllByText('第一章 开始')).length).toBeGreaterThanOrEqual(2);
+    // 顶栏显示完整章名；正文章首按精排版式拆成「序号小字 + 章名大字」。
+    expect((await findAllByText('第一章 开始')).length).toBeGreaterThanOrEqual(1);
+    expect(await findByText('开始')).toBeTruthy();
   });
 
   it('restores reading position at the saved progress chapter', async () => {

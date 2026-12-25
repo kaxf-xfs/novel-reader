@@ -58,6 +58,12 @@ export interface ReaderSettings {
   themeId: ThemeId;
   /** Bookshelf layout style. */
   libraryLayout: LibraryLayout;
+  /** 精排 · 版式：章首拆成「序号 + 章名」，符号分隔行画成装饰（见 src/lib/typeset）。 */
+  typesetLayout: boolean;
+  /** 精排 · 对话着色：引号里的话换一种字色。 */
+  typesetDialogue: boolean;
+  /** 精排 · 净化：规范半角标点、隐藏站点水印行（只改显示，不改文件）。 */
+  typesetCleanup: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -87,6 +93,9 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
   marginH: 24,
   themeId: 'dark',
   libraryLayout: 'hero',
+  typesetLayout: true,
+  typesetDialogue: true,
+  typesetCleanup: true,
 };
 
 // ---------------------------------------------------------------------------
@@ -96,6 +105,10 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
 function clampNumber(value: unknown, bounds: NumericBounds, fallback: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
   return Math.min(Math.max(value, bounds.min), bounds.max);
+}
+
+function pickBool(value: unknown, fallback: boolean): boolean {
+  return typeof value === 'boolean' ? value : fallback;
 }
 
 function pickEnum<T extends string>(value: unknown, allowed: readonly T[], fallback: T): T {
@@ -119,5 +132,8 @@ export function sanitizeSettings(patch: Partial<ReaderSettings>): ReaderSettings
     marginH: clampNumber(patch.marginH, MARGIN_BOUNDS, DEFAULT_SETTINGS.marginH),
     themeId: pickEnum(patch.themeId, THEME_IDS, DEFAULT_SETTINGS.themeId),
     libraryLayout: pickEnum(patch.libraryLayout, LIBRARY_LAYOUTS, DEFAULT_SETTINGS.libraryLayout),
+    typesetLayout: pickBool(patch.typesetLayout, DEFAULT_SETTINGS.typesetLayout),
+    typesetDialogue: pickBool(patch.typesetDialogue, DEFAULT_SETTINGS.typesetDialogue),
+    typesetCleanup: pickBool(patch.typesetCleanup, DEFAULT_SETTINGS.typesetCleanup),
   };
 }

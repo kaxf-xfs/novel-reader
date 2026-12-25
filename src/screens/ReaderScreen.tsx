@@ -34,7 +34,10 @@ import { splitBlocks } from '../lib/reader/blocks';
 import { findBlockArrayIndex } from '../lib/reader/restore';
 import { chapterProgressPercent, chapterProgressPercentPrecise } from '../lib/reader/progress';
 import { makeSnippet } from '../lib/reader/snippet';
-import { splitHighlight, hexToRgba } from '../lib/reader/search';
+import { TypesetBlock } from '../reader/typeset/TypesetBlock';
+import { BookAtlas } from '../reader/atlas/BookAtlas';
+import { usePaceTracker } from '../reader/atlas/usePaceTracker';
+import { defaultPaceGateway } from '../lib/atlas/paceStore';
 import { searchBook } from '../lib/reader/searchBook';
 import { useReaderStatus } from '../lib/reader/useReaderStatus';
 import { computeReaderStyles } from '../lib/settings/styles';
@@ -81,8 +84,6 @@ interface FlatBlockItem {
 
 const WINDOW_RADIUS = 1;
 const PROGRESS_SAVE_DEBOUNCE_MS = 800;
-/** Two ideographic spaces → 起点-style 2-character first-line paragraph indent. */
-const PARA_INDENT = '　　';
 
 async function loadChapterBlocks(
   fs: FileGateway,
@@ -763,6 +764,25 @@ export function ReaderScreen({ repo, fs, bookId, onBack }: ReaderScreenProps) {
     return <ActivityIndicator color={rs.theme.subtle} style={styles.footerSpinner} />;
   }, [loadingBelow, rs.theme.subtle]);
 
+  // 精排（章首版式 / 对话着色 / 净化）：只影响怎么画，段落序号不变。
+  const typeset = useMemo(
+    () => ({
+      layout: settings.typesetLayout,
+      dialogue: settings.typesetDialogue,
+      cleanup: settings.typesetCleanup,
+    }),
+    [settings.typesetLayout, settings.typesetDialogue, settings.typesetCleanup],
+  );
+
+  // 长卷（全书地图 + 阅读节奏）：入口在进度面板里；节奏样本在读者自然读完一章时记一笔。
+  const [showAtlas, setShowAtlas] = useState(false);
+  const paceGateway = useMemo(() => defaultPaceGateway(), []);
+  usePaceTracker({ gateway: paceGateway, chapters, currentChapterIndex, paused: restoring });
+  const chapterFraction = useCallback(() => {
+    const inChapter = blocks.reduce((n, b) => (b.chapterIndex === currentChapterIndex ? n + 1 : n), 0);
+    return inChapter > 1 ? currentBlockIndexRef.current / inChapter : 0;
+  }, [blocks, currentChapterIndex]);
+
   return (
     <View testID="reader-root" style={[styles.container, rs.container]}>
       {/* Hide the OS status bar so our slim bar owns the top (like 起点). */}
@@ -785,25 +805,15 @@ export function ReaderScreen({ repo, fs, bookId, onBack }: ReaderScreenProps) {
             ref={listRef}
             data={blocks}
             keyExtractor={(item) => item.key}
-            renderItem={({ item }) =>
-              item.isTitle ? (
-                <Text style={[styles.chapterHeadingSpacing, rs.heading]}>{item.text}</Text>
-              ) : (
-                <Text style={rs.paragraph}>
-                  {PARA_INDENT}
-                  {highlightTerm
-                    ? splitHighlight(item.text, highlightTerm).map((seg, i) => (
-                        <Text
-                          key={i}
-                          style={seg.match ? { backgroundColor: hexToRgba(rs.theme.accent, 0.22) } : undefined}
-                        >
-                          {seg.text}
-                        </Text>
-                      ))
-                    : item.text}
-                </Text>
-              )
-            }
+            renderItem={({ item }) => (
+              <TypesetBlock
+                text={item.text}
+                isTitle={item.isTitle}
+                rs={rs}
+                options={typeset}
+                highlightTerm={highlightTerm}
+              />
+            )}
             contentContainerStyle={[styles.content, rs.content]}
             ListHeaderComponent={listHeader}
             ListFooterComponent={listFooter}
@@ -899,7 +909,26 @@ export function ReaderScreen({ repo, fs, bookId, onBack }: ReaderScreenProps) {
         currentIndex={currentChapterIndex}
         onJump={jumpToChapter}
         onClose={() => setShowJump(false)}
+        onOpenAtlas={() => {
+          // 先关进度面板再开地图：不同时叠两个 Modal。
+          setShowJump(false);
+          setShowAtlas(true);
+        }}
       />
+      {book && chapters ? (
+        <BookAtlas
+          visible={showAtlas}
+          onClose={() => setShowAtlas(false)}
+          onJump={jumpToChapter}
+          repo={repo}
+          bookId={bookId}
+          bookTitle={book.title}
+          chapters={chapters}
+          currentChapterIndex={currentChapterIndex}
+          getChapterFraction={chapterFraction}
+          paceGateway={paceGateway}
+        />
+      ) : null}
       <BookmarksSheet
         visible={showBookmarks}
         bookmarks={bookmarks}
