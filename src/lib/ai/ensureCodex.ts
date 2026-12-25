@@ -37,8 +37,11 @@ export interface EnsureCodexParams {
   /** 显式「重建图鉴」：忽略已缓存的 codex，从零重抽（仍受 cutoff/已缓存摘要约束）。 */
   forceRebuild?: boolean;
   signal?: AbortSignal;
-  onProgress?: (done: number, total: number) => void;
+  /** phase：summarize = 先补章节梗概（仅 autoOn）；extract = 抽取人物/设定；polish = 润色简介。 */
+  onProgress?: (done: number, total: number, phase?: CodexPhase) => void;
 }
+
+export type CodexPhase = 'summarize' | 'extract' | 'polish';
 
 export interface EnsureCodexResult {
   codex: Codex;
@@ -117,7 +120,7 @@ export async function ensureCodex(deps: EnsureCodexDeps, params: EnsureCodexPara
     if (autoOn) {
       await ensureSummaries(
         { chat: deps.summarizeChat, fs: deps.fs, repo: deps.repo },
-        { book, chapters, cutoff, model, signal, upgradeStale: false },
+        { book, chapters, cutoff, model, signal, upgradeStale: false, onProgress: (d, t) => onProgress?.(d, t, 'summarize') },
       );
       availableIdx = [];
       for (let i = coveredUptoIdx + 1; i <= cutoff; i++) availableIdx.push(i);
@@ -139,7 +142,10 @@ export async function ensureCodex(deps: EnsureCodexDeps, params: EnsureCodexPara
     const runPolishIfDirty = async () => {
       if (codex.characters.some(isCharacterDirty) || codex.terms.some(isTermDirty)) {
         throwIfCancelled();
-        codex = await polishCodex({ chat: deps.polishChat }, { codex, signal, onProgress });
+        codex = await polishCodex(
+          { chat: deps.polishChat },
+          { codex, signal, onProgress: (d: number, t: number) => onProgress?.(d, t, 'polish') },
+        );
         throwIfCancelled();
         await persist(coveredUptoIdx); // coveredUptoIdx 保持不变——润色不改变"覆盖到哪一章"这个语义
       }
@@ -175,12 +181,12 @@ export async function ensureCodex(deps: EnsureCodexDeps, params: EnsureCodexPara
           blocks: codexBlocks,
           roster: rosterFrom(codex),
           signal,
-          onProgress: (d, t) => onProgress?.(doneBlocks + d, blocks.length),
+          onProgress: (d) => onProgress?.(doneBlocks + d, blocks.length, 'extract'),
         },
       );
       codex = mergeCodex(codex, results);
       doneBlocks += batch.length;
-      onProgress?.(doneBlocks, blocks.length);
+      onProgress?.(doneBlocks, blocks.length, 'extract');
 
       const newUpto = Math.max(coveredUptoIdx, ...batch.flat());
       throwIfCancelled();

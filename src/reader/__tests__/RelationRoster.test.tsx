@@ -45,4 +45,21 @@ describe('RelationRoster', () => {
     fireEvent.press(getByTestId('roster-chip-张三-赵六-仇敌'));
     expect(onSelect).toHaveBeenCalledWith('赵六');
   });
+
+  it('shows an empty-state sentence when there are no characters', () => {
+    const { getByText } = renderWithSettings(<RelationRoster characters={[]} relations={[]} onSelectCharacter={jest.fn()} />);
+    expect(getByText('还没有人物')).toBeTruthy();
+  });
+
+  it('puts larger groups first and shows chip text as "kind · name"', () => {
+    const chars = [
+      char({ name: 'a', groups: [{ name: '小门', idx: 1 }] }),
+      char({ name: 'b', groups: [{ name: '大门', idx: 1 }] }),
+      char({ name: 'c', groups: [{ name: '大门', idx: 1 }] }),
+    ];
+    const rels: Relation[] = [{ from: 'a', to: 'b', kind: '仇敌', idx: 1 }];
+    const { getByTestId, getAllByText } = renderWithSettings(<RelationRoster characters={chars} relations={rels} onSelectCharacter={jest.fn()} />);
+    expect(getByTestId('roster-chip-a-b-仇敌')).toHaveTextContent('仇敌 · b', { exact: false });
+    expect(getAllByText(/^(大门|小门)$/).map((n) => n.props.children)).toEqual(['大门', '小门']);
+  });
 });

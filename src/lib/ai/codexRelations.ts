@@ -9,6 +9,7 @@
  * 归一化，合并互为反向的重复关系，且已经挂树的这对关系不能再落进芯片。
  */
 import type { Character, Relation } from './codex';
+import { characterScore, relationDegrees } from './codexRank';
 
 export const UNGROUPED = '散';
 
@@ -48,6 +49,7 @@ function sortedPairKey(a: string, b: string, kind: string): string {
 }
 
 export function buildGroupedRoster(characters: Character[], relations: Relation[]): GroupSection[] {
+  const charByName = new Map(characters.map((c) => [c.name, c]));
   const groupOf = new Map<string, string>(characters.map((c) => [c.name, primaryGroup(c) ?? UNGROUPED]));
 
   // 1) 归一化树类关系：互为反向的同一对+kind 合并成一条，方向按较小 idx 的那次
@@ -93,8 +95,8 @@ export function buildGroupedRoster(characters: Character[], relations: Relation[
   for (const r of nonTreeRelations) {
     const [x, y] = [r.from, r.to].sort();
     if (treePairsRendered.has(`${x}|${y}`)) continue; // 树边与芯片互斥
-    chipsByName.set(r.from, [...(chipsByName.get(r.from) ?? []), { otherName: r.to, kind: r.kind }]);
-    chipsByName.set(r.to, [...(chipsByName.get(r.to) ?? []), { otherName: r.from, kind: r.kind }]);
+    addChip(chipsByName, r.from, { otherName: r.to, kind: r.kind });
+    addChip(chipsByName, r.to, { otherName: r.from, kind: r.kind });
   }
 
   // 4) 按组分桶，组内先放根节点（无父）再深度优先展开子树。
@@ -107,7 +109,7 @@ export function buildGroupedRoster(characters: Character[], relations: Relation[
   function emit(name: string, depth: number, group: string) {
     if (visited.has(name)) return;
     visited.add(name);
-    const subtitle = characterSubtitle(characters.find((c) => c.name === name));
+    const subtitle = characterSubtitle(charByName.get(name));
     sections.get(group)!.push({ name, subtitle, depth, chips: chipsByName.get(name) ?? [] });
     for (const child of childrenOf.get(name) ?? []) emit(child, depth + 1, group);
   }
@@ -117,7 +119,20 @@ export function buildGroupedRoster(characters: Character[], relations: Relation[
   }
   for (const c of characters) emit(c.name, 0, groupOf.get(c.name) ?? UNGROUPED); // 兜底：理论上不会再有遗漏
 
-  return [...sections.entries()].map(([group, nodes]) => ({ group, nodes }));
+  // 人数多的势力在前，「散」放最后；同人数保持首次出现的次序（sort 稳定）。
+  return [...sections.entries()]
+    .map(([group, nodes]) => ({ group, nodes }))
+    .sort((a, b) => {
+      if ((a.group === UNGROUPED) !== (b.group === UNGROUPED)) return a.group === UNGROUPED ? 1 : -1;
+      return b.nodes.length - a.nodes.length;
+    });
+}
+
+/** 同一对人物、同一 kind 只留一个芯片（双向重复的关系会各自生成一次）。 */
+function addChip(map: Map<string, RelationChip[]>, name: string, chip: RelationChip) {
+  const list = map.get(name) ?? [];
+  if (!list.some((c) => c.otherName === chip.otherName && c.kind === chip.kind)) list.push(chip);
+  map.set(name, list);
 }
 
 function isAncestor(parentOf: Map<string, string>, candidateAncestor: string, node: string): boolean {
@@ -137,6 +152,27 @@ function characterSubtitle(c: Character | undefined): string | undefined {
   return c.bio?.[0]?.text ?? c.identity?.[0]?.text;
 }
 
+/** 一个邻居聚合后的关系：同一对人物的多种关系合并成 kinds（去重、保持首次出现顺序）。 */
+export interface NeighborRelation {
+  name: string;
+  kinds: string[];
+}
+
+/** 焦点人物的全部直接邻居（按邻居聚合），只含 characters 里存在的人物。顺序 = 首次出现顺序。 */
+export function neighborRelations(focalName: string, characters: Character[], relations: Relation[]): NeighborRelation[] {
+  const known = new Set(characters.map((c) => c.name));
+  const byName = new Map<string, string[]>();
+  for (const r of relations) {
+    if (r.from !== focalName && r.to !== focalName) continue;
+    const other = r.from === focalName ? r.to : r.from;
+    if (other === focalName || !known.has(other)) continue;
+    const kinds = byName.get(other) ?? [];
+    if (!kinds.includes(r.kind)) kinds.push(r.kind);
+    byName.set(other, kinds);
+  }
+  return [...byName.entries()].map(([name, kinds]) => ({ name, kinds }));
+}
+
 export interface EgoNode {
   name: string;
   x: number;
@@ -145,52 +181,64 @@ export interface EgoNode {
 }
 
 export interface EgoEdge {
-  kind: string;
+  /** 邻居名（一个邻居一条边）。 */
+  to: string;
+  kinds: string[];
   x1: number;
   y1: number;
   x2: number;
   y2: number;
+  /** 边中点，放关系标签用。 */
+  mx: number;
+  my: number;
 }
 
 const DEFAULT_EGO_CAP = 8;
+/** 节点圆半径 + 圆下文字占位，决定四周留白。 */
+const EGO_SIDE_MARGIN = 40;
+const EGO_TOP_MARGIN = 20;
+const EGO_BOTTOM_MARGIN = 36;
 
 export function egoNetwork(
   focalName: string,
   characters: Character[],
   relations: Relation[],
   opts: { width: number; height: number; cap?: number },
-): { nodes: EgoNode[]; edges: EgoEdge[] } {
+): { nodes: EgoNode[]; edges: EgoEdge[]; hiddenCount: number } {
   const { width, height, cap = DEFAULT_EGO_CAP } = opts;
   const cx = width / 2;
   const cy = height / 2;
 
-  const direct = relations.filter((r) => r.from === focalName || r.to === focalName);
-  const neighborName = (r: Relation) => (r.from === focalName ? r.to : r.from);
+  const all = neighborRelations(focalName, characters, relations);
+  // 超过上限时保留更重要的邻居；平局按名字，保证确定性。
+  const degrees = relationDegrees(relations);
   const charByName = new Map(characters.map((c) => [c.name, c]));
-
-  const sortedDirect = [...direct].sort((a, b) => {
-    const ca = charByName.get(neighborName(a));
-    const cb = charByName.get(neighborName(b));
-    const fa = ca?.firstChapterIdx ?? Number.MAX_SAFE_INTEGER;
-    const fb = cb?.firstChapterIdx ?? Number.MAX_SAFE_INTEGER;
-    if (fa !== fb) return fb - fa; // 最近登场（idx 较大）优先保留
-    return neighborName(a).localeCompare(neighborName(b));
-  });
-  const capped = sortedDirect.slice(0, cap);
+  const score = (name: string) => {
+    const c = charByName.get(name);
+    return c ? characterScore(c, degrees.get(name) ?? 0) : 0;
+  };
+  const kept =
+    all.length <= cap
+      ? all
+      : all
+          .map((n, i) => ({ n, i, s: score(n.name) }))
+          .sort((a, b) => b.s - a.s || (a.n.name < b.n.name ? -1 : a.n.name > b.n.name ? 1 : 0))
+          .slice(0, cap)
+          .sort((a, b) => a.i - b.i)
+          .map((x) => x.n);
 
   const nodes: EgoNode[] = [{ name: focalName, x: cx, y: cy, focal: true }];
-  const radius = Math.min(width, height) / 2 - 32;
-  capped.forEach((r, i) => {
-    const angle = (2 * Math.PI * i) / Math.max(1, capped.length);
-    nodes.push({ name: neighborName(r), x: cx + radius * Math.cos(angle), y: cy + radius * Math.sin(angle), focal: false });
+  const rx = Math.max(0, width / 2 - EGO_SIDE_MARGIN);
+  const ry = Math.max(0, Math.min(cy - EGO_TOP_MARGIN, height - cy - EGO_BOTTOM_MARGIN));
+  const edges: EgoEdge[] = [];
+  kept.forEach((n, i) => {
+    // 从正上方（-90°）起顺时针均匀排布，椭圆半径。
+    const angle = -Math.PI / 2 + (2 * Math.PI * i) / kept.length;
+    const x = cx + rx * Math.cos(angle);
+    const y = cy + ry * Math.sin(angle);
+    nodes.push({ name: n.name, x, y, focal: false });
+    edges.push({ to: n.name, kinds: n.kinds, x1: cx, y1: cy, x2: x, y2: y, mx: (cx + x) / 2, my: (cy + y) / 2 });
   });
 
-  const nodeByName = new Map(nodes.map((n) => [n.name, n]));
-  const edges: EgoEdge[] = capped.map((r) => {
-    const focal = nodeByName.get(focalName)!;
-    const other = nodeByName.get(neighborName(r))!;
-    return { kind: r.kind, x1: focal.x, y1: focal.y, x2: other.x, y2: other.y };
-  });
-
-  return { nodes, edges };
+  return { nodes, edges, hiddenCount: all.length - kept.length };
 }

@@ -87,7 +87,9 @@ describe('CodexModal', () => {
     const onRebuild = jest.fn();
     const { findByTestId, queryByTestId } = renderWithSettings(<CodexModal {...base} versionMismatch onRebuild={onRebuild} />);
     fireEvent.press(await findByTestId('codex-rebuild'));
-    expect(onRebuild).toHaveBeenCalled();
+    expect(onRebuild).not.toHaveBeenCalled(); // 需要二次确认
+    fireEvent.press(await findByTestId('codex-rebuild-confirm'));
+    expect(onRebuild).toHaveBeenCalledTimes(1);
 
     const { queryByTestId: queryNoMismatch } = renderWithSettings(<CodexModal {...base} versionMismatch={false} />);
     expect(queryNoMismatch('codex-rebuild')).toBeNull();
@@ -99,6 +101,7 @@ describe('CodexModal', () => {
       <CodexModal {...base} busy progress={{ done: 3, total: 10 }} error="AI 请求失败，请重试。" onCancel={onCancel} />,
     );
     expect(await findByTestId('codex-progress')).toHaveTextContent('3/10', { exact: false });
+    expect(await findByTestId('codex-error')).toHaveTextContent('AI 请求失败，请重试。');
     fireEvent.press(await findByTestId('codex-cancel'));
     expect(onCancel).toHaveBeenCalled();
     expect(await findByTestId('codex-error')).toHaveStyle({ color: '#d9534f' });
@@ -152,7 +155,7 @@ describe('CodexModal — search and full field display (增量 8.5)', () => {
     };
     const { getByTestId, getByText } = renderWithSettings(<CodexModal {...defaultProps()} codex={codex} />);
     fireEvent.press(getByTestId('codex-character-张三'));
-    expect(getByText('玄天真人')).toBeTruthy();
+    expect(getByText('又名 玄天真人')).toBeTruthy();
     expect(getByText('青云门')).toBeTruthy();
     expect(getByText('初入宗门')).toBeTruthy();
   });
@@ -184,7 +187,7 @@ describe('CodexModal — search and full field display (增量 8.5)', () => {
     };
     const { getByTestId, getByText } = renderWithSettings(<CodexModal {...defaultProps()} codex={codex} />);
     fireEvent.press(getByTestId('codex-tab-terms'));
-    expect(getByText('功法')).toBeTruthy();
+    expect(getByText('功法')).toBeTruthy(); // 分组标题（chip 文案是「功法 1」，不会撞）
     expect(getByText('地理')).toBeTruthy();
   });
 
