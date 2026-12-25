@@ -1,0 +1,127 @@
+/**
+ * AI 写作功能区：后端地址配置（纯数据 + 校验，不依赖 RN）。
+ *
+ * 用户的电脑在家里：在家走局域网地址，在外面走公网隧道地址。隧道地址每次重开
+ * 都会变，所以允许存多条地址，连接时按顺序挨个试，哪条通用哪条。
+ */
+
+import type { SettingsGateway } from '../settings/store';
+
+export interface WriterServer {
+  id: string;
+  /** 用户起的名字，比如「家里 Wi-Fi」「隧道」。可空。 */
+  label: string;
+  /** 规范化后的地址：带协议、不带结尾斜杠。 */
+  url: string;
+}
+
+export interface WriterConfig {
+  servers: WriterServer[];
+  /** 上次连通的那条，下次优先试它。 */
+  lastGoodId: string | null;
+}
+
+export const DEFAULT_WRITER_CONFIG: WriterConfig = { servers: [], lastGoodId: null };
+
+export const MAX_SERVERS = 6;
+
+export type UrlCheck = { ok: true; url: string } | { ok: false; reason: string };
+
+const PRIVATE_HOST_RE =
+  /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|\[?::1\]?|.*\.local$)/i;
+
+/**
+ * 把用户随手输的地址整理成可用的 base URL。
+ * - 没写协议：内网地址补 http，其余补 https（隧道都是 https）。
+ * - 去掉结尾斜杠、多余的路径、查询串。
+ */
+export function normalizeServerUrl(input: string): UrlCheck {
+  let raw = (input ?? '').trim();
+  if (!raw) return { ok: false, reason: '地址还没填' };
+  // 中文输入法常见的全角符号
+  raw = raw.replace(/：/g, ':').replace(/。/g, '.').replace(/／/g, '/').replace(/\s+/g, '');
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
+    raw = `${isPrivateHost(raw.split('/')[0]) ? 'http' : 'https'}://${raw}`;
+  }
+  const m = /^(https?):\/\/([^/?#]+)/i.exec(raw);
+  if (!m) return { ok: false, reason: '地址要以 http:// 或 https:// 开头' };
+  const scheme = m[1].toLowerCase();
+  const authority = m[2];
+  if (authority.includes('@')) return { ok: false, reason: '地址里不要带账号密码' };
+  const hostPort = /^(\[[0-9a-f:]+\]|[a-z0-9.-]+)(?::(\d{1,5}))?$/i.exec(authority);
+  if (!hostPort) return { ok: false, reason: '地址格式不对，例如 192.168.1.10:3000' };
+  const host = hostPort[1].toLowerCase();
+  if (!host.startsWith('[') && !/[a-z0-9]/.test(host)) {
+    return { ok: false, reason: '地址格式不对，例如 192.168.1.10:3000' };
+  }
+  const port = hostPort[2];
+  if (port !== undefined && (Number(port) < 1 || Number(port) > 65535)) {
+    return { ok: false, reason: '端口号不对' };
+  }
+  return { ok: true, url: `${scheme}://${host}${port ? `:${port}` : ''}` };
+}
+
+/** 地址是不是内网的（用于界面上给「家里」「外面」的默认名字和风险提示）。 */
+export function isPrivateUrl(url: string): boolean {
+  return isPrivateHost(url.replace(/^https?:\/\//i, ''));
+}
+
+/** hostPort：主机名，可以带端口。 */
+function isPrivateHost(hostPort: string): boolean {
+  const host = hostPort.startsWith('[') ? hostPort : hostPort.replace(/:\d*$/, '');
+  return PRIVATE_HOST_RE.test(host);
+}
+
+export function defaultServerLabel(url: string): string {
+  return isPrivateUrl(url) ? '家里（局域网）' : '外面（隧道）';
+}
+
+/** 显示用：去掉协议。 */
+export function displayHost(url: string): string {
+  return url.replace(/^https?:\/\//i, '');
+}
+
+export function sanitizeWriterConfig(patch: Partial<WriterConfig> | null | undefined): WriterConfig {
+  const seen = new Set<string>();
+  const servers: WriterServer[] = [];
+  const list = Array.isArray(patch?.servers) ? patch!.servers : [];
+  for (const s of list) {
+    if (!s || typeof s !== 'object') continue;
+    const check = normalizeServerUrl(typeof s.url === 'string' ? s.url : '');
+    if (!check.ok || seen.has(check.url)) continue;
+    seen.add(check.url);
+    const id = typeof s.id === 'string' && s.id ? s.id : `srv_${servers.length}_${check.url.length}`;
+    const label = typeof s.label === 'string' ? s.label.trim().slice(0, 20) : '';
+    servers.push({ id, label, url: check.url });
+    if (servers.length >= MAX_SERVERS) break;
+  }
+  const lastGoodId =
+    typeof patch?.lastGoodId === 'string' && servers.some((s) => s.id === patch!.lastGoodId)
+      ? patch!.lastGoodId
+      : null;
+  return { servers, lastGoodId };
+}
+
+/** 连接时的尝试顺序：上次连通的排最前，其余按用户排的顺序。 */
+export function orderedServers(config: WriterConfig): WriterServer[] {
+  const good = config.servers.find((s) => s.id === config.lastGoodId);
+  return good ? [good, ...config.servers.filter((s) => s !== good)] : [...config.servers];
+}
+
+export function newServerId(): string {
+  return `srv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export async function loadWriterConfig(gateway: SettingsGateway): Promise<WriterConfig> {
+  try {
+    const raw = await gateway.read();
+    if (!raw) return { ...DEFAULT_WRITER_CONFIG };
+    return sanitizeWriterConfig(JSON.parse(raw) as Partial<WriterConfig>);
+  } catch {
+    return { ...DEFAULT_WRITER_CONFIG };
+  }
+}
+
+export async function saveWriterConfig(gateway: SettingsGateway, config: WriterConfig): Promise<void> {
+  await gateway.write(JSON.stringify(sanitizeWriterConfig(config)));
+}
