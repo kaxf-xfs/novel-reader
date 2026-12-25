@@ -48,14 +48,11 @@ export function CodexCharacterList({ characters, relations, presentNames, query,
 
   return (
     <View style={styles.flex}>
-      <View style={styles.top}>
-        <Text testID="codex-character-count" style={[styles.count, { color: theme.subtle }]}>人物 {characters.length}</Text>
-      </View>
       <TextInput
         testID="codex-character-search"
         value={query}
         onChangeText={onQueryChange}
-        placeholder="搜索人物 / 别名 / 势力"
+        placeholder={`搜索 ${characters.length} 个人物、别名或势力`}
         placeholderTextColor={theme.subtle}
         clearButtonMode="while-editing"
         autoCorrect={false}
@@ -118,12 +115,10 @@ const CharacterRow = memo(function CharacterRow({ c, theme, onSelect }: { c: Cha
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  top: { marginBottom: 8 },
-  count: { fontSize: 12, fontWeight: '600', letterSpacing: 0.5 },
   search: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, paddingHorizontal: 16, minHeight: 44, fontSize: 15, marginBottom: 4 },
   empty: { textAlign: 'center', marginTop: 40, fontSize: 13, lineHeight: 19 },
   content: { paddingBottom: 32 },
-  sectionLabel: { fontSize: 12, fontWeight: '600', letterSpacing: 0.5, paddingTop: 24, paddingBottom: 8 },
+  sectionLabel: { fontSize: 12, fontWeight: '600', letterSpacing: 0.5, paddingTop: 20, paddingBottom: 4 },
   row: { minHeight: 64, flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12, paddingHorizontal: 4, borderRadius: 8 },
   rowText: { flex: 1, flexShrink: 1 },
   nameLine: { flexDirection: 'row', alignItems: 'center', gap: 8 },

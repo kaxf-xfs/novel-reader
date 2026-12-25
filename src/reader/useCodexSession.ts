@@ -150,7 +150,6 @@ export function useCodexSession(p: UseCodexSessionParams): CodexSession {
     )
       .then((res) => {
         if (!mountedRef.current) return;
-        // 被停止也采用已经落库的部分结果（检查点），读者能看到整理到哪了。
         setCodex(res.codex);
         setCoveredUptoIdx(res.coveredUptoIdx);
         setVersionMismatch(res.versionMismatch);

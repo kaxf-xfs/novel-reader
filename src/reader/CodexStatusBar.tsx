@@ -16,6 +16,8 @@ export interface CodexStatusBarProps {
   pendingChapters: number;
   currentChapterLabel: string;
   versionMismatch: boolean;
+  /** 图鉴还是空的：页面中间已经有「开始整理」，这里就不再摆一个做同一件事的按钮。 */
+  suppressCompletePrompt?: boolean;
   onComplete: () => void;
   onRebuild: () => void;
   onCancel: () => void;
@@ -28,7 +30,7 @@ export function CodexStatusBar(p: CodexStatusBarProps) {
   const verb =
     progress?.phase === 'polish' ? '正在润色人物简介' : progress?.phase === 'summarize' ? '正在梳理已读章节' : '正在整理人物和设定';
   const ratio = progress && progress.total > 0 ? Math.min(1, Math.max(0, progress.done / progress.total)) : null;
-  const showComplete = !complete && !busy && !error && hasReadChapters;
+  const showComplete = !complete && !busy && !error && hasReadChapters && !p.suppressCompletePrompt;
 
   return (
     <View style={styles.wrap}>

@@ -209,6 +209,8 @@ export function AiPanel(props: AiPanelProps) {
               keyboardDismissMode="interactive"
               showsVerticalScrollIndicator={false}
               ListFooterComponent={
+                // 聊了两轮以上才给清空入口——只有一问一答时，它不该比内容还显眼。
+                chat.turns.length < 4 ? null : (
                 <View style={styles.clearRow}>
                   {confirmClear ? (
                     <>
@@ -233,96 +235,103 @@ export function AiPanel(props: AiPanelProps) {
                     </Pressable>
                   )}
                 </View>
+                )
               }
             />
           )}
         </View>
 
-        {chat.turns.length > 0 && !chat.busy && suggestions.length > 0 && (
-          <ScrollView
-            horizontal
-            style={styles.quickBar}
-            contentContainerStyle={styles.quickContent}
-            showsHorizontalScrollIndicator={false}
-            keyboardShouldPersistTaps="handled"
-          >
-            {suggestions.map((s, i) => (
+        {/* 输入区：快捷问题属于「接着问」，和输入框在同一块里，用一条细线和对话隔开。 */}
+        <View style={[styles.composerArea, { borderTopColor: theme.border }]}>
+          {chat.turns.length > 0 && !chat.busy && suggestions.length > 0 && (
+            <ScrollView
+              horizontal
+              style={styles.quickBar}
+              contentContainerStyle={styles.quickContent}
+              showsHorizontalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+            >
+              {suggestions.map((s, i) => (
+                <Pressable
+                  key={`${s.kind}-${s.text}`}
+                  testID={`ai-quick-${i}`}
+                  accessibilityRole="button"
+                  onPress={() => fire(s)}
+                  hitSlop={{ top: 6, bottom: 6 }}
+                  style={({ pressed }) => [
+                    styles.quickChip,
+                    { borderColor: theme.border },
+                    pressed && { backgroundColor: hexToRgba(theme.subtle, 0.12) },
+                  ]}
+                >
+                  <Text numberOfLines={1} style={[styles.quickText, { color: theme.subtle }]}>
+                    {s.label}
+                  </Text>
+                </Pressable>
+              ))}
+            </ScrollView>
+          )}
+
+          <View style={[styles.composer, { paddingBottom: keyboardUp ? 8 : 28 }]}>
+            <TextInput
+              testID="ai-ask-input"
+              style={[styles.input, { color: theme.text, backgroundColor: hexToRgba(theme.subtle, 0.12) }]}
+              placeholder="问问读过的内容…"
+              placeholderTextColor={theme.subtle}
+              value={input}
+              onChangeText={setInput}
+              multiline
+              // 起始一行高，内容多了再长（上限见 styles.input.maxHeight）。iOS 本来就是这样；
+              // 网页端默认两行高，这里显式指定一行，两边一致。
+              numberOfLines={1}
+              submitBehavior="submit"
+              returnKeyType="send"
+              onSubmitEditing={submit}
+              maxLength={500}
+            />
+            {chat.busy ? (
               <Pressable
-                key={`${s.kind}-${s.text}`}
-                testID={`ai-quick-${i}`}
+                testID="ai-cancel"
                 accessibilityRole="button"
-                onPress={() => fire(s)}
-                hitSlop={{ top: 6, bottom: 6 }}
+                accessibilityLabel="停止"
+                onPress={chat.stop}
+                hitSlop={8}
                 style={({ pressed }) => [
-                  styles.quickChip,
-                  { borderColor: theme.border },
-                  pressed && { backgroundColor: hexToRgba(theme.subtle, 0.12) },
+                  styles.sendButton,
+                  { backgroundColor: hexToRgba(theme.subtle, 0.22) },
+                  pressed && styles.pressed,
                 ]}
               >
-                <Text numberOfLines={1} style={[styles.quickText, { color: theme.text }]}>
-                  {s.label}
-                </Text>
+                <View style={[styles.stopSquare, { backgroundColor: theme.text }]} />
               </Pressable>
-            ))}
-          </ScrollView>
-        )}
-
-        <View style={[styles.composer, { borderTopColor: theme.border, paddingBottom: keyboardUp ? 8 : 28 }]}>
-          <TextInput
-            testID="ai-ask-input"
-            style={[styles.input, { color: theme.text, backgroundColor: hexToRgba(theme.subtle, 0.12) }]}
-            placeholder="问问读过的内容…"
-            placeholderTextColor={theme.subtle}
-            value={input}
-            onChangeText={setInput}
-            multiline
-            submitBehavior="submit"
-            returnKeyType="send"
-            onSubmitEditing={submit}
-            maxLength={500}
-          />
-          {chat.busy ? (
-            <Pressable
-              testID="ai-cancel"
-              accessibilityRole="button"
-              accessibilityLabel="停止"
-              onPress={chat.stop}
-              hitSlop={8}
-              style={({ pressed }) => [
-                styles.sendButton,
-                { backgroundColor: hexToRgba(theme.subtle, 0.22) },
-                pressed && styles.pressed,
-              ]}
-            >
-              <View style={[styles.stopSquare, { backgroundColor: theme.text }]} />
-            </Pressable>
-          ) : (
-            <Pressable
-              testID="ai-submit"
-              accessibilityRole="button"
-              accessibilityLabel="发送"
-              accessibilityState={{ disabled: !canSend }}
-              onPress={submit}
-              disabled={!canSend}
-              hitSlop={8}
-              style={({ pressed }) => [
-                styles.sendButton,
-                { backgroundColor: canSend ? theme.accent : hexToRgba(theme.subtle, 0.16) },
-                pressed && styles.pressed,
-              ]}
-            >
-              <Svg width={18} height={18} viewBox="0 0 24 24">
-                <Path
-                  d="M12 19V5.5M5.5 12 12 5.5l6.5 6.5"
-                  stroke={canSend ? theme.background : theme.subtle}
-                  strokeWidth={2.4}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  fill="none"
-                />
-              </Svg>
-            </Pressable>
-          )}
+            ) : (
+              <Pressable
+                testID="ai-submit"
+                accessibilityRole="button"
+                accessibilityLabel="发送"
+                accessibilityState={{ disabled: !canSend }}
+                onPress={submit}
+                disabled={!canSend}
+                hitSlop={8}
+                style={({ pressed }) => [
+                  styles.sendButton,
+                  { backgroundColor: canSend ? theme.accent : hexToRgba(theme.subtle, 0.16) },
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Svg width={18} height={18} viewBox="0 0 24 24">
+                  <Path
+                    d="M12 19V5.5M5.5 12 12 5.5l6.5 6.5"
+                    stroke={canSend ? theme.background : theme.subtle}
+                    strokeWidth={2.4}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    fill="none"
+                  />
+                </Svg>
+              </Pressable>
+            )}
+          </View>
         </View>
       </>
     );
@@ -582,7 +591,9 @@ const styles = StyleSheet.create({
   chevron: { fontSize: 20, lineHeight: 22, fontWeight: '300' },
 
   // 对话
-  threadContent: { paddingHorizontal: H_PAD, paddingTop: 16, paddingBottom: 8 },
+  // inverted 列表的坐标是上下翻转的：paddingTop 实际在视觉底部，justifyContent:'flex-end' 实际是贴顶。
+  // 对话不满一屏时让它从面板顶部排起，而不是沉在底部、上面空一大片。
+  threadContent: { flexGrow: 1, justifyContent: 'flex-end', paddingHorizontal: H_PAD, paddingTop: 16, paddingBottom: 12 },
   groupGap: { marginTop: 28 },
   userRow: { alignItems: 'flex-end' },
   userBubble: { maxWidth: '84%', borderRadius: 18, borderBottomRightRadius: 6, paddingHorizontal: 14, paddingVertical: 9 },
@@ -614,7 +625,7 @@ const styles = StyleSheet.create({
 
   // 快捷问题 + 输入栏
   quickBar: { flexGrow: 0 },
-  quickContent: { paddingHorizontal: H_PAD, paddingTop: 4, paddingBottom: 10, gap: 8 },
+  quickContent: { paddingHorizontal: H_PAD, paddingTop: 10, gap: 8 },
   quickChip: {
     height: 34,
     maxWidth: 220,
@@ -624,14 +635,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   quickText: { fontSize: 13.5 },
-  composer: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    gap: 10,
-    paddingHorizontal: 16,
-    paddingTop: 10,
-    borderTopWidth: StyleSheet.hairlineWidth,
-  },
+  composerArea: { borderTopWidth: StyleSheet.hairlineWidth },
+  composer: { flexDirection: 'row', alignItems: 'flex-end', gap: 10, paddingHorizontal: 16, paddingTop: 10 },
   input: {
     flex: 1,
     minHeight: 40,

@@ -1,7 +1,7 @@
 /** 人物卡：头部 / 简介 / 身世 / 经历时间线 / 关系（小图 + 列表）/ 问 AI。
  * 注意：events 的 idx 只是抽取批次末章，仅用来排先后，不展示章节号。 */
 import { useMemo, useState, type ReactNode } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 
 import type { Character, Codex } from '../lib/ai/codex';
 import { neighborRelations, primaryGroup } from '../lib/ai/codexRelations';
@@ -23,7 +23,9 @@ export interface CodexCharacterCardProps {
 
 export function CodexCharacterCard({ character, characters, relations, theme, onBack, onSelectCharacter, onAskAbout }: CodexCharacterCardProps) {
   const [expanded, setExpanded] = useState(false);
-  const [graphWidth, setGraphWidth] = useState(300);
+  // 初值直接按屏宽减去弹窗两侧页边距算，首帧就是对的；onLayout 再按实际宽度校正。
+  const { width: windowWidth } = useWindowDimensions();
+  const [graphWidth, setGraphWidth] = useState(() => Math.max(240, Math.floor(windowWidth - 40)));
 
   const events = useMemo(() => [...(character.events ?? [])].sort((a, b) => a.idx - b.idx), [character.events]);
   const shownEvents = expanded || events.length <= EVENTS_COLLAPSED ? events : events.slice(-EVENTS_COLLAPSED);
@@ -35,7 +37,7 @@ export function CodexCharacterCard({ character, characters, relations, theme, on
   const primary = primaryGroup(character);
   // 主势力排最前
   const orderedGroups = primary ? [primary, ...groupNames.filter((g) => g !== primary)] : groupNames;
-  const graphHeight = Math.max(220, Math.min(300, Math.round(graphWidth * 0.78)));
+  const graphHeight = Math.max(236, Math.min(280, Math.round(graphWidth * 0.74)));
 
   return (
     <View testID="codex-character-detail" style={styles.flex}>
@@ -139,13 +141,16 @@ export function CodexCharacterCard({ character, characters, relations, theme, on
       </ScrollView>
 
       {onAskAbout && (
-        <Pressable
-          testID="codex-ask-about"
-          onPress={() => onAskAbout(character.name)}
-          style={({ pressed }) => [styles.ask, { backgroundColor: theme.accent, opacity: pressed ? 0.6 : 1 }]}
-        >
-          <Text numberOfLines={1} style={[styles.askText, { color: theme.background }]}>问 AI：{character.name}</Text>
-        </Pressable>
+        <View style={[styles.footer, { borderTopColor: theme.border }]}>
+          <Pressable
+            testID="codex-ask-about"
+            accessibilityRole="button"
+            onPress={() => onAskAbout(character.name)}
+            style={({ pressed }) => [styles.ask, { backgroundColor: theme.accent, opacity: pressed ? 0.6 : 1 }]}
+          >
+            <Text numberOfLines={1} style={[styles.askText, { color: theme.background }]}>问 AI：{character.name}</Text>
+          </Pressable>
+        </View>
       )}
     </View>
   );
@@ -172,9 +177,9 @@ const styles = StyleSheet.create({
   tagRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 16 },
   tag: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, paddingHorizontal: 12, paddingVertical: 4, maxWidth: '100%' },
   tagText: { fontSize: 13, lineHeight: 19 },
-  section: { marginTop: 32 },
+  section: { marginTop: 28 },
   sectionLabel: { fontSize: 12, fontWeight: '600', letterSpacing: 0.5, marginBottom: 12 },
-  body: { fontSize: 15, lineHeight: 24, marginBottom: 8 },
+  body: { fontSize: 15, lineHeight: 25, marginBottom: 6 },
   muted: { fontSize: 13, lineHeight: 19 },
   eventRow: { flexDirection: 'row', gap: 12 },
   // 圆点 7pt、竖线 1pt、轨道 7pt 宽，线居中 => 圆点中心恰在竖线上；
@@ -185,12 +190,14 @@ const styles = StyleSheet.create({
   eventText: { flex: 1, flexShrink: 1, fontSize: 15, lineHeight: 24, paddingBottom: 16 },
   toggle: { minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start' },
   toggleText: { fontSize: 13, lineHeight: 19, fontWeight: '600' },
-  graphWrap: { paddingVertical: 8 },
+  graphWrap: { paddingTop: 4 },
   relList: { marginTop: 8 },
   relRow: { minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 4, borderRadius: 8 },
   relName: { fontSize: 15, lineHeight: 24, fontWeight: '600', flexShrink: 1 },
   relKind: { flex: 1, fontSize: 13, lineHeight: 19, textAlign: 'right' },
   chevron: { fontSize: 20, lineHeight: 24 },
-  ask: { minHeight: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 24, marginTop: 8, marginBottom: 16 },
-  askText: { fontSize: 15, lineHeight: 24, fontWeight: '700' },
+  // 底部操作区：左右出血到屏幕边（抵消弹窗的 20 页边距），上沿一条细线
+  footer: { marginHorizontal: -20, paddingHorizontal: 20, paddingTop: 12, paddingBottom: 30, borderTopWidth: StyleSheet.hairlineWidth },
+  ask: { height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 24 },
+  askText: { fontSize: 15.5, lineHeight: 22, fontWeight: '600' },
 });

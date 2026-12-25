@@ -30,6 +30,11 @@ function codexWith(over: Partial<Codex>): Codex {
   return { ...EMPTY_CODEX, ...over };
 }
 
+/** 已经整理出一点内容的图鉴（「整理到当前进度」只在这种情况下出现在顶部；全空时页面中间另有「开始整理」）。 */
+const SOME_CODEX: Codex = codexWith({
+  characters: [{ name: '张三', aliases: [], identity: [{ text: '少年侠客', idx: 0 }], groups: [], firstChapterIdx: 0 }],
+});
+
 describe('CodexModal', () => {
   it('shows the config gate when not configured', async () => {
     const onOpenSettings = jest.fn();
@@ -69,7 +74,7 @@ describe('CodexModal', () => {
 
   it('shows the complete-to-progress button when complete=false, and triggers onComplete', async () => {
     const onComplete = jest.fn();
-    const { findByTestId } = renderWithSettings(<CodexModal {...base} complete={false} currentChapterLabel="第四十二章 破阵" onComplete={onComplete} />);
+    const { findByTestId } = renderWithSettings(<CodexModal {...base} codex={SOME_CODEX} complete={false} currentChapterLabel="第四十二章 破阵" onComplete={onComplete} />);
     const btn = await findByTestId('codex-complete');
     expect(btn).toHaveTextContent('第四十二章 破阵', { exact: false });
     fireEvent.press(btn);
@@ -77,7 +82,7 @@ describe('CodexModal', () => {
   });
 
   it('shows the complete-to-progress button label as-is when the chapter title is not of the form "第N章" (e.g. front matter)', async () => {
-    const { findByTestId } = renderWithSettings(<CodexModal {...base} complete={false} currentChapterLabel="楔子" />);
+    const { findByTestId } = renderWithSettings(<CodexModal {...base} codex={SOME_CODEX} complete={false} currentChapterLabel="楔子" />);
     const btn = await findByTestId('codex-complete');
     expect(btn).toHaveTextContent('楔子', { exact: false });
     expect(btn).not.toHaveTextContent('第楔子章', { exact: false });

@@ -53,16 +53,18 @@ export function AiAnswer({ text, theme, streaming, maxCitableIdx, chapterTitleOf
     );
 
   const renderBlock = (b: AnswerBlock, i: number) => {
-    const last = i === parsed.blocks.length - 1;
+    const next = parsed.blocks[i + 1];
+    // 块间距：列表项之间紧一些（6），其余一律是段落间距（10）——列表收尾接正文时不能贴着。
+    const gap = !next ? null : b.type !== 'paragraph' && next.type !== 'paragraph' ? styles.listGap : styles.paragraphGap;
     if (b.type === 'paragraph') {
       return (
-        <Text key={i} selectable style={[styles.body, { color: theme.text }, !last && styles.paragraphGap]}>
+        <Text key={i} selectable style={[styles.body, { color: theme.text }, gap]}>
           {renderSpans(b.spans)}
         </Text>
       );
     }
     return (
-      <View key={i} style={[styles.listRow, !last && styles.listGap]}>
+      <View key={i} style={[styles.listRow, gap]}>
         {b.type === 'bullet' ? (
           <View style={styles.bulletCol}>
             <View style={[styles.bulletDot, { backgroundColor: hexToRgba(theme.accent, 0.7) }]} />

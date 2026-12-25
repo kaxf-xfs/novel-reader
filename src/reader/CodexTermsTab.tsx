@@ -4,6 +4,7 @@ import { Pressable, ScrollView, SectionList, StyleSheet, Text, TextInput, View }
 
 import type { Term, TermCategory } from '../lib/ai/codex';
 import { filterTerms } from '../lib/ai/codexSearch';
+import { hexToRgba } from '../lib/reader/search';
 import type { Theme } from '../lib/settings/styles';
 
 export const TERM_CATEGORIES: TermCategory[] = ['境界', '势力', '功法', '地理', '物品', '其它'];
@@ -75,9 +76,15 @@ export function CodexTermsTab({ terms, query, onQueryChange, category, onCategor
                 key={c.key}
                 testID={`codex-term-chip-${c.key}`}
                 onPress={() => onCategoryChange(c.key)}
-                style={({ pressed }) => [styles.chip, { backgroundColor: on ? theme.accent : `${theme.subtle}1f`, opacity: pressed ? 0.6 : 1 }]}
+                hitSlop={{ top: 7, bottom: 7 }}
+                style={({ pressed }) => [
+                  styles.chip,
+                  // 二级筛选：比顶部的主标签小一号、轻一档——选中是淡底 + 强调色字，不用实心。
+                  on ? { backgroundColor: hexToRgba(theme.accent, 0.14), borderColor: 'transparent' } : { borderColor: theme.border },
+                  { opacity: pressed ? 0.6 : 1 },
+                ]}
               >
-                <Text style={[styles.chipText, { color: on ? theme.background : theme.subtle }]}>{c.label}</Text>
+                <Text style={[styles.chipText, { color: on ? theme.accent : theme.subtle }, on && styles.chipTextOn]}>{c.label}</Text>
               </Pressable>
             );
           })}
@@ -130,14 +137,15 @@ const styles = StyleSheet.create({
   search: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, paddingHorizontal: 16, minHeight: 44, fontSize: 15, marginBottom: 8 },
   chipsWrap: { marginBottom: 4 },
   chips: { gap: 8, paddingVertical: 4 },
-  chip: { minHeight: 36, borderRadius: 18, paddingHorizontal: 16, justifyContent: 'center' },
-  chipText: { fontSize: 13, lineHeight: 19, fontWeight: '600' },
+  chip: { height: 30, borderRadius: 15, paddingHorizontal: 12, justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth },
+  chipText: { fontSize: 13, lineHeight: 18 },
+  chipTextOn: { fontWeight: '600' },
   empty: { textAlign: 'center', marginTop: 40, fontSize: 13, lineHeight: 19 },
   content: { paddingBottom: 32 },
-  sectionHeader: { paddingTop: 24, paddingBottom: 8 },
+  sectionHeader: { paddingTop: 20, paddingBottom: 4 },
   sectionLabel: { fontSize: 12, fontWeight: '600', letterSpacing: 0.5 },
   row: { minHeight: 56, paddingVertical: 12, paddingHorizontal: 4, borderRadius: 8 },
   name: { fontSize: 15, lineHeight: 24, fontWeight: '600' },
-  def: { fontSize: 15, lineHeight: 24, marginTop: 4 },
+  def: { fontSize: 15, lineHeight: 24, marginTop: 2 },
   more: { fontSize: 13, lineHeight: 19, fontWeight: '600', marginTop: 4 },
 });

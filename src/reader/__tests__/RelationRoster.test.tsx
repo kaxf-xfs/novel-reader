@@ -62,4 +62,22 @@ describe('RelationRoster', () => {
     expect(getByTestId('roster-chip-a-b-仇敌')).toHaveTextContent('仇敌 · b', { exact: false });
     expect(getAllByText(/^(大门|小门)$/).map((n) => n.props.children)).toEqual(['大门', '小门']);
   });
+
+  it('shows at most 4 relation chips per person and says how many more there are (tapping it opens that person)', () => {
+    const many = [
+      char({ name: '主角' }),
+      ...['甲', '乙', '丙', '丁', '戊', '己'].map((n) => char({ name: `路人${n}` })),
+    ];
+    const rels: Relation[] = ['甲', '乙', '丙', '丁', '戊', '己'].map((n, i) => ({ from: '主角', to: `路人${n}`, kind: '同伴', idx: i }));
+    const onSelect = jest.fn();
+    const { getAllByTestId, getByTestId, getByText } = renderWithSettings(
+      <RelationRoster characters={many} relations={rels} onSelectCharacter={onSelect} />,
+    );
+    expect(getAllByTestId(/^roster-chip-主角-/)).toHaveLength(4);
+    expect(getByTestId('roster-more-主角')).toHaveTextContent('还有 2 个');
+    fireEvent.press(getByTestId('roster-more-主角'));
+    expect(onSelect).toHaveBeenCalledWith('主角');
+    // 没有势力的人归在一个说人话的分组名下，而不是一个孤零零的「散」字
+    expect(getByText('未归属势力')).toBeTruthy();
+  });
 });

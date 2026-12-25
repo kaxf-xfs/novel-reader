@@ -178,6 +178,8 @@ export interface EgoNode {
   x: number;
   y: number;
   focal: boolean;
+  /** 邻居相对中心的方向（弧度，-π/2 = 正上方）；界面据此把名字放在圆的外侧，不压连线。中心节点没有。 */
+  angle?: number;
 }
 
 export interface EgoEdge {
@@ -195,9 +197,9 @@ export interface EgoEdge {
 
 const DEFAULT_EGO_CAP = 8;
 /** 节点圆半径 + 圆下文字占位，决定四周留白。 */
-const EGO_SIDE_MARGIN = 40;
-const EGO_TOP_MARGIN = 20;
-const EGO_BOTTOM_MARGIN = 36;
+const EGO_SIDE_MARGIN = 42;
+const EGO_TOP_MARGIN = 38;
+const EGO_BOTTOM_MARGIN = 38;
 
 export function egoNetwork(
   focalName: string,
@@ -236,7 +238,7 @@ export function egoNetwork(
     const angle = -Math.PI / 2 + (2 * Math.PI * i) / kept.length;
     const x = cx + rx * Math.cos(angle);
     const y = cy + ry * Math.sin(angle);
-    nodes.push({ name: n.name, x, y, focal: false });
+    nodes.push({ name: n.name, x, y, focal: false, angle });
     edges.push({ to: n.name, kinds: n.kinds, x1: cx, y1: cy, x2: x, y2: y, mx: (cx + x) / 2, my: (cy + y) / 2 });
   });
 

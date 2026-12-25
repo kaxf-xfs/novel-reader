@@ -1,5 +1,5 @@
 /** AiPanel + useAiChat：一条持续的问书对话（流式、追问、出处、停止/重试、持久化）。 */
-import { act, fireEvent, waitFor } from '@testing-library/react-native';
+import { act, configure, fireEvent, waitFor } from '@testing-library/react-native';
 
 import { AiError } from '../../lib/ai/client';
 import { InMemoryChatStore, type ChatStore } from '../../lib/ai/chatThread';
@@ -7,6 +7,11 @@ import { SettingsProvider } from '../../settings/SettingsContext';
 import { renderWithSettings } from '../../test-utils/render';
 import { AiPanel, type AiPanelProps, type AiSuggestion } from '../AiPanel';
 import { useAiChat, type AiChatRunParams, type AiChatRunResult } from '../useAiChat';
+
+// 默认 1 秒的异步等待在忙的机器上会误报（回答其实出来了，只是渲染排队超过 1 秒）。
+configure({ asyncUtilTimeout: 8000 });
+// 全量并发、机器又忙的时候，这个文件里一条用例可能要几十秒（实测过 30 秒超时的误报）。
+jest.setTimeout(90_000);
 
 const SUGGESTIONS: AiSuggestion[] = [
   { label: '前情提要', text: '前情提要', kind: 'recap' },
@@ -258,6 +263,9 @@ describe('AiPanel conversation', () => {
     const u = setup(run);
     await ask(u, '问题一');
     await u.findAllByTestId(/^ai-answer-/);
+    expect(u.queryByTestId('ai-clear')).toBeNull(); // 只有一问一答时不摆清空入口
+    await ask(u, '问题二');
+    await waitFor(() => expect(u.getAllByTestId(/^ai-answer-/)).toHaveLength(2));
     fireEvent.press(u.getByTestId('ai-clear'));
     expect(u.getByText('问题一')).toBeTruthy(); // 还没清
     fireEvent.press(u.getByTestId('ai-clear-cancel'));

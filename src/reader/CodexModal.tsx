@@ -163,6 +163,7 @@ export function CodexModal(props: CodexModalProps) {
           pendingChapters={pendingChapters}
           currentChapterLabel={currentChapterLabel}
           versionMismatch={versionMismatch}
+          suppressCompletePrompt={globalEmpty}
           onComplete={onComplete}
           onRebuild={onRebuild}
           onCancel={onCancel}

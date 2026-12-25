@@ -1,7 +1,7 @@
 /**
  * 阅读页里的 AI 端到端（假网络）：问书不外发未读内容、出处跳转与回位、图鉴即开即看、人物卡问 AI。
  */
-import { fireEvent, waitFor } from '@testing-library/react-native';
+import { configure, fireEvent, waitFor } from '@testing-library/react-native';
 
 import { InMemoryChatStore } from '../../lib/ai/chatThread';
 import { sanitizeAiConfig, saveAiConfig } from '../../lib/ai/config';
@@ -21,6 +21,11 @@ jest.mock('expo-battery', () => ({
 jest.mock('expo/fetch', () => ({
   fetch: (...args: unknown[]) => (global.fetch as unknown as (...a: unknown[]) => unknown)(...args),
 }));
+
+// 默认 1 秒的异步等待在忙的机器上会误报。
+configure({ asyncUtilTimeout: 8000 });
+// 全量并发、机器又忙的时候，这个文件里一条用例可能要几十秒（实测过 30 秒超时的误报）。
+jest.setTimeout(90_000);
 
 const UNREAD = 'UNREAD_SPOILER_MARKER';
 const CHAPTERS = [

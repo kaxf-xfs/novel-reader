@@ -64,6 +64,12 @@ describe('CodexModal — states', () => {
     expect(onComplete).toHaveBeenCalled();
   });
 
+  it('empty + incomplete offers exactly one way to start (no duplicate button in the status bar)', () => {
+    const { getByTestId, queryByTestId } = renderWithSettings(<CodexModal {...base} complete={false} pendingChapters={30} />);
+    expect(getByTestId('codex-empty-start')).toBeTruthy();
+    expect(queryByTestId('codex-complete')).toBeNull();
+  });
+
   it('empty + busy shows "正在第一次整理"', () => {
     const { getByTestId, queryByTestId } = renderWithSettings(<CodexModal {...base} busy progress={{ done: 3, total: 54 }} />);
     expect(getByTestId('codex-empty-busy')).toHaveTextContent('正在第一次整理', { exact: false });
@@ -127,7 +133,8 @@ describe('CodexModal — states', () => {
 describe('CodexModal — characters', () => {
   it('ranks the most connected character first and shows the count', () => {
     const { getByTestId, getAllByTestId } = renderWithSettings(<CodexModal {...base} codex={codex} />);
-    expect(getByTestId('codex-character-count')).toHaveTextContent('人物 3', { exact: false });
+    // 数量并进了搜索框的提示里，不再单独占一行
+    expect(getByTestId('codex-character-search').props.placeholder).toBe('搜索 3 个人物、别名或势力');
     const ids = getAllByTestId(/^codex-character-[甲乙丙]$/).map((n) => n.props.testID);
     expect(ids[0]).toBe('codex-character-乙');
   });
