@@ -36,6 +36,12 @@ describe('getCoverArt', () => {
     expect(getCoverArt('无职转生:剑,魔法帽与恋爱系统')).toEqual(getCoverArt('无职转生：剑，魔法帽与恋爱系统'));
   });
 
+  it('文件名带作者、版本后缀时按书名开头也能对上', () => {
+    expect(getCoverArt('昊天传 作者：瘦不了')).toEqual(getCoverArt('昊天传'));
+    expect(getCoverArt('凡人修仙传（精校版）')).toEqual(getCoverArt('凡人修仙传'));
+    expect(getCoverArt('无职转生 同人')).toEqual(getCoverArt('无职转生：剑，魔法帽与恋爱系统'));
+  });
+
   it('简称「无职转生」也能对上同人那本', () => {
     expect(getCoverArt('无职转生')).toEqual(getCoverArt('无职转生：剑，魔法帽与恋爱系统'));
   });

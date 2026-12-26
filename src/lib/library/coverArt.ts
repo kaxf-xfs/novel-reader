@@ -53,5 +53,12 @@ export function getCoverArt(title: string): ImageSourcePropType | null {
   const direct = ART_BY_KEY[key];
   if (direct) return direct;
   const canonical = ALIAS_KEY[key];
-  return canonical ? ART_BY_KEY[canonical] ?? null : null;
+  if (canonical) return ART_BY_KEY[canonical] ?? null;
+  // 导入的文件名常带后缀（「昊天传 作者：瘦不了」「凡人修仙传（精校版）」），按书名开头再找一次，取最长的那个。
+  const prefixKeys = [...Object.keys(ART_BY_KEY), ...Object.keys(ALIAS_KEY)]
+    .filter((k) => key.startsWith(k))
+    .sort((a, b) => b.length - a.length);
+  const hit = prefixKeys[0];
+  if (!hit) return null;
+  return ART_BY_KEY[hit] ?? ART_BY_KEY[ALIAS_KEY[hit]] ?? null;
 }
