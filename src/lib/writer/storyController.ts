@@ -377,8 +377,50 @@ export class StoryController {
     if (phase.kind === 'advancing') {
       await this.advancingTick(phase.runId);
     } else if (phase.kind === 'writing') {
-      await this.sync({ quiet: true });
+      await this.pollWriting();
     }
+  }
+
+  /**
+   * 写章期间（流断了、改成隔几秒问一次）：只问进度（待审记录 + 进行中的步骤，各几百字节），
+   * 不每次取整份章节（最大一百多 KB，隧道 + 蜂窝数据上费流量）。还在写就只更新进度；
+   * 状态一变（写完待审、失败、被别处收尾……）再走一次完整对账，把章节取回来。
+   */
+  private async pollWriting(): Promise<void> {
+    const seq = ++this.syncSeq;
+    const stale = () => this.disposed || seq !== this.syncSeq || this.streaming;
+    let stillWriting = false;
+    try {
+      const [pending, live] = await Promise.all([this.api.getPending(this.ctx), this.api.getLive(this.ctx)]);
+      if (stale()) return;
+      this.pollFailures = 0;
+      if (this.state.unreachable) this.set({ unreachable: false, linkError: null });
+      const r = reconcile({
+        ctx: this.ctx,
+        snapshot: { chapters: this.state.chapters, pending, live } as Parameters<typeof reconcile>[0]['snapshot'],
+        memo: this.memo,
+        hasIntent: !!this.state.intent,
+        now: this.now(),
+      });
+      const tooLong = r.phase.kind === 'writing' && r.phase.revising && !!this.memo && this.now() - this.memo.startedAt > REVISE_MAX_MS;
+      stillWriting = r.phase.kind === 'writing' && !r.needLatestRun && !r.clearMemo && !r.clearIntent && !tooLong;
+      if (stillWriting) {
+        const clearBanner = this.bannerFromSync;
+        this.bannerFromSync = false;
+        this.applyReconciled(r.phase, r.draft, this.state.chapters, clearBanner ? { banner: null } : {});
+        return;
+      }
+    } catch (e) {
+      if (stale()) return;
+      const err = toWriterError(e);
+      if (err.kind === 'aborted') return;
+      // 和完整对账同一套：连不上就保持原状、拉长间隔再问；连着几次都不通才明说
+      this.pollFailures += 1;
+      if (this.pollFailures >= UNREACHABLE_AFTER) this.set({ unreachable: true, linkError: err });
+      this.schedulePoll(Math.min(this.pollMs * 2 * Math.max(1, this.pollFailures), MAX_POLL_BACKOFF_MS));
+      return;
+    }
+    if (!stale()) await this.sync({ quiet: true });
   }
 
   /** 「出卡」阶段丢了连接：先看待审记录还在不在；还在就试着重新接上。 */

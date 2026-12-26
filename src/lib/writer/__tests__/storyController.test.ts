@@ -122,6 +122,43 @@ describe('StoryController：断线', () => {
     controller.dispose();
   });
 
+  it('改成隔几秒问进度时只问进度，不每次取整份章节；写完取一次章节，照样直接出正文（追加 6）', async () => {
+    const { controller, backend } = setup({ chapters: 1 });
+    await controller.open();
+    backend.dropNextStreamAfter = 4;
+    const release = backend.holdBefore('critic');
+    controller.start(intentFromOpening('接着写', undefined, 'continue'));
+    await until(controller, (s) => s.phase.kind === 'writing' && s.phase.link === 'polling');
+    const chaptersBefore = backend.log.filter((r) => r.path === '/api/chapters').length;
+    const liveBefore = backend.log.filter((r) => r.path === '/api/workflow-logs/live').length;
+    await new Promise((r) => setTimeout(r, 150)); // pollMs = 15：问了好几次
+    expect(backend.log.filter((r) => r.path === '/api/workflow-logs/live').length - liveBefore).toBeGreaterThan(3);
+    expect(backend.log.filter((r) => r.path === '/api/chapters').length).toBe(chaptersBefore);
+    expect(controller.getState().phase.kind).toBe('writing');
+    release();
+    const s = await until(controller, phaseIs('review'));
+    expect(s.draft?.text).toContain('门外没有人应。');
+    // 状态变了才取一次章节
+    expect(backend.log.filter((r) => r.path === '/api/chapters').length).toBe(chaptersBefore + 1);
+    controller.dispose();
+  });
+
+  it('问进度连着问不到：照旧数失败、过几次说连不上；连上后接着问', async () => {
+    const { controller, backend } = setup({ chapters: 1 });
+    await controller.open();
+    backend.dropNextStreamAfter = 4;
+    const release = backend.holdBefore('critic');
+    controller.start(intentFromOpening('接着写', undefined, 'continue'));
+    await until(controller, (s) => s.phase.kind === 'writing' && s.phase.link === 'polling');
+    backend.offline = true;
+    await until(controller, (s) => s.unreachable, 6000);
+    backend.offline = false;
+    await until(controller, (s) => !s.unreachable, 6000);
+    release();
+    await until(controller, phaseIs('review'), 6000);
+    controller.dispose();
+  }, 15000);
+
   it('请求根本没送到：等过宽限期后说明没送达，可以原样重试', async () => {
     const { controller, backend } = setup({ chapters: 1 });
     let now = Date.now();
