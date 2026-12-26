@@ -133,6 +133,53 @@ describe('再进存档：先秒开上次的内容，后台再核对', () => {
   });
 });
 
+describe('核对的几个边角（评审补的）', () => {
+  it('手动「再试一次」被自动重试顶掉、两次都失败：syncing 不会卡在 true（否则看不到原因和按钮）', async () => {
+    const factory = memoryCacheFactory();
+    const first = setup({ chapters: 1, factory });
+    await first.controller.open();
+    first.controller.dispose();
+    await first.cache.settle();
+    const t = setup({ backend: first.backend, factory });
+    first.backend.offline = true;
+    await t.controller.open();
+    const manual = t.controller.sync(); // 非 quiet，syncing = true
+    const auto = t.controller.sync({ quiet: true }); // 自动重试在它飞行中触发
+    await Promise.all([manual, auto]);
+    const s = t.controller.getState();
+    expect(s.syncing).toBe(false);
+    expect(s.loadError).toMatchObject({ kind: 'unreachable' });
+    t.controller.dispose();
+  });
+
+  it('不会自己好的错（服务报 500）：不排自动重试，只留手动', async () => {
+    const backend = new MockBackend({ stepMs: 0, chunkChars: 20 });
+    backend.seedSession('n1', 's1', '存档 #1', 1);
+    const t = setup({ backend });
+    const inner = backend.handler;
+    let chapterCalls = 0;
+    const config = sanitizeWriterConfig({ servers: [{ id: 'a', label: '', url: 'http://10.0.0.1:3000' }] });
+    const client = new WriterClient({
+      transport: createFakeTransport((r) => {
+        if (r.path === '/api/chapters') {
+          chapterCalls += 1;
+          return { status: 500, json: { error: 'boom' } };
+        }
+        return inner(r);
+      }),
+      getConfig: () => config,
+      retryDelaysMs: [0, 0],
+    });
+    const c = new StoryController({ api: new WriterApi(client), memory: t.memory, cache: t.cache, ctx, pollMs: 15 });
+    await c.open();
+    expect(c.getState().loadError).toMatchObject({ kind: 'server' });
+    await new Promise((r) => setTimeout(r, 5_300));
+    expect(chapterCalls).toBe(1);
+    c.dispose();
+    t.controller.dispose();
+  }, 10000);
+});
+
 describe('切去别的 App 再回来', () => {
   it('后台那段时间攒下的「连不上」不带回来：重新数，问得到就照常显示进度', async () => {
     const t = setup({ chapters: 1 });

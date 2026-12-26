@@ -262,9 +262,9 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
   );
 
   // ── 开篇用的预设 ────────────────────────────────────────────────────────
-  // 空存档（新开的那种）一进来就去取，不等对账做完；先用缓存里上次取到的
+  // 到了开篇面板才取（不是每个存档都要）；先用缓存里上次取到的，所以通常不用等
   const [presets, setPresets] = useState<ActionPreset[] | null>(null);
-  const wantPresets = phase.kind === 'opening' || (phase.kind === 'loading' && chapters.length === 0);
+  const wantPresets = phase.kind === 'opening';
   const presetsAsked = useRef(false);
   useEffect(() => {
     if (!wantPresets || presetsAsked.current) return;

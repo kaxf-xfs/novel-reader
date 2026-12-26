@@ -219,7 +219,10 @@ export class StoryController {
     if (this.disposed || this.streaming) return;
     const seq = ++this.syncSeq;
     const stale = () => this.disposed || seq !== this.syncSeq || this.streaming;
-    if (!opts.quiet) this.set({ syncing: true });
+    if (!opts.quiet) {
+      this.stopVerifyRetry(); // 读者手动再试：排着的自动重试不用了
+      this.set({ syncing: true });
+    }
     try {
       const [chapters, pending, live] = await Promise.all([
         this.api.listChapters(this.ctx),
@@ -280,9 +283,10 @@ export class StoryController {
       const err = toWriterError(e);
       if (err.kind === 'aborted') return;
       if (this.state.phase.kind === 'loading' || this.state.verifying) {
-        // 还没对上账：有缓存的内容照常显示，出错只占一行；没缓存才整页报错。过一会儿自动再试
+        // 还没对上账：有缓存的内容照常显示，出错只占一行；没缓存才整页报错。
+        // 连接类的错过一会儿自动再试；存档没了、服务报错这类不会自己好的，只留手动「再试一次」
         this.set({ loadError: err });
-        this.scheduleVerifyRetry();
+        if (isConnectivityError(err)) this.scheduleVerifyRetry();
       } else if (!opts.quiet) {
         const copy = describeError(err);
         this.bannerFromSync = true;
@@ -296,7 +300,8 @@ export class StoryController {
         this.schedulePoll(Math.min(this.pollMs * 2 * Math.max(1, this.pollFailures), MAX_POLL_BACKOFF_MS));
       }
     } finally {
-      if (!this.disposed && seq === this.syncSeq && !opts.quiet) this.set({ syncing: false });
+      // 不管这次是不是 quiet：之前一次非 quiet 的对账被它顶掉（作废）时，syncing 要由最后这一次复位
+      if (!this.disposed && seq === this.syncSeq && this.state.syncing) this.set({ syncing: false });
     }
   }
 

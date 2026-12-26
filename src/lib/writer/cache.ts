@@ -53,8 +53,8 @@ export class WriterCache {
   private loaded: Promise<void> | null = null;
   /** 内存里的副本：同一次运行里不重复读盘。 */
   private readonly mem = new Map<string, unknown>();
-  /** 每个键上次写盘的内容：一样就不再写（轮询时每几秒会来存一次同样的章节）。 */
-  private readonly lastJson = new Map<string, string>();
+  /** 每个键上次写盘的内容签名（不含 savedAt）：一样就不再写（轮询时每几秒会来存一次同样的章节）。 */
+  private readonly lastSig = new Map<string, string>();
   private writing: Promise<void> = Promise.resolve();
   private readonly gateways = new Map<string, SettingsGateway>();
 
@@ -94,6 +94,8 @@ export class WriterCache {
       const blob = JSON.parse(raw) as SlotBlob;
       // 索引和槽对不上（比如写到一半被杀）：当成没有
       if (!blob || blob.key !== key) return null;
+      // 读盘期间同一个键可能刚被写了新值：以内存里的新值为准，别拿盘上的旧值盖掉它
+      if (this.mem.has(key)) return this.mem.get(key) as T;
       this.mem.set(key, blob.value);
       return blob.value as T;
     } catch {
@@ -105,9 +107,10 @@ export class WriterCache {
     this.mem.set(key, value);
     await this.ready();
     const json = JSON.stringify({ key, value } satisfies SlotBlob);
+    const sig = signature(value);
     const entries = this.index.entries;
     let entry = entries[key];
-    if (entry && this.lastJson.get(key) === json) {
+    if (entry && this.lastSig.get(key) === sig) {
       entry.usedAt = this.now();
       return;
     }
@@ -125,7 +128,7 @@ export class WriterCache {
         const [oldKey, oldEntry] = Object.entries(entries).sort((a, b) => a[1].usedAt - b[1].usedAt)[0];
         delete entries[oldKey];
         this.mem.delete(oldKey);
-        this.lastJson.delete(oldKey);
+        this.lastSig.delete(oldKey);
         slot = oldEntry.slot;
       }
       entry = { slot, usedAt: this.now() };
@@ -139,7 +142,7 @@ export class WriterCache {
     this.writing = this.writing
       .then(async () => {
         await this.gw(file).write(json);
-        this.lastJson.set(key, json);
+        this.lastSig.set(key, sig);
         await this.gw('writer-cache-index.json').write(JSON.stringify(this.index));
       })
       .catch(() => {
@@ -181,6 +184,15 @@ export class WriterCache {
   settle(): Promise<void> {
     return this.writing;
   }
+}
+
+/** 比较「内容变没变」用：去掉每次都不同的 savedAt。 */
+function signature(value: unknown): string {
+  if (value && typeof value === 'object' && 'savedAt' in value) {
+    const { savedAt: _ignored, ...rest } = value as Record<string, unknown>;
+    return JSON.stringify(rest);
+  }
+  return JSON.stringify(value);
 }
 
 function slotName(slot: number): string {

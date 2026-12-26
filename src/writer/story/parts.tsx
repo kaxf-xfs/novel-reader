@@ -554,9 +554,8 @@ export function OpeningPanel({ presets, busy, onStart }: OpeningPanelProps) {
                   key={preset.id}
                   testID={`preset-${i}`}
                   scale={sel ? 1 : 0.985}
-                  disabled={busy}
-                  disabledOpacity={0.5}
                   onPress={() => {
+                    // 点选、展开只是看，没有副作用：还在核对时也能点，只是开写按钮暂不可用
                     animateLayout();
                     setPicked(sel ? null : preset.id);
                   }}

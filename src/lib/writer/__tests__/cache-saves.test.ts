@@ -50,6 +50,27 @@ describe('WriterCache：本地缓存', () => {
     expect(writes.get('writer-cache-0.json')).toBe(2);
   });
 
+  it('时间在走（savedAt 每次不同）时，内容没变照样不重写', async () => {
+    let t = 1_000;
+    const { factory, writes } = countingFactory();
+    const c = new WriterCache(factory, () => (t += 4_000));
+    for (let i = 0; i < 5; i++) await c.setStory('n1', 's1', { chapters: [chapter(1, '正文')], phase: null });
+    await c.settle();
+    expect(writes.get('writer-cache-0.json')).toBe(1);
+  });
+
+  it('读盘还没回来时同一个键被写了新值：之后读到的是新值，不被盘上的旧值盖掉', async () => {
+    const { factory } = countingFactory();
+    const seed = new WriterCache(factory);
+    await seed.setNovels([{ id: 'old', name: '旧' }]);
+    await seed.settle();
+    const c = new WriterCache(factory);
+    const reading = c.getNovels();
+    await c.setNovels([{ id: 'new', name: '新' }]);
+    await reading;
+    expect((await c.getNovels())?.items[0].id).toBe('new');
+  });
+
   it('槽用满了覆盖最久没用的，文件个数有上限', async () => {
     let t = 0;
     const { factory, files } = countingFactory();
