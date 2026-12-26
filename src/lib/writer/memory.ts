@@ -30,6 +30,8 @@ export interface SaveMemory {
   novelName: string;
   sessionName: string;
   openedAt: number;
+  /** 最近一次在这个存档里发起写章 / 写完一章的时间（「创作」首页按它和 openedAt 给书排序）。 */
+  activeAt: number;
   chapterCount: number;
   lastTitle: string;
   status: SaveStatusHint;
@@ -67,6 +69,7 @@ function emptySave(ctx: DataContext): SaveMemory {
     novelName: '',
     sessionName: '',
     openedAt: 0,
+    activeAt: 0,
     chapterCount: 0,
     lastTitle: '',
     status: null,

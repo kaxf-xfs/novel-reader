@@ -501,7 +501,7 @@ export class StoryController {
     const now = this.now();
     this.steps = [];
     this.setMemo({ kind: 'writing', runId: null, startedAt: now });
-    this.memory.patchSave(this.ctx, { intent });
+    this.memory.patchSave(this.ctx, { intent, activeAt: now });
     this.set({
       phase: { kind: 'writing', stage: 'prepare', link: 'connecting', revising: false },
       draft: { text: '', thinkingChars: 0 },
@@ -935,7 +935,7 @@ export class StoryController {
       /* 章节列表稍后对账时再补 */
     }
     if (this.disposed) return;
-    this.memory.patchSave(this.ctx, { intent: null });
+    this.memory.patchSave(this.ctx, { intent: null, activeAt: this.now() });
     const draft = draftAlreadySaved(this.state.draft, chapters) ? null : this.state.draft;
     this.set({ phase: { kind: 'choose', options }, chapters, draft, intent: null, runStartedAt: null, banner: null });
     this.rememberHints();

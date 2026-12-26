@@ -105,6 +105,23 @@ describe('StoryController：顺利的一整轮', () => {
   });
 });
 
+describe('StoryController：记下最近活动（追加 4，首页给书排序用）', () => {
+  it('发起写章、写完出卡都记一笔 activeAt', async () => {
+    const { controller, memory } = setup({ chapters: 1 });
+    await controller.open();
+    expect(memory.getSave(ctx)?.activeAt ?? 0).toBe(0);
+    const t0 = Date.now();
+    controller.start(intentFromOpening('接着写', undefined, 'continue'));
+    expect(memory.getSave(ctx)!.activeAt).toBeGreaterThanOrEqual(t0);
+    await until(controller, phaseIs('review'));
+    const started = memory.getSave(ctx)!.activeAt;
+    controller.approve();
+    await until(controller, phaseIs('choose'));
+    expect(memory.getSave(ctx)!.activeAt).toBeGreaterThanOrEqual(started);
+    controller.dispose();
+  });
+});
+
 describe('StoryController：断线', () => {
   it('写正文时连接断了：不重发，改成隔一会儿问一次，写完照样拿到整章', async () => {
     const { controller, backend, kinds } = setup({ chapters: 1 });

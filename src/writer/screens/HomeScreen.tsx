@@ -10,7 +10,8 @@ import { buildCover } from '../../lib/library/cover';
 import { describeError, toWriterError, type WriterError } from '../../lib/writer/errors';
 import { formatWhen } from '../../lib/writer/format';
 import type { SaveMemory, SaveStatusHint } from '../../lib/writer/memory';
-import type { Novel } from '../../lib/writer/types';
+import { sortNovelsByActivity } from '../../lib/writer/novels';
+import type { Novel, NovelSession } from '../../lib/writer/types';
 import { ConnectionSheet } from '../ConnectionSheet';
 import { Icon } from '../icons';
 import { useNav } from '../Stack';
@@ -106,6 +107,25 @@ export function HomeScreen() {
   const openSave = (m: SaveMemory) =>
     nav.push({ name: 'story', ctx: { novelId: m.novelId, sessionId: m.sessionId }, novelName: m.novelName, sessionName: m.sessionName });
 
+  // 书默认按最近活动排（追加 4）：本地记的打开 / 写章时间 + 缓存里各本书最新存档的建立时间 + 书的建立时间
+  const [cachedSessions, setCachedSessions] = useState<Record<string, NovelSession[] | undefined>>({});
+  const novelIds = (novels ?? []).map((n) => n.id).join('|');
+  useEffect(() => {
+    if (!novelIds) return;
+    let cancelled = false;
+    void Promise.all(novelIds.split('|').map(async (id) => [id, (await cache.getSessions(id).catch(() => null))?.items] as const)).then((pairs) => {
+      if (!cancelled) setCachedSessions(Object.fromEntries(pairs));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [novelIds, cache, memVersion]);
+  const sortedNovels = useMemo(
+    () => (novels ? sortNovelsByActivity(novels, { saves: memory.recentSaves(), sessions: cachedSessions }) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [novels, cachedSessions, memory, memVersion],
+  );
+
   const lastByNovel = useMemo(() => {
     const map = new Map<string, SaveMemory>();
     for (const m of memory.recentSaves()) if (!map.has(m.novelId)) map.set(m.novelId, m);
@@ -166,7 +186,7 @@ export function HomeScreen() {
             {novels !== null && novels.length === 0 && (
               <Text style={[styles.emptyLine, { color: p.muted }]}>电脑上还没有小说。先在网页端建一本，这里就能看到。</Text>
             )}
-            {(novels ?? []).map((n) => {
+            {(sortedNovels ?? []).map((n) => {
               const cover = buildCover(n.name);
               const last = lastByNovel.get(n.id);
               return (
