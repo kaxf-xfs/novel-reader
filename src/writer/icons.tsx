@@ -8,6 +8,7 @@ import Svg, { Circle, Path } from 'react-native-svg';
 export type IconName =
   | 'back'
   | 'chevronRight'
+  | 'chevronUp'
   | 'chevronDown'
   | 'close'
   | 'plus'
@@ -34,6 +35,7 @@ export type IconName =
 const PATHS: Record<IconName, string[]> = {
   back: ['M15 5l-7 7 7 7'],
   chevronRight: ['M9 5l7 7-7 7'],
+  chevronUp: ['M5 15l7-7 7 7'],
   chevronDown: ['M5 9l7 7 7-7'],
   close: ['M6 6l12 12', 'M18 6L6 18'],
   plus: ['M12 5v14', 'M5 12h14'],

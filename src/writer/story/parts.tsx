@@ -524,11 +524,21 @@ interface OpeningPanelProps {
 
 const PRESET_PREVIEW = 4;
 
+/** 预设开头的名字：有标题用标题，没有就用正文开头。 */
+export function presetName(preset: ActionPreset): string {
+  const label = (preset.label ?? '').trim();
+  if (label) return label;
+  const body = (preset.content ?? '').trim();
+  return body.length > 18 ? `${body.slice(0, 17)}…` : body;
+}
+
 /**
- * 开篇面板。这本书存着开篇预设时，预设排在最前（新开一档最常见的就是挑一个现成的开头）：
- * 点一个 → 它立刻变成选中样式、展开全文，「用这个开头写第一章」就在它自己下面，不用滑到底。
- * 和行动卡同一套「点一下选中、再点按钮开写」的交互；写一章要花一两分钟和钱，不做点了就开写。
- * 下面是自己写一句的输入框和「写第一章」按钮。
+ * 开篇面板。这本书存着开篇预设时，预设排在最前（新开一档最常见的就是挑一个现成的开头）。
+ *
+ * 一套交互（和用户 12-25 的要求合在一起）：点一个预设 → 整个预设区收起成一行「已选：<名字>」+ 全文，
+ * 「用这个开头写第一章」紧跟在下面，不用滑；想换就点「已选」那一行，重新展开挑。没选的时候，
+ * 标题右边的「收起 / 展开」也能一键折叠。写一章要花一两分钟和钱，所以选中不直接开写，多点一下按钮。
+ * 下面是自己写一句的输入框和它自己的开写按钮。
  */
 export function OpeningPanel({ presets, busy, onStart }: OpeningPanelProps) {
   const p = usePalette();
@@ -536,76 +546,134 @@ export function OpeningPanel({ presets, busy, onStart }: OpeningPanelProps) {
   const [sceneType, setSceneType] = useState<SceneType | undefined>(undefined);
   const [showAll, setShowAll] = useState(false);
   const [picked, setPicked] = useState<string | null>(null);
+  const [open, setOpen] = useState(true);
   const list = presets ?? [];
-  const pickedIndex = list.findIndex((x) => x.id === picked);
+  const pickedPreset = list.find((x) => x.id === picked) ?? null;
+  const pickedIndex = pickedPreset ? list.indexOf(pickedPreset) : -1;
   // 只多一两条时不折叠（「还有 1 个」不如直接露出来）；选中的那条在折叠区里也要露出来
   const limit = list.length <= PRESET_PREVIEW + 2 ? list.length : PRESET_PREVIEW;
   const shown = showAll ? list : list.slice(0, Math.max(limit, pickedIndex + 1));
   const hasPresets = list.length > 0;
+  const setOpenAnimated = (v: boolean) => {
+    animateLayout();
+    setOpen(v);
+  };
+  const metaOf = (preset: ActionPreset) =>
+    [preset.group, preset.sceneType && isSceneType(preset.sceneType) ? SCENE_TYPE_LABELS[preset.sceneType] : ''].filter(Boolean).join(' · ');
+
   return (
     <View>
       {hasPresets && (
         <View testID="opening-presets">
-          <PanelTitle title="挑一个开头" hint="点一个看全文，定了就从它写第一章。" />
-          <View style={styles.cards}>
-            {shown.map((preset, i) => {
-              const sel = preset.id === picked;
-              const body = preset.content || preset.label;
-              return (
-                <Tap
-                  key={preset.id}
-                  testID={`preset-${i}`}
-                  scale={sel ? 1 : 0.985}
-                  onPress={() => {
-                    // 点选、展开只是看，没有副作用：还在核对时也能点，只是开写按钮暂不可用
-                    animateLayout();
-                    setPicked(sel ? null : preset.id);
-                  }}
-                  accessibilityState={{ selected: sel }}
-                  accessibilityLabel={`开篇：${body}`}
-                  style={[styles.presetCard, { backgroundColor: sel ? p.surfaceRaised : p.surface, borderColor: sel ? p.accent : p.outline }]}
-                >
-                  <View style={styles.cardMetaRow}>
-                    <Text style={[styles.cardMeta, { color: sel ? p.accent : p.muted }]} numberOfLines={1}>
-                      {[preset.group, preset.sceneType && isSceneType(preset.sceneType) ? SCENE_TYPE_LABELS[preset.sceneType] : ''].filter(Boolean).join(' · ') || '开篇'}
-                    </Text>
-                    {sel ? (
-                      <View style={[styles.presetCheck, { backgroundColor: p.accent }]}>
-                        <Icon name="check" size={10} color={p.onAccent} strokeWidth={2.6} />
-                      </View>
-                    ) : (
-                      <Text style={[styles.cardIndex, { color: p.faint }]}>{String(i + 1).padStart(2, '0')}</Text>
-                    )}
+          {!open && pickedPreset ? (
+            // 收起、已选：一行说清选了哪个（带全文，方便核对），开写按钮就在下面
+            <>
+              <Tap
+                onPress={() => setOpenAnimated(true)}
+                scale={0.985}
+                style={[styles.presetCard, { backgroundColor: p.surfaceRaised, borderColor: p.accent }]}
+                accessibilityLabel={`已选开头：${presetName(pickedPreset)}。点一下重新展开，换一个`}
+                accessibilityState={{ expanded: false }}
+                testID="preset-picked"
+              >
+                <View style={styles.cardMetaRow}>
+                  <View style={[styles.presetCheck, { backgroundColor: p.accent }]}>
+                    <Icon name="check" size={10} color={p.onAccent} strokeWidth={2.6} />
                   </View>
-                  <Text style={[styles.presetText, { color: p.text }]} numberOfLines={sel ? undefined : 2}>
-                    {body}
+                  <Text style={[styles.pickedName, { color: p.heading }]} numberOfLines={1}>
+                    已选：{presetName(pickedPreset)}
                   </Text>
-                  {sel && (
-                    <Button
-                      label="用这个开头写第一章"
-                      icon="pen"
-                      onPress={() => onStart(preset.content || preset.label, preset.sceneType)}
-                      disabled={busy}
-                      style={styles.presetGo}
-                      testID={`preset-${i}-go`}
-                    />
-                  )}
+                  <Text style={[styles.pickedChange, { color: p.accent }]}>换一个</Text>
+                  <Icon name="chevronDown" size={14} color={p.accent} strokeWidth={2.2} />
+                </View>
+                {(pickedPreset.label ?? '').trim() || (pickedPreset.content ?? '').trim().length > 18 ? (
+                  <Text style={[styles.presetText, { color: p.text }]}>{pickedPreset.content || pickedPreset.label}</Text>
+                ) : null}
+                {!!metaOf(pickedPreset) && <Text style={[styles.pickedMeta, { color: p.muted }]}>{metaOf(pickedPreset)}</Text>}
+              </Tap>
+              <Button
+                label="用这个开头写第一章"
+                icon="pen"
+                onPress={() => onStart(pickedPreset.content || pickedPreset.label, pickedPreset.sceneType)}
+                disabled={busy}
+                style={styles.presetGo}
+                testID="preset-go"
+              />
+            </>
+          ) : (
+            <>
+              <PanelTitle
+                title="挑一个开头"
+                hint={open ? '点一个就选它；选好后这里会收起来，开写按钮就在下面。' : `一共 ${list.length} 个，点「展开」挑一个。`}
+                right={
+                  <Tap
+                    onPress={() => setOpenAnimated(!open)}
+                    style={[styles.presetToggle, { borderColor: p.outline }]}
+                    scale={0.97}
+                    hitSlop={6}
+                    accessibilityLabel={open ? '收起预设开头' : '展开预设开头'}
+                    accessibilityState={{ expanded: open }}
+                    testID="presets-toggle"
+                  >
+                    <Text style={[styles.presetToggleText, { color: p.muted }]}>{open ? '收起' : '展开'}</Text>
+                    <Icon name={open ? 'chevronUp' : 'chevronDown'} size={13} color={p.muted} strokeWidth={2.2} />
+                  </Tap>
+                }
+              />
+              {open && (
+                <View style={styles.cards}>
+                  {shown.map((preset, i) => {
+                    const sel = preset.id === picked;
+                    const body = preset.content || preset.label;
+                    return (
+                      <Tap
+                        key={preset.id}
+                        testID={`preset-${i}`}
+                        scale={0.985}
+                        onPress={() => {
+                          // 选中就收起：读者马上看到「已选：…」和开写按钮，不用来回翻
+                          animateLayout();
+                          setPicked(preset.id);
+                          setOpen(false);
+                        }}
+                        accessibilityState={{ selected: sel }}
+                        accessibilityLabel={`开篇：${body}`}
+                        style={[styles.presetCard, { backgroundColor: sel ? p.surfaceRaised : p.surface, borderColor: sel ? p.accent : p.outline }]}
+                      >
+                        <View style={styles.cardMetaRow}>
+                          <Text style={[styles.cardMeta, { color: sel ? p.accent : p.muted }]} numberOfLines={1}>
+                            {metaOf(preset) || '开篇'}
+                          </Text>
+                          {sel ? (
+                            <View style={[styles.presetCheck, { backgroundColor: p.accent }]}>
+                              <Icon name="check" size={10} color={p.onAccent} strokeWidth={2.6} />
+                            </View>
+                          ) : (
+                            <Text style={[styles.cardIndex, { color: p.faint }]}>{String(i + 1).padStart(2, '0')}</Text>
+                          )}
+                        </View>
+                        <Text style={[styles.presetText, { color: p.text }]} numberOfLines={3}>
+                          {body}
+                        </Text>
+                      </Tap>
+                    );
+                  })}
+                </View>
+              )}
+              {open && list.length > shown.length && (
+                <Tap
+                  onPress={() => {
+                    animateLayout();
+                    setShowAll(true);
+                  }}
+                  style={styles.presetMore}
+                  scale={1}
+                  testID="preset-more"
+                >
+                  <Text style={[styles.presetMoreText, { color: p.accent }]}>还有 {list.length - shown.length} 个开头</Text>
                 </Tap>
-              );
-            })}
-          </View>
-          {list.length > shown.length && (
-            <Tap
-              onPress={() => {
-                animateLayout();
-                setShowAll(true);
-              }}
-              style={styles.presetMore}
-              scale={1}
-              testID="preset-more"
-            >
-              <Text style={[styles.presetMoreText, { color: p.accent }]}>还有 {list.length - shown.length} 个开头</Text>
-            </Tap>
+              )}
+            </>
           )}
         </View>
       )}
@@ -727,7 +795,12 @@ const styles = StyleSheet.create({
   presetCard: { borderRadius: radius.lg, borderWidth: 1, paddingHorizontal: 16, paddingTop: 12, paddingBottom: 14 },
   presetCheck: { width: 16, height: 16, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
   presetText: { ...type.callout, lineHeight: 22, marginTop: 6 },
-  presetGo: { marginTop: 14 },
+  presetGo: { marginTop: 12 },
+  pickedName: { ...type.callout, fontWeight: '700', flex: 1 },
+  pickedChange: { ...type.footnote, fontWeight: '600' },
+  pickedMeta: { fontSize: 12, lineHeight: 16, marginTop: 6 },
+  presetToggle: { flexDirection: 'row', alignItems: 'center', gap: 4, height: 32, paddingHorizontal: 11, borderRadius: radius.pill, borderWidth: 1, marginTop: 2 },
+  presetToggleText: { fontSize: 12.5, fontWeight: '600' },
   presetMore: { minHeight: HIT, justifyContent: 'center', alignItems: 'center' },
   ownWrap: { marginTop: 36 },
   presetMoreText: { ...type.footnote, fontWeight: '700' },

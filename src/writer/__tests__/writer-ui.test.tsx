@@ -203,23 +203,52 @@ describe('从首页一路走到写完一章', () => {
 });
 
 describe('故事页的各种状态', () => {
-  it('空存档：预设开头排在最前；点一个立刻选中、展开，开写按钮就在它下面', async () => {
-    const { backend, services } = setup();
+  it('空存档：预设开头排在最前；点一个就收起成一行「已选：…」，开写按钮紧跟着露出来；点那一行重新展开换一个', async () => {
+    const backend = new MockBackend({
+      stepMs: 0,
+      chunkChars: 40,
+      presets: [
+        { id: 'p1', label: '', content: '雨夜，她敲开了门。', sceneType: 'plot' },
+        { id: 'p2', label: '茶铺', content: '清晨，沈策在城南的茶铺里等一个不会来的人。', sceneType: 'daily' },
+        { id: 'p3', label: '', content: '大雪封山的第三天。', sceneType: 'plot' },
+      ],
+    });
+    backend.seedSession('n1', 'old', '存档 #1', 0, '2026-10-01T00:00:00Z');
+    const { services } = setup({ backend });
     renderRoute(services, { ...STORY, ctx: { novelId: 'n1', sessionId: 'old' }, sessionName: '存档 #1' } as Route);
     expect(await screen.findByText('挑一个开头', {}, LONG)).toBeTruthy();
     expect(screen.getByText('或者自己写一句')).toBeTruthy();
-    expect(screen.queryByTestId('preset-0-go')).toBeNull();
-    fireEvent.press(await screen.findByTestId('preset-0', {}, LONG));
-    expect(screen.getByTestId('preset-0').props.accessibilityState).toMatchObject({ selected: true });
-    expect(screen.getByText('用这个开头写第一章')).toBeTruthy();
-    // 再点一下取消选中
+    expect(await screen.findByTestId('preset-2', {}, LONG)).toBeTruthy();
+    expect(screen.queryByTestId('preset-go')).toBeNull();
+    // 点一个：整个预设区收起成一行，写着选了哪个；开写按钮就在下面
+    fireEvent.press(screen.getByTestId('preset-1'));
+    expect(screen.queryByTestId('preset-0')).toBeNull();
+    expect(screen.queryByTestId('preset-2')).toBeNull();
+    expect(screen.getByTestId('preset-picked')).toBeTruthy();
+    expect(screen.getByText('已选：茶铺')).toBeTruthy();
+    expect(screen.getByText('清晨，沈策在城南的茶铺里等一个不会来的人。')).toBeTruthy();
+    expect(screen.getByTestId('preset-go')).toBeTruthy();
+    // 点「已选」那一行：重新展开，刚才选的那个标着选中；换一个又收起
+    fireEvent.press(screen.getByTestId('preset-picked'));
+    expect(screen.getByTestId('preset-1').props.accessibilityState).toMatchObject({ selected: true });
+    expect(screen.queryByTestId('preset-go')).toBeNull();
     fireEvent.press(screen.getByTestId('preset-0'));
-    expect(screen.queryByTestId('preset-0-go')).toBeNull();
-    fireEvent.press(screen.getByTestId('preset-0'));
-    fireEvent.press(screen.getByTestId('preset-0-go'));
+    expect(screen.queryByTestId('preset-1')).toBeNull();
+    expect(screen.getByText('已选：雨夜，她敲开了门。')).toBeTruthy();
+    fireEvent.press(screen.getByTestId('preset-go'));
     await screen.findByTestId('review-approve', {}, LONG);
     const sent = backend.log.find((r) => r.path === '/api/workflow')!.body as Record<string, unknown>;
     expect(sent).toMatchObject({ user_action_choice: '雨夜，她敲开了门。', initialSceneType: 'plot', sessionId: 'old' });
+  }, 20000);
+
+  it('空存档：没选的时候也能一键收起 / 展开预设区', async () => {
+    const { services } = setup();
+    renderRoute(services, { ...STORY, ctx: { novelId: 'n1', sessionId: 'old' }, sessionName: '存档 #1' } as Route);
+    fireEvent.press(await screen.findByTestId('presets-toggle', {}, LONG));
+    expect(screen.queryByTestId('preset-0')).toBeNull();
+    expect(screen.getByTestId('presets-toggle').props.accessibilityState).toMatchObject({ expanded: false });
+    fireEvent.press(screen.getByTestId('presets-toggle'));
+    expect(screen.getByTestId('preset-0')).toBeTruthy();
   }, 20000);
 
   it('空存档、自己写一句：输入框下面的按钮照常能用', async () => {

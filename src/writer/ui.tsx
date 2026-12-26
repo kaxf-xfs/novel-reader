@@ -58,7 +58,7 @@ interface TapProps {
   testID?: string;
   accessibilityLabel?: string;
   accessibilityRole?: 'button' | 'link' | 'switch' | 'tab';
-  accessibilityState?: { selected?: boolean; disabled?: boolean; checked?: boolean; busy?: boolean };
+  accessibilityState?: { selected?: boolean; disabled?: boolean; checked?: boolean; busy?: boolean; expanded?: boolean };
 }
 
 // 可点的元素本身就是那个会缩放的盒子：布局样式（flex、对齐）直接作用在它上面
