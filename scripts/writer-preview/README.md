@@ -16,6 +16,14 @@
 npm i --no-save react-native-web@^0.21 react-dom@19.2.3 esbuild
 ```
 
+不想动项目的 `node_modules`（例如 worktree 里的 `node_modules` 是指向主仓库的链接）：装到临时目录，打包时用 `PREVIEW_DEPS` 指过去（不要装 react，只能用项目自己那一份）：
+
+```bash
+mkdir -p /tmp/wp-deps && cd /tmp/wp-deps && echo '{"private":true}' > package.json
+npm i --legacy-peer-deps react-native-web@^0.21 react-dom@19.2.3 esbuild
+PREVIEW_DEPS=/tmp/wp-deps/node_modules node scripts/writer-preview/build.mjs <临时目录>/preview
+```
+
 ## 界面预览 + 截图
 
 ```bash
@@ -24,10 +32,20 @@ node scripts/writer-preview/shoot.mjs <临时目录>/preview <截图目录>  # �
 node scripts/writer-preview/shoot.mjs <临时目录>/preview <截图目录> 08-story 12-story   # 只截名字里带这些的
 ```
 
-- 场景表在 `shoot.mjs` 的 `SHOTS`：`scene=`（哪个界面 / 状态）、`theme=`（阅读主题）、`font=`、`do=`（进场后自动做的动作：`click:<testID>`、`end`、`top`、`wait:<毫秒>`、`hold:<假后端停在哪一步之前>`）。
+- 场景表在 `shoot.mjs` 的 `SHOTS`：`scene=`（哪个界面 / 状态）、`theme=`（阅读主题）、`font=`、`do=`（进场后自动做的动作：`click:<testID>`、`end`、`top`、`wait:<毫秒>`、`hold:<假后端停在哪一步之前>`）。另有 `long=1`（章节写成真实长度，七十多段）、`step=<毫秒>`（假后端每一步的间隔）、`lag=<毫秒>`（每个 GET 晚这么久回，模拟隧道）、`mvcp=1`（见下一节）。
 - 想自己点着看：浏览器打开 `<临时目录>/preview/index.html?scene=home&anim=1`（`anim=1` 保留动画；截图时动画是一步到位的，因为无头浏览器里帧走得慢）。
 - 截图用独立的浏览器配置目录、静音、无窗口。机器忙时一张可能要等一两分钟；用 `SHOT_TIMEOUT_MS` 调单张超时。**被强行中断后如果后面每张都卡住**，多半是留下了占着配置目录的浏览器进程，结束掉命令行里带 `writer-preview-chrome-profile` 的 `chrome.exe` 即可。
 - 预览里的字体是这台电脑上最接近的替身（没有苹方和 Songti SC），只用来看版面，字形以真机为准。
+
+## 滚动回归：章末往下翻行动卡会不会被拉回
+
+```bash
+node scripts/writer-preview/jump-repro.mjs <临时目录>/preview
+```
+
+用无头 Chrome（远程调试协议，无窗口、静音）按真机操作走三条路径：新档写完第一章后往下翻卡片、第二次进存档回到上次位置后往下滑、点开一张卡再往下滑。每条打印读者滑到哪、最后停在哪、中间有没有「程序发起的滚动」和「自动修正」；被拉走超过 40px 就以退出码 1 结束。
+
+网页本身不实现 `maintainVisibleContentPosition`，`mvcp-emu.ts` 照 RN 源码（`RCTScrollViewComponentView.mm`）模拟 iOS 上它的行为，只在列表组件真的传了这个属性时生效。它是模型不是真机：网页里虚拟列表的 onLayout 只在尺寸变化时触发，修正量和真机不同，只用来看「有没有、在什么时候」。
 
 ## 只读验证
 

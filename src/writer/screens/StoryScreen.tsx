@@ -61,6 +61,8 @@ const SPOT_SAVE_MS = 600;
 const END_LEAD_PX = 150;
 /** 排版事件停下来这么久才落下去（内容尺寸、收尾面板高度会连着来几次）。 */
 const LAND_SETTLE_MS = 120;
+/** 读者点了「写」之后多久内状态变成「在写」才算是他点的（按计划写这类要先等一个请求）。 */
+const FOLLOW_WINDOW_MS = 8_000;
 /** 底栏的高度（含底部安全区）：浮在底部的胶囊要让开它。 */
 const BAR_H = 8 + 44 + insets.bottom - 4;
 
@@ -245,7 +247,8 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
     topIndexRef.current = top.index ?? 0;
     const key = String((top.item as StoryItem).key);
     const m = /^c(\d+)-/.exec(key);
-    setTopChapter(m ? Number(m[1]) : null);
+    // 顶上是「走向」这类不属于某一章的项：保持上一次的章号，不让底栏、胶囊闪一下
+    if (m) setTopChapter(Number(m[1]));
   }).current;
   const viewability = useRef({ itemVisiblePercentThreshold: 10 }).current;
 
@@ -271,6 +274,7 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
     if (landTimer.current) clearTimeout(landTimer.current);
     landTimer.current = null;
     if (!endJump.current) return;
+    if (contentH.current === 0) return; // 内容高度还没报上来：等下一次事件或兜底，别落到章首
     endJump.current = false;
     // 落在「接下来」上面一点：露出这一章最后几行，下面就是行动卡（写的时候是进度卡）
     const target = Math.max(0, contentH.current - padBottom.current - footerH.current - END_LEAD_PX);
@@ -285,7 +289,13 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
   useEffect(() => {
     if (!restoring) return;
     // 兜底：内容尺寸事件没来也不能一直藏着
-    const t = setTimeout(() => (endJump.current ? landNow() : tryRestore()), 700);
+    const t = setTimeout(() => {
+      if (endJump.current) {
+        if (contentH.current > 0) landNow();
+        endJump.current = false;
+      } else tryRestore();
+      setRestoring(false); // 不管上面做没做成，都不能一直藏着
+    }, 700);
     return () => clearTimeout(t);
   }, [restoring, tryRestore, landNow]);
   useEffect(
@@ -302,7 +312,9 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
     contentH.current = 0;
     footerH.current = 0;
     endJump.current = where === 'end';
-    if (where === 'end') setRestoring(true);
+    if (landTimer.current) clearTimeout(landTimer.current);
+    landTimer.current = null;
+    setRestoring(where === 'end'); // 跳到章首不用藏；上一次「到章末」还没落下也一并作废
     setTopChapter(null);
     setAnchor(index);
     setListKey((k) => k + 1);
@@ -313,9 +325,10 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
 
   // 自动滚动只有一种：读者刚点了「写」（行动卡、开篇、自己写一句、顺着写、重写、再试一次），
   // 把「这一章的走向 + 进度」滚到眼前。对账、回前台、电脑那边自己开始写，一律不滚（追加 2）。
-  const follow = useRef(false);
+  // 记的是「读者什么时候点的」：没真的开写（核对中、状态不对被拦下）也不会一直挂着，几秒后作废
+  const follow = useRef(0);
   const userStarts = useCallback((run: () => void) => {
-    follow.current = true;
+    follow.current = Date.now() + FOLLOW_WINDOW_MS;
     run();
   }, []);
   const prevKind = useRef(phase.kind);
@@ -323,8 +336,8 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
     const was = prevKind.current;
     prevKind.current = phase.kind;
     if (was === phase.kind) return;
-    const want = follow.current;
-    follow.current = false;
+    const want = follow.current > Date.now();
+    follow.current = 0;
     if (phase.kind === 'writing' && want) {
       if (startIndex === lastIndex) setTimeout(scrollToEnd, 80);
       else goLatestEnd();
@@ -562,6 +575,8 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
   // 现在读到第几章（屏幕顶上那一章；还没进章节列表的草稿算最新一章）
   const currentNumber = topChapter ?? chapters[startIndex]?.number ?? null;
   const currentIdx = currentNumber === null ? -1 : chapters.findIndex((c) => c.number === currentNumber);
+  // 屏幕顶上是还没进章节列表的那一章（正在写 / 待点头）：算在最后一章之后
+  const onDraft = currentIdx < 0 && currentNumber !== null && currentNumber > latestNumber && chapters.length > 0;
   const curIdx = currentIdx >= 0 ? currentIdx : lastIndex;
   // 在看前文：给一个「回到最新」，一点就回到最新一章末尾（行动卡 / 进度卡）
   const browsingEarlier = chapters.length > 1 && currentIdx >= 0 && currentIdx < lastIndex;
@@ -638,6 +653,8 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
             onScrollBeginDrag={() => {
               // 读者自己动手了：排着的「回到上次位置」「落到末尾」都作废，底栏收起
               restore.current = null;
+              endJump.current = false;
+              setRestoring(false);
               setBar(false);
             }}
             scrollEventThrottle={64}
@@ -666,15 +683,15 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
         )}
         {bar && !nothingToShow && chapters.length > 0 && (
           <ChapterBar
-            number={chapters[curIdx]?.number ?? 0}
-            total={chapters.length}
-            canPrev={curIdx > 0}
-            atLatest={curIdx >= lastIndex}
+            number={onDraft ? currentNumber! : chapters[curIdx]?.number ?? 0}
+            total={onDraft ? chapters.length + 1 : chapters.length}
+            canPrev={onDraft || curIdx > 0}
+            atLatest={onDraft || curIdx >= lastIndex}
             onToc={() => {
               setBar(false);
               setSheet('toc');
             }}
-            onPrev={() => jumpTo(curIdx - 1, 'top')}
+            onPrev={() => jumpTo(onDraft ? lastIndex : curIdx - 1, 'top')}
             onNext={() => (curIdx >= lastIndex ? goLatestEnd() : jumpTo(curIdx + 1, 'top'))}
             onTypography={() => {
               setBar(false);

@@ -407,7 +407,8 @@ export class StoryController {
       if (stillWriting) {
         const clearBanner = this.bannerFromSync;
         this.bannerFromSync = false;
-        this.applyReconciled(r.phase, r.draft, this.state.chapters, clearBanner ? { banner: null } : {});
+        // 它顶掉了一次手动刷新时，「正在刷新」要由这里复位（和 sync 的 finally 一样）
+        this.applyReconciled(r.phase, r.draft, this.state.chapters, { ...(clearBanner ? { banner: null } : {}), ...(this.state.syncing ? { syncing: false } : {}) });
         return;
       }
     } catch (e) {

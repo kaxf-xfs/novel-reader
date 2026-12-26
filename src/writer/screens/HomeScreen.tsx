@@ -119,7 +119,8 @@ export function HomeScreen() {
     return () => {
       cancelled = true;
     };
-  }, [novelIds, cache, memVersion]);
+    // 只在书目变了时读：读书时每次记位置都会让 memVersion 变，不能跟着每次都重读所有缓存
+  }, [novelIds, cache]);
   const sortedNovels = useMemo(
     () => (novels ? sortNovelsByActivity(novels, { saves: memory.recentSaves(), sessions: cachedSessions }) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps

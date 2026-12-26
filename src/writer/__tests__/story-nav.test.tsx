@@ -21,7 +21,9 @@ import { chapterItems, draftItems, type StoryItem } from '../story/parts';
 import type { WriterServices } from '../WriterContext';
 import { WriterRoot } from '../WriterRoot';
 
-const LONG = { timeout: 8000 };
+// 全量并行跑时机器很忙，第一个用例还要等模块加载：等得宽一点
+const LONG = { timeout: 15000 };
+jest.setTimeout(40000);
 
 function setup(chapters = 1) {
   const backend = new MockBackend({ stepMs: 0, chunkChars: 40 });
@@ -175,6 +177,47 @@ describe('多章存档切章（追加 3）', () => {
     expect(screen.getByTestId('chapter-bar')).toBeTruthy();
     fireEvent.press(screen.getByTestId('bar-next'));
     await waitFor(() => expect(listKeys()[0]).toBe('c3-head'));
+  });
+
+  it('点了「回到最新」马上又点「上一章」：列表照样露出来，不会一直藏着（评审第 1 条）', async () => {
+    const { services } = setup(3);
+    renderStory(services);
+    await screen.findByTestId('card-0', {}, LONG);
+    fireEvent.press(screen.getByTestId('story-block-c3-0'));
+    fireEvent.press(screen.getByTestId('bar-next')); // 最新一章：「到章末」→ 藏住列表等量好
+    fireEvent.press(screen.getByTestId('bar-prev')); // 还没落下就跳上一章
+    await waitFor(() => expect(listKeys()[0]).toBe('c2-head'));
+    await waitFor(() => expect(StyleSheet.flatten(screen.getByTestId('story-list').props.style)?.opacity).not.toBe(0), LONG);
+  });
+
+  it('读者在藏着的列表上一拖：回到上次位置作废，列表也露出来（评审第 1 条）', async () => {
+    const { services } = setup(3);
+    renderStory(services);
+    await screen.findByTestId('card-0', {}, LONG);
+    fireEvent.press(screen.getByTestId('story-block-c3-0'));
+    fireEvent.press(screen.getByTestId('bar-next'));
+    fireEvent(screen.getByTestId('story-list'), 'scrollBeginDrag');
+    await waitFor(() => expect(StyleSheet.flatten(screen.getByTestId('story-list').props.style)?.opacity).not.toBe(0), LONG);
+  });
+
+  it('正在写的那一章（还没进章节列表）在屏幕顶上：底栏算它是最新的一章，「上一章」回到最后一章（评审第 2 条）', async () => {
+    const { backend, services } = setup(2);
+    backend.holdBefore('critic');
+    renderStory(services);
+    fireEvent.press(await screen.findByTestId('card-0', {}, LONG));
+    fireEvent.press(await screen.findByTestId('card-0-go'));
+    await waitFor(() => expect(listKeys().some((k) => k.startsWith('c3-'))).toBe(true), LONG);
+    // 屏幕顶上是草稿那一章
+    const list = screen.getByTestId('story-list');
+    let node: typeof list | null = list;
+    while (node && node.type !== FlatList) node = node.parent;
+    const data = node!.props.data as StoryItem[];
+    const draftHead = data.find((d) => d.key === 'c3-head')!;
+    act(() => node!.props.onViewableItemsChanged({ viewableItems: [{ item: draftHead, key: draftHead.key, index: data.indexOf(draftHead), isViewable: true }], changed: [] }));
+    fireEvent.press(screen.getByTestId('story-block-c3-head'));
+    expect(screen.getByTestId('bar-position').props.children).toEqual(expect.arrayContaining([3, 3]));
+    fireEvent.press(screen.getByTestId('bar-prev'));
+    await waitFor(() => expect(listKeys()[0]).toBe('c2-head'));
   });
 
   it('列表顶上的「上一章」是跳过去，不是在上面拼一章', async () => {

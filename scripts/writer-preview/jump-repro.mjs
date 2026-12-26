@@ -60,7 +60,7 @@ const SCENARIOS = {
     query: 'scene=story-opening&theme=dark&long=1&step=4',
     run: `(async () => {
       (await __h.waitFor('preset-0')).click(); await __h.wait(200);
-      (await __h.waitFor('preset-0-go')).click();
+      (await __h.waitFor('preset-go')).click();
       // 写的时候读者跟着看（停在最后）
       for (let i = 0; i < 400; i += 1) {
         if (__h.byId('review-approve') || __h.byId('card-0')) break;
@@ -174,8 +174,8 @@ try {
     await send('Runtime.evaluate', { expression: PAGE_HELPERS });
     const r = await send('Runtime.evaluate', { expression: sc.run, awaitPromise: true, returnByValue: true, timeout: 90_000 });
     const v = r.result?.result?.value;
-    if (!v) {
-      rows.push({ name, error: JSON.stringify(r.result?.exceptionDetails ?? r.result).slice(0, 300) });
+    if (!v || !Array.isArray(v.log) || !Number.isFinite(v.final)) {
+      rows.push({ name, error: JSON.stringify(v ?? r.result?.exceptionDetails ?? r.result).slice(0, 300) });
       failed += 1;
       continue;
     }
