@@ -2,6 +2,7 @@ import { InMemorySettingsGateway } from '../../settings/store';
 import {
   defaultServerLabel,
   displayHost,
+  HOME_LAN_SERVER,
   loadWriterConfig,
   normalizeServerUrl,
   orderedServers,
@@ -103,11 +104,11 @@ describe('读写', () => {
     expect(await loadWriterConfig(g)).toEqual(c);
   });
 
-  it('读到坏数据或读盘报错时回到空配置', async () => {
+  it('读到坏数据或读盘报错时回到默认配置（只有家里的局域网地址）', async () => {
     const g = new InMemorySettingsGateway();
     await g.write('{not json');
-    expect(await loadWriterConfig(g)).toEqual({ servers: [], lastGoodId: null });
+    expect(await loadWriterConfig(g)).toEqual({ servers: [HOME_LAN_SERVER], lastGoodId: null });
     const broken = { read: async () => { throw new Error('disk'); }, write: async () => {} };
-    expect(await loadWriterConfig(broken)).toEqual({ servers: [], lastGoodId: null });
+    expect(await loadWriterConfig(broken)).toEqual({ servers: [HOME_LAN_SERVER], lastGoodId: null });
   });
 });

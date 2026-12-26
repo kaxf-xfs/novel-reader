@@ -23,6 +23,18 @@ export interface WriterConfig {
 
 export const DEFAULT_WRITER_CONFIG: WriterConfig = { servers: [], lastGoodId: null };
 
+/**
+ * 用户自用：家里写作电脑的局域网地址。手机上一条地址都没有时自动填上它，
+ * 打开「创作」就直接去连，不用先手填。换了电脑 / 路由器改了分配就改这里。
+ */
+export const HOME_LAN_URL = 'http://192.168.50.139:3000';
+export const HOME_LAN_SERVER: WriterServer = { id: 'srv_home_lan', label: '家里（局域网）', url: HOME_LAN_URL };
+
+/** 一条地址都没有时，填上家里的局域网地址。 */
+export function withHomeDefault(config: WriterConfig): WriterConfig {
+  return config.servers.length > 0 ? config : { servers: [{ ...HOME_LAN_SERVER }], lastGoodId: null };
+}
+
 export const MAX_SERVERS = 6;
 
 export type UrlCheck = { ok: true; url: string } | { ok: false; reason: string };
@@ -112,13 +124,14 @@ export function newServerId(): string {
   return `srv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
+/** 读地址配置。一条地址都没有（第一次用、读坏了、全删了）时填上家里的局域网地址。 */
 export async function loadWriterConfig(gateway: SettingsGateway): Promise<WriterConfig> {
   try {
     const raw = await gateway.read();
-    if (!raw) return { ...DEFAULT_WRITER_CONFIG };
-    return sanitizeWriterConfig(JSON.parse(raw) as Partial<WriterConfig>);
+    if (!raw) return withHomeDefault(DEFAULT_WRITER_CONFIG);
+    return withHomeDefault(sanitizeWriterConfig(JSON.parse(raw) as Partial<WriterConfig>));
   } catch {
-    return { ...DEFAULT_WRITER_CONFIG };
+    return withHomeDefault(DEFAULT_WRITER_CONFIG);
   }
 }
 

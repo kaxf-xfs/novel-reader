@@ -3,7 +3,8 @@
  *
  * - 第一次请求前先探路：并行探所有地址（GET /api/reading-prefs，很轻），用最先
  *   答对的那条；结果缓存起来，之后的请求直接走它。
- * - GET 遇到「这条路不通」的错误：换路重试一次。
+ * - GET 遇到「这条路不通」的错误：重新探路后再试，最多再试两次。
+ * - 所有地址都不通：查一下手机能不能上网，错误里带上「手机没网 / 电脑没回应」。
  * - POST 等有副作用的请求：不自动重发（可能已经送达），只把缓存的路作废，
  *   错误交给上层，由上层去查后台到底有没有在跑。
  */
@@ -19,6 +20,13 @@ export interface ClientDeps {
   /** 探路成功后回调，用来把「上次连通的地址」记下来。 */
   onServerResolved?: (server: WriterServer) => void;
   now?: () => number;
+  /**
+   * 所有地址都连不上时，查一下手机自己能不能上网（用来告诉读者是电脑没开还是网络问题）。
+   * 不给就不查，错误里不带原因。
+   */
+  checkInternet?: () => Promise<boolean>;
+  /** GET 失败后两次重试前各等多久（测试里调成 0）。 */
+  retryDelaysMs?: number[];
 }
 
 export interface RequestOptions {
@@ -37,9 +45,20 @@ export interface StreamOptions {
 }
 
 const PROBE_PATH = '/api/reading-prefs';
-const PROBE_TIMEOUT_MS = 6_000;
-const DEFAULT_TIMEOUT_MS = 30_000;
-const CONNECT_TIMEOUT_MS = 12_000;
+/**
+ * 探路的超时。电脑上的写作服务如果跑的是开发模式（next dev），每个接口第一次被请求时要现
+ * 编译 10～20 秒（实测 12～23 秒），原来的 6 秒会把「电脑在、只是在编译」误判成连不上。
+ * 几条地址是并行探的，谁先通用谁，所以拉长它只影响「全都不通」时多等一会儿。
+ */
+const PROBE_TIMEOUT_MS = 15_000;
+const DEFAULT_TIMEOUT_MS = 40_000;
+/** 等响应头：同上，开发模式下第一次请求一个接口要等编译。 */
+const CONNECT_TIMEOUT_MS = 25_000;
+/** GET 遇到连不上 / 超时：再试两次，前面各等这么久（iOS 回到前台后第一个请求常常直接失败）。 */
+const DEFAULT_RETRY_DELAYS_MS = [700, 2_000];
+/** 手机能不能上网：iOS 自己判断「这个 Wi-Fi 能不能上网」用的就是这个地址，回一个固定的小页面。 */
+export const INTERNET_CHECK_URL = 'https://captive.apple.com/hotspot-detect.html';
+const INTERNET_CHECK_TIMEOUT_MS = 5_000;
 /** 流式请求：有的隧道会把响应头压到第一段数据才一起给，多等一会儿。 */
 const STREAM_CONNECT_TIMEOUT_MS = 25_000;
 /** 探路结果的有效期：过了就在下次请求前重新确认。 */
@@ -103,7 +122,7 @@ export class WriterClient {
           );
         }
       });
-      if (!winner) throw pickMostInformative(errors);
+      if (!winner) throw await this.diagnose(pickMostInformative(errors));
       this.active = { server: winner, at: this.now() };
       this.deps.onServerResolved?.(winner);
       return winner;
@@ -116,27 +135,64 @@ export class WriterClient {
     }
   }
 
-  /** 普通 JSON 请求。 */
+  /** 所有地址都不通：查一下是手机没网，还是电脑那边没回应。 */
+  private async diagnose(err: WriterError): Promise<WriterError> {
+    if (!this.deps.checkInternet || (err.kind !== 'unreachable' && err.kind !== 'timeout')) return err;
+    let online: boolean;
+    try {
+      online = await this.deps.checkInternet();
+    } catch {
+      return err;
+    }
+    return err.withDiagnosis(online ? 'pc-unreachable' : 'no-network');
+  }
+
+  /** 默认的「手机能不能上网」检查：用同一个传输层取一个固定的小页面。 */
+  static internetChecker(transport: Transport): () => Promise<boolean> {
+    return async () => {
+      try {
+        const res = await transport({
+          method: 'GET',
+          url: INTERNET_CHECK_URL,
+          connectTimeoutMs: INTERNET_CHECK_TIMEOUT_MS,
+          totalTimeoutMs: INTERNET_CHECK_TIMEOUT_MS,
+        });
+        return res.status >= 200 && res.status < 400;
+      } catch {
+        return false;
+      }
+    };
+  }
+
+  /**
+   * 普通 JSON 请求。
+   * GET 遇到连不上 / 超时：作废当前的路，重新探路后再试，最多再试两次（中间稍等一下）。
+   * 探路本身全失败就不再重试（那已经把每条地址都试过了）。POST 等不自动重发。
+   */
   async request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
     const method = opts.method ?? 'GET';
-    const attempt = async (): Promise<T> => {
+    const delays = method === 'GET' ? (this.deps.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS) : [];
+    for (let attempt = 0; ; attempt++) {
       const server = await this.resolve();
-      const res = await this.send(server.url, path, {
-        method,
-        body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
-        connectTimeoutMs: Math.min(CONNECT_TIMEOUT_MS, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS),
-        totalTimeoutMs: opts.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-        signal: opts.signal,
-      });
-      return expectJson<T>(res);
-    };
-    try {
-      return await attempt();
-    } catch (e) {
-      if (!isConnectivityError(e)) throw e;
-      this.invalidate();
-      if (method !== 'GET') throw e;
-      return attempt(); // 换路（或重新确认同一条路）后再试一次
+      try {
+        const res = await this.send(server.url, path, {
+          method,
+          body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+          connectTimeoutMs: Math.min(CONNECT_TIMEOUT_MS, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS),
+          totalTimeoutMs: opts.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+          signal: opts.signal,
+        });
+        return expectJson<T>(res);
+      } catch (e) {
+        if (!isConnectivityError(e)) throw e;
+        this.invalidate();
+        if (attempt >= delays.length) {
+          // 探路通了、这个请求却一直超时：电脑在线，只是这一步太慢
+          throw e instanceof WriterError && e.kind === 'timeout' && method === 'GET' ? e.withDiagnosis('slow-server') : e;
+        }
+        await sleep(delays[attempt]);
+        if (opts.signal?.aborted) throw new WriterError('aborted');
+      }
     }
   }
 
@@ -205,6 +261,8 @@ export class WriterClient {
     }
   }
 }
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 function translateFailure(e: unknown, status: number): WriterError {
   if (e instanceof WriterError) return e;

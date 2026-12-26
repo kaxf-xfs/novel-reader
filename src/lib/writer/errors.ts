@@ -27,18 +27,33 @@ export type WriterErrorKind =
   /** 主动取消，不算出错 */
   | 'aborted';
 
+/**
+ * 连不上时进一步查出来的原因（只有 unreachable / timeout 才可能带）：
+ * - no-network：手机自己上不了网
+ * - pc-unreachable：手机网络是好的，是电脑那边没回应（睡着了、服务没开、隧道地址换了）
+ * - slow-server：电脑在线（探路通了），只是这一个请求处理得太久
+ */
+export type WriterDiagnosis = 'no-network' | 'pc-unreachable' | 'slow-server';
+
 export class WriterError extends Error {
   readonly kind: WriterErrorKind;
   readonly status?: number;
   /** 服务端给的原因（已去掉 "Error: " 前缀），只有 kind=server 等才有。 */
   readonly detail?: string;
+  readonly diagnosis?: WriterDiagnosis;
 
-  constructor(kind: WriterErrorKind, opts: { status?: number; detail?: string } = {}) {
+  constructor(kind: WriterErrorKind, opts: { status?: number; detail?: string; diagnosis?: WriterDiagnosis } = {}) {
     super(opts.detail ?? kind);
     this.name = 'WriterError';
     this.kind = kind;
     this.status = opts.status;
     this.detail = opts.detail;
+    this.diagnosis = opts.diagnosis;
+  }
+
+  /** 同一个错，带上查出来的原因。 */
+  withDiagnosis(diagnosis: WriterDiagnosis): WriterError {
+    return new WriterError(this.kind, { status: this.status, detail: this.detail, diagnosis });
   }
 }
 
@@ -94,6 +109,29 @@ export interface ErrorCopy {
 
 export function describeError(e: unknown): ErrorCopy {
   const err = toWriterError(e);
+  if (err.kind === 'unreachable' || err.kind === 'timeout') {
+    if (err.diagnosis === 'no-network') {
+      return {
+        title: '手机没连上网',
+        hint: '连上 Wi-Fi 或打开蜂窝数据，回来会自动接上。',
+        suggestSettings: false,
+      };
+    }
+    if (err.diagnosis === 'pc-unreachable') {
+      return {
+        title: '电脑没回应',
+        hint: '手机网络是好的。看看电脑是不是睡着了、写作服务有没有在跑；在外面的话，隧道地址可能换了。',
+        suggestSettings: true,
+      };
+    }
+    if (err.diagnosis === 'slow-server') {
+      return {
+        title: '电脑这次回得太慢',
+        hint: '电脑在线，只是这一步处理得太久。再试一次通常就好。',
+        suggestSettings: false,
+      };
+    }
+  }
   switch (err.kind) {
     case 'not-configured':
       return {
@@ -110,7 +148,7 @@ export function describeError(e: unknown): ErrorCopy {
     case 'timeout':
       return {
         title: '电脑半天没回应',
-        hint: '网络可能不太好，稍后再试一次。',
+        hint: '可能是网络不太好，也可能是电脑那边太忙。稍后再试一次。',
         suggestSettings: false,
       };
     case 'service-down':
