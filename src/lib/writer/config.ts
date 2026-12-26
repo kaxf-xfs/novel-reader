@@ -120,6 +120,36 @@ export function orderedServers(config: WriterConfig): WriterServer[] {
   return good ? [good, ...config.servers.filter((s) => s !== good)] : [...config.servers];
 }
 
+/** 电脑端告诉手机的隧道地址，手机自动维护的那一条（用户手加的地址永远不碰）。 */
+export const TUNNEL_AUTO_ID = 'srv_tunnel_auto';
+export const TUNNEL_AUTO_LABEL = '外面（隧道·自动）';
+
+/**
+ * 把电脑端报来的隧道地址合进配置。返回 null = 不用改。
+ * 只认合法的 https 地址；已经是用户手加的某条就不重复加；
+ * 已有自动条目就只换它的 url（上次连通的若正是它则清掉）；没有就追加（满了不加）。
+ */
+export function applyTunnelUrl(config: WriterConfig, tunnelUrl: string | null): WriterConfig | null {
+  if (typeof tunnelUrl !== 'string' || !/^https:\/\//i.test(tunnelUrl.trim())) return null;
+  const check = normalizeServerUrl(tunnelUrl);
+  if (!check.ok || !check.url.startsWith('https://')) return null;
+  const url = check.url;
+  const auto = config.servers.find((s) => s.id === TUNNEL_AUTO_ID);
+  if (auto?.url === url) return null;
+  if (config.servers.some((s) => s.id !== TUNNEL_AUTO_ID && s.url === url)) return null;
+  if (auto) {
+    return {
+      servers: config.servers.map((s) => (s.id === TUNNEL_AUTO_ID ? { ...s, url } : s)),
+      lastGoodId: config.lastGoodId === TUNNEL_AUTO_ID ? null : config.lastGoodId,
+    };
+  }
+  if (config.servers.length >= MAX_SERVERS) return null;
+  return {
+    servers: [...config.servers, { id: TUNNEL_AUTO_ID, label: TUNNEL_AUTO_LABEL, url }],
+    lastGoodId: config.lastGoodId,
+  };
+}
+
 export function newServerId(): string {
   return `srv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }

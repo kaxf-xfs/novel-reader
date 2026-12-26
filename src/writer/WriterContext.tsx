@@ -13,6 +13,8 @@ import { WriterCache, memoryCacheFactory, type CacheGatewayFactory } from '../li
 import { WriterClient } from '../lib/writer/client';
 import {
   DEFAULT_WRITER_CONFIG,
+  applyTunnelUrl,
+  isPrivateUrl,
   loadWriterConfig,
   sanitizeWriterConfig,
   saveWriterConfig,
@@ -34,6 +36,8 @@ export interface WriterServices {
   /** GET 失败重试前等多久（测试里调成 0）。 */
   retryDelaysMs?: number[];
 }
+
+const TUNNEL_SYNC_INTERVAL_MS = 10 * 60_000;
 
 export type ConnStatus = 'idle' | 'checking' | 'online' | 'offline';
 
@@ -86,8 +90,37 @@ export function WriterProvider({ services, children }: { services: WriterService
     };
   }, [services]);
 
+  // 隧道地址同步：同一条局域网地址 10 分钟内只取一次，同时只许一个在飞
+  const tunnelFetchedAt = useRef(new Map<string, number>());
+  const tunnelInFlight = useRef(false);
+
+  const syncTunnel = (server: WriterServer) => {
+    if (!isPrivateUrl(server.url) || tunnelInFlight.current) return;
+    const last = tunnelFetchedAt.current.get(server.url);
+    if (last !== undefined && Date.now() - last < TUNNEL_SYNC_INTERVAL_MS) return;
+    tunnelFetchedAt.current.set(server.url, Date.now());
+    tunnelInFlight.current = true;
+    void (async () => {
+      try {
+        const { tunnelUrl } = await api.getMobileEndpoints();
+        const next = applyTunnelUrl(configRef.current, tunnelUrl);
+        if (!next) return;
+        // 和 setConfig 一样落盘，但不作废探路结果：当前的局域网连接是好的
+        const clean = sanitizeWriterConfig(next);
+        configRef.current = clean;
+        setConfigState(clean);
+        await saveWriterConfig(services.configGateway, clean);
+      } catch {
+        // 可有可无：任何错误都安静跳过
+      } finally {
+        tunnelInFlight.current = false;
+      }
+    })();
+  };
+
   persistLastGood.current = (server) => {
     setConn({ status: 'online', server, error: null });
+    syncTunnel(server);
     if (configRef.current.lastGoodId === server.id) return;
     const next = { ...configRef.current, lastGoodId: server.id };
     configRef.current = next;

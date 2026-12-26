@@ -105,6 +105,10 @@ export class MockBackend {
   dropNextStreamAfter: number | null = null;
   /** 下一次流式请求在送达之前就断（后台没收到）。 */
   loseNextStreamRequest = false;
+  /** /api/mobile/endpoints 报的隧道地址。 */
+  tunnelUrl: string | null = null;
+  /** 不为空时 /api/mobile/endpoints 回这个状态码（404 / 500 …；0 = 连不上）。 */
+  endpointsStatus?: number;
   /** 生成任务在这一步之前暂停，直到调用 release()。 */
   private gate: { step: string; promise: Promise<void>; release: () => void } | null = null;
 
@@ -191,6 +195,11 @@ export class MockBackend {
     let m: RegExpExecArray | null;
 
     if (path === '/api/reading-prefs') return { json: { fontSize: 17 } };
+    if (path === '/api/mobile/endpoints') {
+      if (this.endpointsStatus === 0) return { fail: 'network' };
+      if (this.endpointsStatus) return { status: this.endpointsStatus, json: { error: 'x' } };
+      return { json: { tunnelUrl: this.tunnelUrl } };
+    }
     if (path === '/api/novels' && method === 'GET') return { json: { novels: this.o.novels, defaultCtx: { novelId: 'n1', sessionId: 's1' } } };
     if ((m = /^\/api\/novels\/([^/]+)\/sessions$/.exec(path))) {
       const novelId = decodeURIComponent(m[1]);

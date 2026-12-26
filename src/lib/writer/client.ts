@@ -34,6 +34,8 @@ export interface RequestOptions {
   body?: unknown;
   timeoutMs?: number;
   signal?: AbortSignal;
+  /** false = GET 失败也不自动重试（可有可无的请求用，别拖慢）。 */
+  retry?: false;
 }
 
 export interface StreamOptions {
@@ -171,7 +173,7 @@ export class WriterClient {
    */
   async request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
     const method = opts.method ?? 'GET';
-    const delays = method === 'GET' ? (this.deps.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS) : [];
+    const delays = method === 'GET' && opts.retry !== false ? (this.deps.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS) : [];
     for (let attempt = 0; ; attempt++) {
       const server = await this.resolve();
       try {
@@ -185,7 +187,7 @@ export class WriterClient {
         return expectJson<T>(res);
       } catch (e) {
         if (!isConnectivityError(e)) throw e;
-        this.invalidate();
+        if (opts.retry !== false) this.invalidate();
         if (attempt >= delays.length) {
           // 探路通了、这个请求却一直超时：电脑在线，只是这一步太慢
           throw e instanceof WriterError && e.kind === 'timeout' && method === 'GET' ? e.withDiagnosis('slow-server') : e;

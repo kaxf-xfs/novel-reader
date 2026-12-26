@@ -42,6 +42,16 @@ export interface StreamHandlers {
 export class WriterApi {
   constructor(readonly client: WriterClient) {}
 
+  /** 电脑端当前的隧道地址（没开隧道为 null）。可有可无的请求：不重试、短超时。 */
+  async getMobileEndpoints(signal?: AbortSignal): Promise<{ tunnelUrl: string | null }> {
+    const d = await this.client.request<{ tunnelUrl?: unknown }>('/api/mobile/endpoints', {
+      signal,
+      retry: false,
+      timeoutMs: 8_000,
+    });
+    return { tunnelUrl: typeof d?.tunnelUrl === 'string' ? d.tunnelUrl : null };
+  }
+
   // ── 小说 / 存档 / 章节 ──────────────────────────────────────────────────
   async listNovels(signal?: AbortSignal): Promise<Novel[]> {
     const d = await this.client.request<{ novels?: Novel[] }>('/api/novels', { signal });
