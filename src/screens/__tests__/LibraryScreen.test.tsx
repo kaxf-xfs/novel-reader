@@ -163,4 +163,39 @@ describe('LibraryScreen', () => {
     expect(titles).toHaveLength(1);
     expect(titles[0]).toHaveTextContent('新书');
   });
+
+  it('有定稿封面插画的书画插画，没有的继续用纯色占位字', async () => {
+    const { repo, fs } = makeSetup();
+    await seedReader(repo, fs, {
+      bookId: 'art',
+      title: '昊天传',
+      chapters: [{ title: '第一章', body: 'a' }],
+      progressChapterIndex: 0,
+    });
+    await seedReader(repo, fs, {
+      bookId: 'plain',
+      title: '测试小说',
+      chapters: [{ title: '第一章', body: 'b' }],
+    });
+
+    const { findByText, findAllByTestId, getByText } = renderLib(repo, fs);
+
+    expect(await findByText('昊天传')).toBeTruthy();
+    expect(await findByText('测试小说')).toBeTruthy();
+    // 一本在「继续阅读」、一本在列表里；只有昊天传有插画
+    expect(await findAllByTestId('book-cover-art')).toHaveLength(1);
+    expect(getByText('测试')).toBeTruthy(); // 占位封面的两个字
+  });
+
+  it('卡片布局下也一样：书有插画就画图', async () => {
+    const { repo, fs } = makeSetup();
+    const gateway = new InMemorySettingsGateway();
+    await seedReader(repo, fs, { bookId: 'art', title: '风月大陆', chapters: [{ title: '第一章', body: 'a' }] });
+
+    const { findByText, findAllByTestId, getByText } = renderLib(repo, fs, () => {}, gateway);
+    expect(await findByText('风月大陆')).toBeTruthy();
+    fireEvent.press(getByText('卡片'));
+
+    expect(await findAllByTestId('book-cover-art')).toHaveLength(1);
+  });
 });
