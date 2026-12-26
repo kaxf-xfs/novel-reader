@@ -524,12 +524,15 @@ interface OpeningPanelProps {
 
 const PRESET_PREVIEW = 4;
 
-/** 预设开头的名字：有标题用标题，没有就用正文开头。 */
+/** 名字一行放得下的正文长度：再长就不拿正文当名字（下面另外显示全文）。 */
+const PRESET_NAME_MAX = 18;
+
+/** 预设开头的名字：有标题用标题；没有标题、正文又短，就用正文；都不行为空（只显示「已选」）。 */
 export function presetName(preset: ActionPreset): string {
   const label = (preset.label ?? '').trim();
   if (label) return label;
   const body = (preset.content ?? '').trim();
-  return body.length > 18 ? `${body.slice(0, 17)}…` : body;
+  return body.length <= PRESET_NAME_MAX ? body : '';
 }
 
 /**
@@ -560,6 +563,10 @@ export function OpeningPanel({ presets, busy, onStart }: OpeningPanelProps) {
   };
   const metaOf = (preset: ActionPreset) =>
     [preset.group, preset.sceneType && isSceneType(preset.sceneType) ? SCENE_TYPE_LABELS[preset.sceneType] : ''].filter(Boolean).join(' · ');
+  // 「已选」那一行：有名字写名字；没名字（长正文、没标题）写分组和类型，全文在下面
+  const pickedTitle = pickedPreset ? (presetName(pickedPreset) ? `已选：${presetName(pickedPreset)}` : ['已选', metaOf(pickedPreset)].filter(Boolean).join(' · ')) : '';
+  const pickedBody = pickedPreset && (pickedPreset.content || pickedPreset.label).trim() !== presetName(pickedPreset) ? pickedPreset.content || pickedPreset.label : '';
+  const pickedMeta = pickedPreset && presetName(pickedPreset) ? metaOf(pickedPreset) : '';
 
   return (
     <View>
@@ -572,7 +579,7 @@ export function OpeningPanel({ presets, busy, onStart }: OpeningPanelProps) {
                 onPress={() => setOpenAnimated(true)}
                 scale={0.985}
                 style={[styles.presetCard, { backgroundColor: p.surfaceRaised, borderColor: p.accent }]}
-                accessibilityLabel={`已选开头：${presetName(pickedPreset)}。点一下重新展开，换一个`}
+                accessibilityLabel={`已选开头：${pickedPreset.content || pickedPreset.label}。点一下重新展开，换一个`}
                 accessibilityState={{ expanded: false }}
                 testID="preset-picked"
               >
@@ -581,15 +588,13 @@ export function OpeningPanel({ presets, busy, onStart }: OpeningPanelProps) {
                     <Icon name="check" size={10} color={p.onAccent} strokeWidth={2.6} />
                   </View>
                   <Text style={[styles.pickedName, { color: p.heading }]} numberOfLines={1}>
-                    已选：{presetName(pickedPreset)}
+                    {pickedTitle}
                   </Text>
                   <Text style={[styles.pickedChange, { color: p.accent }]}>换一个</Text>
                   <Icon name="chevronDown" size={14} color={p.accent} strokeWidth={2.2} />
                 </View>
-                {(pickedPreset.label ?? '').trim() || (pickedPreset.content ?? '').trim().length > 18 ? (
-                  <Text style={[styles.presetText, { color: p.text }]}>{pickedPreset.content || pickedPreset.label}</Text>
-                ) : null}
-                {!!metaOf(pickedPreset) && <Text style={[styles.pickedMeta, { color: p.muted }]}>{metaOf(pickedPreset)}</Text>}
+                {!!pickedBody && <Text style={[styles.presetText, { color: p.text }]}>{pickedBody}</Text>}
+                {!!pickedMeta && <Text style={[styles.pickedMeta, { color: p.muted }]}>{pickedMeta}</Text>}
               </Tap>
               <Button
                 label="用这个开头写第一章"
@@ -677,7 +682,7 @@ export function OpeningPanel({ presets, busy, onStart }: OpeningPanelProps) {
           )}
         </View>
       )}
-      <View style={hasPresets ? styles.ownWrap : undefined}>
+      <View style={hasPresets ? (open ? styles.ownWrap : styles.ownWrapTight) : undefined}>
         <PanelTitle
           title={hasPresets ? '或者自己写一句' : '从哪里开始'}
           hint="写一句开篇的场面：谁、在哪、正要发生什么。不写也行，让它自己起头。"
@@ -803,6 +808,7 @@ const styles = StyleSheet.create({
   presetToggleText: { fontSize: 12.5, fontWeight: '600' },
   presetMore: { minHeight: HIT, justifyContent: 'center', alignItems: 'center' },
   ownWrap: { marginTop: 36 },
+  ownWrapTight: { marginTop: 22 },
   presetMoreText: { ...type.footnote, fontWeight: '700' },
   openingGo: { marginTop: 22 },
 });

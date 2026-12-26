@@ -575,7 +575,7 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
           ? { live: false, text: '这一章写完了', id: 'float-pill' }
           : { live: true, text: '正在准备行动卡', id: 'float-pill' }
       : browsingEarlier
-        ? { live: false, text: `回到最新 · 第 ${chapters[lastIndex].number} 章`, id: 'back-to-latest' }
+        ? { live: null, text: `回到最新 · 第 ${chapters[lastIndex].number} 章`, id: 'back-to-latest' }
         : null;
   const onPill = () => (startIndex === lastIndex && pill?.id === 'float-pill' ? scrollToEnd() : goLatestEnd());
 
@@ -808,7 +808,8 @@ function BarButton({ label, onPress, disabled, accent, testID }: { label: string
 }
 
 /** 压在正文上的小胶囊：用反色（标题色做底、页面色做字），任何主题下都醒目。 */
-function FloatingPill({ live, text, onPress, testID, lifted }: { live: boolean; text: string; onPress: () => void; testID: string; lifted?: boolean }) {
+/** live：true = 还在进行（跳动的点）；false = 好了（对勾）；null = 只是带路（不要前面的标记）。 */
+function FloatingPill({ live, text, onPress, testID, lifted }: { live: boolean | null; text: string; onPress: () => void; testID: string; lifted?: boolean }) {
   const p = usePalette();
   const v = useRef(new Animated.Value(0)).current;
   useEffect(() => {
@@ -820,7 +821,7 @@ function FloatingPill({ live, text, onPress, testID, lifted }: { live: boolean; 
       pointerEvents="box-none"
     >
       <Tap onPress={onPress} style={[styles.pill, { backgroundColor: p.heading }]} accessibilityLabel={`${text}，点一下回到最新一章末尾`} testID={testID}>
-        {live ? <PulseDot color={p.bg} size={6} /> : <Icon name="check" size={14} color={p.bg} strokeWidth={2.2} />}
+        {live === true ? <PulseDot color={p.bg} size={6} /> : live === false ? <Icon name="check" size={14} color={p.bg} strokeWidth={2.2} /> : null}
         <Text style={[styles.pillText, { color: p.bg }]}>{text}</Text>
         <Icon name="arrowDown" size={14} color={p.bg} strokeWidth={2} />
       </Tap>

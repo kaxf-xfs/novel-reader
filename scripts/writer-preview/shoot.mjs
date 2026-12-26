@@ -66,6 +66,15 @@ const SHOTS = {
   '46-story-opening-presets': ['scene=story-opening&theme=warmWhite', 3500],
   '47-story-opening-picked': ['scene=story-opening&theme=warmWhite&do=click:preset-1,wait:400', 4000],
   '48-home-offline-diagnosed': ['scene=offline', 9000],
+  // 2026-12-25 第二轮：预设区折叠、切章底栏、回到最新、进度卡挪到正文下面、首页按最近活动排
+  '50-opening-picked': ['scene=story-opening&theme=warmWhite&do=click:preset-1,wait:500', 4000],
+  '51-opening-collapsed': ['scene=story-opening&theme=warmWhite&do=click:presets-toggle,wait:500', 4000],
+  '52-opening-reopen': ['scene=story-opening&theme=warmWhite&do=click:preset-1,wait:400,click:preset-picked,wait:500', 4500],
+  '53-story-bar': ['scene=story-choose&theme=dark&do=wait:300,click:story-block-c2-1,wait:500', 4000],
+  '54-story-prev-chapter': ['scene=story-choose&theme=dark&do=wait:300,click:story-block-c2-1,wait:300,click:bar-prev,wait:900', 5000],
+  '55-story-toc-jump': ['scene=story-choose&theme=dark&do=click:open-toc,wait:900,click:toc-0,wait:1200', 5500],
+  '56-story-back-to-latest': ['scene=story-choose&theme=dark&long=1&do=click:open-toc,wait:900,click:toc-0,wait:1200,click:back-to-latest,wait:2000', 8000],
+  '57-story-bar-latest': ['scene=story-choose&theme=paper&do=end,wait:300,click:story-block-c2-3,wait:500', 4500],
 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
