@@ -6,12 +6,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import { buildCover } from '../../lib/library/cover';
 import { describeError, toWriterError, type WriterError } from '../../lib/writer/errors';
 import { formatWhen } from '../../lib/writer/format';
 import type { SaveMemory, SaveStatusHint } from '../../lib/writer/memory';
 import { sortNovelsByActivity } from '../../lib/writer/novels';
 import type { Novel, NovelSession } from '../../lib/writer/types';
+import { BookCover } from '../../library/BookCover';
 import { ConnectionSheet } from '../ConnectionSheet';
 import { Icon } from '../icons';
 import { useNav } from '../Stack';
@@ -188,15 +188,16 @@ export function HomeScreen() {
               <Text style={[styles.emptyLine, { color: p.muted }]}>电脑上还没有小说。先在网页端建一本，这里就能看到。</Text>
             )}
             {(sortedNovels ?? []).map((n) => {
-              const cover = buildCover(n.name);
               const last = lastByNovel.get(n.id);
               return (
                 <Tap key={n.id} onPress={() => nav.push({ name: 'saves', novel: n })} style={[styles.novelRow, { borderBottomColor: p.hair }]} scale={1} testID={`novel-${n.id}`}>
-                  <View style={[styles.cover, { backgroundColor: cover.background }]}>
-                    <Text style={[styles.coverLabel, { color: cover.textColor }]} numberOfLines={2}>
-                      {cover.label}
-                    </Text>
-                  </View>
+                  <BookCover
+                    title={n.name}
+                    width={44}
+                    radius={6}
+                    placeholderPadding={6}
+                    placeholderTextStyle={styles.coverLabel}
+                  />
                   <View style={styles.rowText}>
                     <Text style={[styles.novelTitle, { color: p.text }]} numberOfLines={1}>
                       {n.name}
@@ -254,16 +255,18 @@ function ConnPill({ conn, onPress }: { conn: Connection; onPress: () => void }) 
 
 function HeroCard({ save, onPress }: { save: SaveMemory; onPress: () => void }) {
   const p = usePalette();
-  const cover = buildCover(save.novelName || '书');
   const status = saveStatusLabel(save.status);
   const live = save.status === 'writing';
   return (
     <Tap onPress={onPress} style={[styles.hero, { backgroundColor: p.accentSoft, borderColor: '#cfe3dd' }]} scale={0.985} testID="hero-card">
-      <View style={[styles.heroCover, { backgroundColor: cover.background }]}>
-        <Text style={[styles.heroCoverLabel, { color: cover.textColor }]} numberOfLines={2}>
-          {cover.label}
-        </Text>
-      </View>
+      <BookCover
+        title={save.novelName || '书'}
+        width={72}
+        radius={8}
+        placeholderPadding={8}
+        placeholderTextStyle={styles.heroCoverLabel}
+        style={styles.heroCover}
+      />
       <View style={styles.heroInfo}>
         <Text style={[styles.heroEyebrow, { color: p.accent }]}>接着写</Text>
         <Text style={[styles.heroTitle, { color: p.heading }]} numberOfLines={1}>
@@ -290,7 +293,7 @@ function NovelSkeleton() {
     <View>
       {[0, 1, 2].map((i) => (
         <View key={i} style={[styles.novelRow, { borderBottomColor: p.hair }]}>
-          <Skeleton width={44} height={59} style={{ borderRadius: 6 }} />
+          <Skeleton width={44} height={66} style={{ borderRadius: 6 }} />
           <View style={styles.rowText}>
             <Skeleton width={`${46 + i * 12}%`} height={15} />
             <Skeleton width="34%" height={11} style={{ marginTop: 9 }} />
@@ -331,12 +334,6 @@ const styles = StyleSheet.create({
 
   hero: { flexDirection: 'row', gap: 14, borderRadius: radius.lg, padding: 14, borderWidth: StyleSheet.hairlineWidth },
   heroCover: {
-    width: 72,
-    height: 96,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: 8,
     shadowColor: '#000',
     shadowOpacity: 0.25,
     shadowRadius: 8,
@@ -358,7 +355,6 @@ const styles = StyleSheet.create({
   emptyLine: { ...type.callout, marginTop: space.lg },
 
   novelRow: { flexDirection: 'row', alignItems: 'center', gap: space.md, paddingVertical: space.md, borderBottomWidth: StyleSheet.hairlineWidth },
-  cover: { width: 44, height: 59, borderRadius: 6, alignItems: 'center', justifyContent: 'center', padding: 6 },
   coverLabel: { fontFamily: SERIF, fontSize: 14, fontWeight: '600', letterSpacing: 1, textAlign: 'center' },
   novelTitle: { fontSize: 15.5, lineHeight: 21, fontWeight: '600' },
 

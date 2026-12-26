@@ -16,6 +16,7 @@ import { computeReaderStyles } from '../../src/lib/settings/styles';
 import { BookAtlas } from '../../src/reader/atlas/BookAtlas';
 import { ProgressJumpSheet } from '../../src/reader/ProgressJumpSheet';
 import { TypesetBlock } from '../../src/reader/typeset/TypesetBlock';
+import { LibraryScreen } from '../../src/screens/LibraryScreen';
 import { ReaderScreen } from '../../src/screens/ReaderScreen';
 import { AiConfigProvider } from '../../src/settings/AiConfigContext';
 import { ReaderSettingsSheet } from '../../src/settings/ReaderSettingsSheet';
@@ -245,6 +246,49 @@ function SettingsScene() {
 
 const OFF = { typesetLayout: false, typesetDialogue: false, typesetCleanup: false };
 
+// ── 书架：九本有定稿封面的书 + 一本没有封面的（看占位还在） ───────────────
+const SHELF: Array<{ title: string; read?: number }> = [
+  { title: '春秋风华录', read: 1 },
+  { title: '如影逐形' },
+  { title: '昊天传' },
+  { title: '凡人修仙传' },
+  { title: '还没封面的新书' },
+  { title: '魔天记' },
+  { title: '晚明' },
+  { title: '龙魂侠影' },
+  { title: '无职转生：剑，魔法帽与恋爱系统' },
+  { title: '风月大陆' },
+];
+
+function LibraryScene() {
+  const [deps, setDeps] = useState<{ repo: InMemoryBookRepository; fs: FakeFileGateway } | null>(null);
+  useEffect(() => {
+    const repo = new InMemoryBookRepository();
+    const fs = new FakeFileGateway();
+    (async () => {
+      for (let i = 0; i < SHELF.length; i++) {
+        const b = SHELF[i];
+        await seedReader(repo, fs, {
+          bookId: `shelf-${i}`,
+          title: b.title,
+          chapters: [
+            { title: '第一章 开篇', body: '示例正文。' },
+            { title: '第二章 起程', body: '示例正文。' },
+            { title: '第三章 远方', body: '示例正文。' },
+            { title: '第四章 归途', body: '示例正文。' },
+          ],
+          progressChapterIndex: b.read,
+          lastReadAt: b.read != null ? NOW : undefined,
+          importedAt: NOW - i * 60_000,
+        });
+      }
+      setDeps({ repo, fs });
+    })();
+  }, []);
+  if (!deps) return null;
+  return <LibraryScreen repo={deps.repo} fs={deps.fs} onOpenBook={() => {}} onOpenStats={() => {}} />;
+}
+
 function App() {
   const [scene, themeRaw, arg] = location.hash.replace('#', '').split('-');
   const theme = (themeRaw || 'dark') as ThemeId;
@@ -264,6 +308,8 @@ function App() {
       return <Provider theme={theme}><JumpScene /></Provider>;
     case 'settings':
       return <Provider theme={theme}><SettingsScene /></Provider>;
+    case 'library':
+      return <Provider theme={theme} extra={arg === 'cards' ? { libraryLayout: 'cards' } : undefined}><LibraryScene /></Provider>;
     default:
       return null;
   }

@@ -26,12 +26,12 @@ import type { FileGateway } from '../lib/import/importBook';
 import type { BookRecord, BookRepository } from '../lib/import/repository';
 import { chapterProgressPercent } from '../lib/reader/progress';
 import { perBookMs, formatDuration } from '../lib/stats/aggregate';
-import { buildCover } from '../lib/library/cover';
 import { sortByRecent } from '../lib/library/sort';
 import { selectHero } from '../lib/library/hero';
 import { formatRelativeTime } from '../lib/library/time';
 import type { LibraryLayout } from '../lib/settings/settings';
 import { useSettings } from '../settings/SettingsContext';
+import { BookCover } from '../library/BookCover';
 import { RenameBookModal } from '../library/RenameBookModal';
 
 interface LibraryScreenProps {
@@ -162,7 +162,6 @@ export function LibraryScreen({ repo, fs, onOpenBook, onOpenStats }: LibraryScre
 
   const renderRow = useCallback(
     ({ item }: { item: BookListItem }) => {
-      const cover = buildCover(item.book.title);
       return (
         <Pressable
           style={({ pressed }) => [styles.row, pressed && styles.pressed]}
@@ -170,11 +169,13 @@ export function LibraryScreen({ repo, fs, onOpenBook, onOpenStats }: LibraryScre
           onLongPress={() => handleBookMenu(item.book)}
           delayLongPress={400}
         >
-          <View style={[styles.rowCover, { backgroundColor: cover.background }]}>
-            <Text style={[styles.rowCoverLabel, { color: cover.textColor }]} numberOfLines={2}>
-              {cover.label}
-            </Text>
-          </View>
+          <BookCover
+            title={item.book.title}
+            width={44}
+            radius={6}
+            placeholderPadding={6}
+            placeholderTextStyle={styles.rowCoverLabel}
+          />
           <View style={styles.rowInfo}>
             <Text testID="book-title" style={styles.rowTitle} numberOfLines={1}>
               {item.book.title}
@@ -196,7 +197,6 @@ export function LibraryScreen({ repo, fs, onOpenBook, onOpenStats }: LibraryScre
 
   const renderCard = useCallback(
     ({ item }: { item: BookListItem }) => {
-      const cover = buildCover(item.book.title);
       const pct = item.progressPercent ?? 0;
       return (
         <Pressable
@@ -205,11 +205,13 @@ export function LibraryScreen({ repo, fs, onOpenBook, onOpenStats }: LibraryScre
           onLongPress={() => handleBookMenu(item.book)}
           delayLongPress={400}
         >
-          <View style={[styles.cardCover, { backgroundColor: cover.background }]}>
-            <Text style={[styles.cardCoverLabel, { color: cover.textColor }]} numberOfLines={2}>
-              {cover.label}
-            </Text>
-          </View>
+          <BookCover
+            title={item.book.title}
+            width={50}
+            radius={7}
+            placeholderPadding={7}
+            placeholderTextStyle={styles.cardCoverLabel}
+          />
           <View style={styles.cardInfo}>
             <Text testID="book-title" style={styles.cardTitle} numberOfLines={1}>
               {item.book.title}
@@ -240,14 +242,14 @@ export function LibraryScreen({ repo, fs, onOpenBook, onOpenStats }: LibraryScre
             onLongPress={() => handleBookMenu(hero.book)}
             delayLongPress={400}
           >
-            <View style={[styles.heroCover, { backgroundColor: buildCover(hero.book.title).background }]}>
-              <Text
-                style={[styles.heroCoverLabel, { color: buildCover(hero.book.title).textColor }]}
-                numberOfLines={2}
-              >
-                {buildCover(hero.book.title).label}
-              </Text>
-            </View>
+            <BookCover
+              title={hero.book.title}
+              width={72}
+              radius={8}
+              placeholderPadding={8}
+              placeholderTextStyle={styles.heroCoverLabel}
+              style={styles.heroCover}
+            />
             <View style={styles.heroInfo}>
               <Text style={styles.heroEyebrow}>继续阅读</Text>
               <Text style={styles.heroTitle} numberOfLines={1}>
@@ -443,12 +445,6 @@ const styles = StyleSheet.create({
     borderColor: '#cfe3dd',
   },
   heroCover: {
-    width: 72,
-    height: 96,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: 8,
     shadowColor: '#000',
     shadowOpacity: 0.25,
     shadowRadius: 8,
@@ -473,7 +469,6 @@ const styles = StyleSheet.create({
 
   // list row (hero layout)
   row: { flexDirection: 'row', gap: 12, alignItems: 'center', paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: HAIR },
-  rowCover: { width: 44, height: 59, borderRadius: 6, alignItems: 'center', justifyContent: 'center', padding: 6 },
   rowCoverLabel: { fontFamily: COVER_SERIF, fontSize: 14, fontWeight: '600', letterSpacing: 1, textAlign: 'center' },
   rowInfo: { flex: 1, minWidth: 0 },
   rowTitle: { color: INK, fontSize: 14.5, fontWeight: '600' },
@@ -495,7 +490,6 @@ const styles = StyleSheet.create({
     shadowRadius: 12,
     shadowOffset: { width: 0, height: 5 },
   },
-  cardCover: { width: 50, height: 67, borderRadius: 7, alignItems: 'center', justifyContent: 'center', padding: 7 },
   cardCoverLabel: { fontFamily: COVER_SERIF, fontSize: 15, fontWeight: '600', letterSpacing: 1, textAlign: 'center' },
   cardInfo: { flex: 1, minWidth: 0 },
   cardTitle: { color: INK, fontSize: 15, fontWeight: '600' },
