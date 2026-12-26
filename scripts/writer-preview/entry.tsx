@@ -12,8 +12,10 @@ import { Animated, AppRegistry, Text, View } from 'react-native';
 
 import { InMemorySettingsGateway } from '../../src/lib/settings/store';
 import { DEFAULT_SETTINGS, type ReaderSettings } from '../../src/lib/settings/settings';
+import { WriterCache, memoryCacheFactory } from '../../src/lib/writer/cache';
 import { sanitizeWriterConfig } from '../../src/lib/writer/config';
 import { createFakeTransport } from '../../src/lib/writer/testing/fakeTransport';
+import type { Transport } from '../../src/lib/writer/transport';
 import { MockBackend } from '../../src/lib/writer/testing/mockBackend';
 import type { ActionOption } from '../../src/lib/writer/types';
 import { SettingsProvider } from '../../src/settings/SettingsContext';
@@ -116,7 +118,9 @@ function makeBackend(): MockBackend {
   }
   if (scene === 'story-failed') backend.failWriterWith = '写正文的模型今天的会员额度用完了，过一会儿再试，或者到电脑上换一个模型。';
   if (scene === 'story-writing-polling') backend.dropNextStreamAfter = 30;
-  if (scene === 'offline' || scene === 'story-offline' || scene === 'saves-offline') backend.offline = true;
+  if (scene === 'offline' || scene === 'story-offline' || scene === 'saves-offline' || scene === 'story-cached-offline' || scene === 'saves-cached-offline') {
+    backend.offline = true;
+  }
 
   // 旧版直写
   backend.directCards = [
@@ -166,8 +170,26 @@ function makeServices(backend: MockBackend): { services: WriterServices; ready: 
             'n3/y1': { novelId: 'n3', sessionId: 'y1', novelName: '春山外', sessionName: '雪夜那一档', openedAt: now - 9 * 86_400_000, chapterCount: 12, lastTitle: '大雪封山', status: 'failed', intent: null, memo: null, reading: null },
           },
         };
-  const ready = Promise.all([configGateway.write(JSON.stringify(config)), memoryGateway.write(JSON.stringify(memory))]).then(() => undefined);
-  return { services: { transport: createFakeTransport(backend.handler), configGateway, memoryGateway }, ready };
+  // 「手机上缓存过上次内容」的几个场景：先把缓存写好
+  const cacheGateway = memoryCacheFactory();
+  const cache = new WriterCache(cacheGateway);
+  const seeded =
+    scene === 'story-cached-offline' || scene === 'story-verifying' || scene === 'saves-cached-offline'
+      ? Promise.all([
+          cache.setStory('n1', 's1', { chapters: backend.session('n1', 's1').chapters, phase: { kind: 'choose', options: CARDS } }),
+          cache.setSessions('n1', [...(backend as unknown as { sessionList: Map<string, never[]> }).sessionList.get('n1')!]),
+        ]).then(() => cache.settle())
+      : Promise.resolve();
+  // 「核对中」：电脑那边迟迟不回（探路之外的 GET 都挂着）
+  let transport: Transport = createFakeTransport(backend.handler);
+  if (scene === 'story-verifying') {
+    const inner = transport;
+    transport = (req) => (req.method === 'GET' && !req.url.includes('/api/reading-prefs') ? new Promise(() => {}) : inner(req));
+  }
+  const ready = Promise.all([configGateway.write(JSON.stringify(config)), memoryGateway.write(JSON.stringify(memory)), seeded]).then(() => undefined);
+  // net=0：手机自己没网；默认手机有网（连不上时报「电脑没回应」）
+  const online = params.get('net') !== '0';
+  return { services: { transport, configGateway, memoryGateway, cacheGateway, checkInternet: async () => online }, ready };
 }
 
 const ROUTES: Record<string, Route | 'tabs'> = {
@@ -178,6 +200,9 @@ const ROUTES: Record<string, Route | 'tabs'> = {
   offline: 'tabs',
   saves: { name: 'saves', novel: { id: 'n1', name: '灯下旧信' } },
   'saves-offline': { name: 'saves', novel: { id: 'n1', name: '灯下旧信' } },
+  'saves-cached-offline': { name: 'saves', novel: { id: 'n1', name: '灯下旧信' } },
+  'story-cached-offline': { name: 'story', ctx: { novelId: 'n1', sessionId: 's1' }, novelName: '灯下旧信', sessionName: '存档 #24' },
+  'story-verifying': { name: 'story', ctx: { novelId: 'n1', sessionId: 's1' }, novelName: '灯下旧信', sessionName: '存档 #24' },
   'story-choose': { name: 'story', ctx: { novelId: 'n1', sessionId: 's1' }, novelName: '灯下旧信', sessionName: '存档 #24' },
   'story-writing': { name: 'story', ctx: { novelId: 'n1', sessionId: 's1' }, novelName: '灯下旧信', sessionName: '存档 #24' },
   'story-writing-polling': { name: 'story', ctx: { novelId: 'n1', sessionId: 's1' }, novelName: '灯下旧信', sessionName: '存档 #24' },

@@ -56,6 +56,16 @@ const SHOTS = {
   '30-direct-play-top': ['scene=direct-play&theme=sepia&do=top:direct-list', 4000],
   '31-direct-writing': ['scene=direct-writing&theme=dark&do=wait:1500', 4500],
   '32-story-polling': ['scene=story-writing-polling&theme=dark&do=hold:critic,end,click:card-0,wait:300,click:card-0-go,wait:3500,end', 9000],
+  // 2026-12-25：连接稳定性、加载速度、开新档
+  '40-saves-recent5': ['scene=saves', 3000],
+  '41-saves-expanded': ['scene=saves&do=click:saves-more,wait:400', 3500],
+  '42-saves-cached-offline': ['scene=saves-cached-offline', 9000],
+  '43-story-verifying': ['scene=story-verifying&theme=dark&do=end', 3500],
+  '44-story-cached-offline': ['scene=story-cached-offline&theme=dark&do=end,wait:400,end', 9000],
+  '45-story-offline-nonet': ['scene=story-offline&theme=dark&net=0', 9000],
+  '46-story-opening-presets': ['scene=story-opening&theme=warmWhite', 3500],
+  '47-story-opening-picked': ['scene=story-opening&theme=warmWhite&do=click:preset-1,wait:400', 4000],
+  '48-home-offline-diagnosed': ['scene=offline', 9000],
 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
