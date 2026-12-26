@@ -1,12 +1,14 @@
 // 把预览入口打成一个网页用的 JS（react-native → react-native-web）。
 // 依赖是临时装的，不进 package.json：npm i --no-save react-native-web react-dom esbuild
-import { build } from 'esbuild';
+// 也可以装在别处（不动项目的 node_modules），用 PREVIEW_DEPS=<那个目录的 node_modules> 指过来，见 README。
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '../..');
+const deps = process.env.PREVIEW_DEPS ? resolve(process.env.PREVIEW_DEPS) : null;
+const { build } = deps ? await import(pathToFileURL(resolve(deps, 'esbuild/lib/main.js')).href) : await import('esbuild');
 const out = resolve(process.argv[2] ?? resolve(here, 'dist'));
 mkdirSync(out, { recursive: true });
 
@@ -23,6 +25,8 @@ await build({
   define: { 'process.env.NODE_ENV': '"development"', __DEV__: 'true', global: 'window' },
   loader: { '.js': 'jsx' },
   absWorkingDir: root,
+  // 外置依赖：先在那里找 react-native-web / react-dom，react 等仍用项目自己的（只能有一份 React）
+  nodePaths: deps ? [deps, resolve(root, 'node_modules')] : [],
   logLevel: 'warning',
 });
 

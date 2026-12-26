@@ -39,7 +39,7 @@ const INDENT = '　　';
 // ── 列表项 ─────────────────────────────────────────────────────────────────
 
 export type StoryItem =
-  | { key: string; kind: 'head'; number?: number; eyebrow: string; lines: string[]; chars: number; first: boolean; afterIntent?: boolean }
+  | { key: string; kind: 'head'; number?: number; eyebrow: string; lines: string[]; chars: number; first: boolean; afterIntent?: boolean; live?: boolean }
   | { key: string; kind: 'para'; spans: InlineSpan[] }
   | { key: string; kind: 'rule' }
   | { key: string; kind: 'intent'; intent: ChapterIntent }
@@ -86,10 +86,11 @@ export function draftItems(draft: Draft, first: boolean, afterIntent = false): S
   const heading = hasHeading && blocks[0].type === 'heading' ? blocks[0].text : draft.title ?? '';
   const body = hasHeading ? blocks.slice(1) : blocks;
   const { eyebrow, lines } = splitHeading(heading, draft.number);
-  // 知道章号之后，key 就和它进了章节列表之后的一样：点头、存好的那一刻不会整章重新挂载
+  // 知道章号之后，key 就和它进了章节列表之后的一样：点头、存好的那一刻不会整章重新挂载。
+  // 字数也照存好之后的算，章名下那行小字从一开始就占着位置（live），存好时版面一个像素都不动。
   const prefix = typeof draft.number === 'number' ? `c${draft.number}` : 'draft';
   const items: StoryItem[] = [];
-  if (lines[0]) items.push({ key: `${prefix}-head`, kind: 'head', number: draft.number, eyebrow, lines, chars: 0, first, afterIntent });
+  if (lines[0]) items.push({ key: `${prefix}-head`, kind: 'head', number: draft.number, eyebrow, lines, chars: countChars(draft.text), first, afterIntent, live: true });
   items.push(...blockItems(prefix, body));
   return items;
 }
@@ -110,7 +111,7 @@ function sameItem(a: StoryItem, b: StoryItem): boolean {
     return a.spans.every((s, i) => s.text === b.spans[i].text && s.bold === b.spans[i].bold && s.italic === b.spans[i].italic);
   }
   if (a.kind === 'head' && b.kind === 'head') {
-    return a.eyebrow === b.eyebrow && a.chars === b.chars && a.first === b.first && a.afterIntent === b.afterIntent && a.lines.join('\n') === b.lines.join('\n');
+    return a.eyebrow === b.eyebrow && a.chars === b.chars && a.first === b.first && a.afterIntent === b.afterIntent && a.live === b.live && a.lines.join('\n') === b.lines.join('\n');
   }
   return a.kind === 'rule';
 }
@@ -143,7 +144,7 @@ export const StoryBlock = memo(function StoryBlock({ item, rs }: BlockProps) {
             {line}
           </Text>
         ))}
-        {item.chars > 0 && <Text style={[styles.headMeta, { color: p.faint }]}>{formatCharCount(item.chars)}</Text>}
+        {(item.chars > 0 || item.live) && <Text style={[styles.headMeta, { color: p.faint }]}>{item.chars > 0 ? formatCharCount(item.chars) : ' '}</Text>}
       </View>
     );
   }
@@ -208,9 +209,10 @@ interface TrackerProps {
   offline?: boolean;
   /** 问不到的原因，一句话（「手机没连上网」「电脑没回应」）。 */
   offlineReason?: string;
+  testID?: string;
 }
 
-export function Tracker({ stages, current, link, startedAt, draft, revising, offline, offlineReason }: TrackerProps) {
+export function Tracker({ stages, current, link, startedAt, draft, revising, offline, offlineReason, testID }: TrackerProps) {
   const p = usePalette();
   useTicker(true);
   const curIdx = stageIndex(current);
@@ -224,7 +226,7 @@ export function Tracker({ stages, current, link, startedAt, draft, revising, off
   }
   if (link === 'connecting') doing = '正在把请求送到电脑上';
   return (
-    <View style={[styles.tracker, { backgroundColor: p.surface, borderColor: p.hair }]} accessibilityRole="progressbar" accessibilityLabel={doing}>
+    <View style={[styles.tracker, { backgroundColor: p.surface, borderColor: p.hair }]} accessibilityRole="progressbar" accessibilityLabel={doing} testID={testID}>
       <View style={styles.trackRow}>
         {stages.map((id, i) => {
           const idx = stageIndex(id);

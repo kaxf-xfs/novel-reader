@@ -23,6 +23,7 @@ import { HomeTabs } from '../../src/writer/HomeTabs';
 import type { Route } from '../../src/writer/Stack';
 import type { WriterServices } from '../../src/writer/WriterContext';
 import { WriterRoot } from '../../src/writer/WriterRoot';
+import { installMvcpEmu } from './mvcp-emu';
 
 // 截图用的无头浏览器里动画帧走得很慢，会截到「淡入到一半」的画面：
 // 预览里让所有动画一步到位（只影响这个预览包，不影响 App）。加 ?anim=1 可以保留动画。
@@ -47,6 +48,10 @@ const scene = params.get('scene') ?? 'home';
 const themeId = (params.get('theme') ?? 'dark') as ReaderSettings['themeId'];
 const fontId = (params.get('font') ?? 'system') as ReaderSettings['fontId'];
 const action = params.get('do') ?? '';
+// mvcp=1：模拟 iOS 的 maintainVisibleContentPosition（网页本身不实现），复现「列表自己跳」用，见 jump-repro.mjs
+if (params.get('mvcp') === '1') installMvcpEmu();
+// long=1：章节写成真实长度（七八十段），复现和滚动有关的问题时用
+const longChapters = params.get('long') === '1';
 
 // ── 示例内容（原创的占位文字，结构和真数据一致） ──────────────────────────
 
@@ -66,9 +71,17 @@ const CARDS: ActionOption[] = [
   { id: 6, type: 'plot', tag: '', title: '烧信', description: '她当着他的面把信凑到灯上。纸角卷起来的时候，她看见他的手动了一下，又收了回去。', scene_continuity: 'complete', pov_character: '林晚' },
 ];
 
+/** 真实长度的一章：标题 + 七十多段，最后一段是「（本章完）」。 */
+function longChapter(n: number): string {
+  const base = [CHAPTERS[0], CHAPTERS[1], NEW_CHAPTER].map((c) => c.split(/\n\n/).slice(1)).flat();
+  const paras: string[] = [];
+  for (let i = 0; paras.length < 72; i += 1) paras.push(base[i % base.length]);
+  return [`**第${n}回 · 长夜试笔**`, ...paras, '（本章完）'].join(String.fromCharCode(10, 10));
+}
+
 function makeBackend(): MockBackend {
   const backend = new MockBackend({
-    stepMs: scene.startsWith('story-writing') || scene === 'direct-writing' ? 30 : 0,
+    stepMs: params.get('step') ? Number(params.get('step')) : scene.startsWith('story-writing') || scene === 'direct-writing' ? 30 : 0,
     chunkChars: 6,
     novels: [
       { id: 'n1', name: '灯下旧信', createdAt: '2026-04-27T04:33:27.963Z' },
@@ -83,7 +96,7 @@ function makeBackend(): MockBackend {
       { id: 'p4', label: '', content: '渡口，船还没有开，两个人隔着半条跳板说话。', sceneType: 'daily' },
       { id: 'p5', label: '', content: '大雪封山的第三天。', sceneType: 'plot' },
     ],
-    chapterText: (n) => (n <= CHAPTERS.length ? CHAPTERS[n - 1] : NEW_CHAPTER),
+    chapterText: (n) => (longChapters ? longChapter(n) : n <= CHAPTERS.length ? CHAPTERS[n - 1] : NEW_CHAPTER),
     cards: () => CARDS,
   });
   for (let i = 1; i <= 23; i += 1) {
@@ -185,6 +198,12 @@ function makeServices(backend: MockBackend): { services: WriterServices; ready: 
   if (scene === 'story-verifying') {
     const inner = transport;
     transport = (req) => (req.method === 'GET' && !req.url.includes('/api/reading-prefs') ? new Promise(() => {}) : inner(req));
+  }
+  // lag=<毫秒>：每个 GET 都晚这么久才回（模拟隧道 / 蜂窝数据）
+  const lag = Number(params.get('lag') ?? 0);
+  if (lag > 0) {
+    const inner = transport;
+    transport = (req) => (req.method === 'GET' ? new Promise((r) => setTimeout(r, lag)).then(() => inner(req)) : inner(req));
   }
   const ready = Promise.all([configGateway.write(JSON.stringify(config)), memoryGateway.write(JSON.stringify(memory)), seeded]).then(() => undefined);
   // net=0：手机自己没网；默认手机有网（连不上时报「电脑没回应」）

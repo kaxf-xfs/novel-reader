@@ -25,6 +25,7 @@ export type IconName =
   | 'type'
   | 'send'
   | 'arrowDown'
+  | 'arrowUp'
   | 'trash'
   | 'sparkle'
   | 'undo'
@@ -50,6 +51,7 @@ const PATHS: Record<IconName, string[]> = {
   type: ['M5 7V5h14v2', 'M12 5v14', 'M9 19h6'],
   send: ['M12 19V5', 'M6 11l6-6 6 6'],
   arrowDown: ['M12 5v14', 'M6 13l6 6 6-6'],
+  arrowUp: ['M12 19V5', 'M6 11l6-6 6 6'],
   trash: ['M5 7h14', 'M10 7V5h4v2', 'M7 7l.8 12h8.4L17 7', 'M10.5 11v5', 'M13.5 11v5'],
   sparkle: ['M12 4l1.6 4.4L18 10l-4.4 1.6L12 16l-1.6-4.4L6 10l4.4-1.6L12 4z', 'M18.5 15.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7.7-1.8z'],
   undo: ['M9 7L4.5 11.5 9 16', 'M4.5 11.5H14a5.5 5.5 0 0 1 0 11h-2'],
