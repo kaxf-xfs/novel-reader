@@ -46,7 +46,7 @@ export function useMemoryVersion(): number {
 export function HomeScreen() {
   const p = usePalette();
   const nav = useNav();
-  const { config, ready, api, memory, conn, noteResult } = useWriter();
+  const { config, ready, api, memory, cache, conn, noteResult } = useWriter();
   const [novels, setNovels] = useState<Novel[] | null>(null);
   const [error, setError] = useState<WriterError | null>(null);
   const [loading, setLoading] = useState(false);
@@ -64,6 +64,7 @@ export function HomeScreen() {
         setNovels(list);
         setError(null);
         noteResult();
+        void cache.setNovels(list);
       } catch (e) {
         const err = toWriterError(e);
         if (err.kind !== 'aborted') {
@@ -75,7 +76,7 @@ export function HomeScreen() {
         setRefreshing(false);
       }
     },
-    [api, noteResult],
+    [api, cache, noteResult],
   );
 
   // 配置读出来之后、以及地址改了之后，重新拉一次
@@ -87,7 +88,15 @@ export function HomeScreen() {
       setError(null);
       return;
     }
+    // 先显示缓存里上次的小说列表，同时去电脑上取最新的
+    let cancelled = false;
+    void cache.getNovels().then((c) => {
+      if (!cancelled && c) setNovels((prev) => prev ?? c.items);
+    });
     void load('initial');
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, serverKey]);
 

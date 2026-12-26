@@ -4,7 +4,8 @@ import { Text } from 'react-native';
 import { THEME_IDS } from '../../lib/settings/settings';
 import { InMemorySettingsGateway } from '../../lib/settings/store';
 import { resolveTheme } from '../../lib/settings/styles';
-import { sanitizeWriterConfig } from '../../lib/writer/config';
+import { HOME_LAN_URL, sanitizeWriterConfig } from '../../lib/writer/config';
+import { memoryCacheFactory } from '../../lib/writer/cache';
 import { createFakeTransport } from '../../lib/writer/testing/fakeTransport';
 import { MockBackend } from '../../lib/writer/testing/mockBackend';
 import { SettingsProvider } from '../../settings/SettingsContext';
@@ -72,7 +73,14 @@ function setup(opts: { configured?: boolean; backend?: MockBackend } = {}) {
   if (opts.configured !== false) {
     void configGateway.write(JSON.stringify(sanitizeWriterConfig({ servers: [{ id: 'a', label: '家里（局域网）', url: 'http://10.0.0.1:3000' }] })));
   }
-  const services: WriterServices = { transport: createFakeTransport(backend.handler), configGateway, memoryGateway: new InMemorySettingsGateway() };
+  const services: WriterServices = {
+    transport: createFakeTransport(backend.handler),
+    configGateway,
+    memoryGateway: new InMemorySettingsGateway(),
+    // 测试里手机「有网」：连不上时报的是「电脑没回应」
+    checkInternet: async () => true,
+    retryDelaysMs: [0, 0],
+  };
   return { backend, services, configGateway };
 }
 
@@ -96,21 +104,23 @@ const STORY: Route = { name: 'story', ctx: { novelId: 'n1', sessionId: 's1' }, n
 const LONG = { timeout: 8000 };
 
 describe('入口和连接', () => {
-  it('不点「创作」就不碰网络；点了、没配置时引导去连接', async () => {
+  it('不点「创作」就不碰网络；第一次点开时直接用预填的家里地址去连，不用先手填', async () => {
     const { backend, services } = setup({ configured: false });
     renderTabs(services);
     expect(screen.getByText('书架内容')).toBeTruthy();
     expect(backend.log).toHaveLength(0);
     fireEvent.press(screen.getByTestId('tab-writer'));
-    expect(await screen.findByText('连接写作电脑')).toBeTruthy();
-    expect(backend.log).toHaveLength(0);
+    expect(await screen.findByText('江山美人赋', {}, LONG)).toBeTruthy();
+    expect(screen.queryByText('连接写作电脑')).toBeNull();
+    expect(new Set(backend.log.map((r) => r.baseUrl))).toEqual(new Set([HOME_LAN_URL]));
   });
 
   it('填地址：乱填的给出原因；填对了自动连上并列出小说，配置落盘', async () => {
     const { services, configGateway } = setup({ configured: false });
     renderTabs(services);
     fireEvent.press(screen.getByTestId('tab-writer'));
-    fireEvent.press(await screen.findByTestId('welcome-connect'));
+    fireEvent.press(await screen.findByTestId('conn-pill', {}, LONG));
+    expect(await screen.findByText(HOME_LAN_URL.replace('http://', ''), {}, LONG)).toBeTruthy();
     const input = await screen.findByTestId('server-input');
     fireEvent.changeText(input, 'ftp://nope');
     fireEvent.press(screen.getByTestId('server-add'));
@@ -119,7 +129,9 @@ describe('入口和连接', () => {
     fireEvent.press(screen.getByTestId('server-add'));
     expect(await screen.findByText('10.0.0.1:3000', {}, LONG)).toBeTruthy();
     expect(await screen.findByText('江山美人赋', {}, LONG)).toBeTruthy();
-    await waitFor(async () => expect(JSON.parse((await configGateway.read()) ?? '{}').servers[0].url).toBe('http://10.0.0.1:3000'));
+    await waitFor(async () =>
+      expect(JSON.parse((await configGateway.read()) ?? '{}').servers.map((s: { url: string }) => s.url)).toEqual([HOME_LAN_URL, 'http://10.0.0.1:3000']),
+    );
   });
 
   it('电脑没开：首页说明原因并给出去连接设置的入口，不是一片空白', async () => {
@@ -127,7 +139,9 @@ describe('入口和连接', () => {
     backend.offline = true;
     renderTabs(services);
     fireEvent.press(screen.getByTestId('tab-writer'));
-    expect(await screen.findByText('连不上写作电脑', {}, LONG)).toBeTruthy();
+    // 手机网络是好的：说清楚是电脑那边没回应
+    expect(await screen.findByText('电脑没回应', {}, LONG)).toBeTruthy();
+    expect(screen.getByText(/手机网络是好的/)).toBeTruthy();
     expect(screen.getByText('打开连接设置')).toBeTruthy();
     expect(screen.getByText('没连上')).toBeTruthy();
   });
@@ -189,23 +203,41 @@ describe('从首页一路走到写完一章', () => {
 });
 
 describe('故事页的各种状态', () => {
-  it('空存档：显示开篇面板和这本书存着的开篇，点一条填进输入框', async () => {
+  it('空存档：预设开头排在最前；点一个立刻选中、展开，开写按钮就在它下面', async () => {
     const { backend, services } = setup();
     renderRoute(services, { ...STORY, ctx: { novelId: 'n1', sessionId: 'old' }, sessionName: '存档 #1' } as Route);
-    expect(await screen.findByText('从哪里开始', {}, LONG)).toBeTruthy();
-    fireEvent.press(await screen.findByText('雨夜，她敲开了门。', {}, LONG));
-    expect(screen.getByTestId('opening-input').props.value).toBe('雨夜，她敲开了门。');
-    fireEvent.press(screen.getByTestId('opening-go'));
+    expect(await screen.findByText('挑一个开头', {}, LONG)).toBeTruthy();
+    expect(screen.getByText('或者自己写一句')).toBeTruthy();
+    expect(screen.queryByTestId('preset-0-go')).toBeNull();
+    fireEvent.press(await screen.findByTestId('preset-0', {}, LONG));
+    expect(screen.getByTestId('preset-0').props.accessibilityState).toMatchObject({ selected: true });
+    expect(screen.getByText('用这个开头写第一章')).toBeTruthy();
+    // 再点一下取消选中
+    fireEvent.press(screen.getByTestId('preset-0'));
+    expect(screen.queryByTestId('preset-0-go')).toBeNull();
+    fireEvent.press(screen.getByTestId('preset-0'));
+    fireEvent.press(screen.getByTestId('preset-0-go'));
     await screen.findByTestId('review-approve', {}, LONG);
     const sent = backend.log.find((r) => r.path === '/api/workflow')!.body as Record<string, unknown>;
     expect(sent).toMatchObject({ user_action_choice: '雨夜，她敲开了门。', initialSceneType: 'plot', sessionId: 'old' });
+  }, 20000);
+
+  it('空存档、自己写一句：输入框下面的按钮照常能用', async () => {
+    const { backend, services } = setup();
+    renderRoute(services, { ...STORY, ctx: { novelId: 'n1', sessionId: 'old' }, sessionName: '存档 #1' } as Route);
+    fireEvent.changeText(await screen.findByTestId('opening-input', {}, LONG), '雪夜，有人叩门。');
+    expect(screen.getByText('按这句写第一章')).toBeTruthy();
+    fireEvent.press(screen.getByTestId('opening-go'));
+    await screen.findByTestId('review-approve', {}, LONG);
+    const sent = backend.log.find((r) => r.path === '/api/workflow')!.body as Record<string, unknown>;
+    expect(sent).toMatchObject({ user_action_choice: '雪夜，有人叩门。', sessionId: 'old' });
   }, 20000);
 
   it('连不上：整页说明 + 再试一次；连上后恢复', async () => {
     const { backend, services } = setup();
     backend.offline = true;
     renderRoute(services, STORY);
-    expect(await screen.findByText('连不上写作电脑', {}, LONG)).toBeTruthy();
+    expect(await screen.findByText('电脑没回应', {}, LONG)).toBeTruthy();
     backend.offline = false;
     fireEvent.press(screen.getByText('再试一次'));
     expect(await screen.findByTestId('card-0', {}, LONG)).toBeTruthy();
@@ -274,4 +306,46 @@ afterEach(async () => {
   await act(async () => {
     await new Promise((r) => setTimeout(r, 30));
   });
+});
+
+describe('加载慢、连接不稳时（2026-12-25 真机反馈）', () => {
+  it('存档列表默认只露最近 5 个，其余收进「更早的存档」，点开全露；搜索时在全部里找', async () => {
+    const backend = new MockBackend({ stepMs: 0, chunkChars: 40 });
+    for (let i = 1; i <= 9; i++) backend.seedSession('n1', `s${i}`, `存档 #${i}`, 0, `2026-12-0${i}T00:00:00Z`);
+    const { services } = setup({ backend });
+    renderRoute(services, { name: 'saves', novel: { id: 'n1', name: '江山美人赋' } } as Route);
+    expect(await screen.findByTestId('save-s9', {}, LONG)).toBeTruthy();
+    for (const id of ['s9', 's8', 's7', 's6', 's5']) expect(screen.getByTestId(`save-${id}`)).toBeTruthy();
+    expect(screen.queryByTestId('save-s4')).toBeNull();
+    expect(screen.getByText('更早的存档（4 个）')).toBeTruthy();
+    fireEvent.changeText(screen.getByTestId('save-search'), '#2');
+    expect(await screen.findByTestId('save-s2')).toBeTruthy();
+    expect(screen.queryByTestId('saves-more')).toBeNull();
+    fireEvent.changeText(screen.getByTestId('save-search'), '');
+    fireEvent.press(await screen.findByTestId('saves-more'));
+    expect(await screen.findByTestId('save-s1')).toBeTruthy();
+    expect(screen.queryByTestId('saves-more')).toBeNull();
+  }, 20000);
+
+  it('再进同一个存档时电脑连不上：照样显示上次的章节和行动卡，提示一行原因，核对上之前不能开写', async () => {
+    const { backend, services } = setup();
+    const withCache = { ...services, cacheGateway: memoryCacheFactory() };
+    const first = renderRoute(withCache, STORY);
+    expect(await screen.findByTestId('card-0', {}, LONG)).toBeTruthy();
+    first.unmount();
+
+    backend.offline = true;
+    renderRoute(withCache, STORY);
+    // 不出整页报错：章节和卡片都在
+    expect(await screen.findByText('雨是后半夜落下来的。', {}, LONG)).toBeTruthy();
+    expect(await screen.findByText('电脑没回应，先显示上次的内容', {}, LONG)).toBeTruthy();
+    expect(screen.getByText(/手机网络是好的/)).toBeTruthy();
+    expect(screen.getByTestId('card-0').props.accessibilityState).toMatchObject({ disabled: true });
+    expect(screen.queryByText('再试一次')).toBeTruthy();
+
+    backend.offline = false;
+    fireEvent.press(screen.getByText('再试一次'));
+    await waitFor(() => expect(screen.getByTestId('card-0').props.accessibilityState).toMatchObject({ disabled: false }), LONG);
+    expect(screen.queryByText(/电脑没回应/)).toBeNull();
+  }, 20000);
 });

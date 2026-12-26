@@ -1,21 +1,23 @@
 /**
  * 一本小说的存档列表。用户的习惯是一个存档读一两章就开新档，一本书有几百个存档，
- * 所以：最新的在最前、可以按名字搜、右上角随时新开一档。
+ * 所以：最近的在最前、默认只露 5 个（其余收进「更早的存档」）、可以按名字搜、右上角随时新开一档。
+ * 先显示手机上缓存的上次列表，后台再去电脑上取最新的；回到这一页时也悄悄刷新一次。
  *
  * 后端的存档列表不带章数（那个字段恒为 0），所以只有在手机上打开过的存档
  * 才显示「几章 · 写到哪」，其余只显示创建时间——拿不到的数不硬造。
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FlatList, RefreshControl, StyleSheet, Text, View } from 'react-native';
 
 import { describeError, toWriterError, type WriterError } from '../../lib/writer/errors';
 import { formatWhen } from '../../lib/writer/format';
+import { sortSaves, visibleSaves } from '../../lib/writer/saves';
 import type { SaveMemory } from '../../lib/writer/memory';
 import type { Novel, NovelSession } from '../../lib/writer/types';
 import { ConnectionSheet } from '../ConnectionSheet';
 import { Icon } from '../icons';
-import { useNav } from '../Stack';
+import { useIsFocused, useNav } from '../Stack';
 import { GUTTER, insets, radius, space, type } from '../theme';
 import { Button, Field, IconButton, NavBar, Notice, Sheet, Skeleton, StateView, Tap, usePalette } from '../ui';
 import { useWriter } from '../WriterContext';
@@ -26,8 +28,10 @@ const SEARCH_THRESHOLD = 8;
 export function SavesScreen({ novel }: { novel: Novel }) {
   const p = usePalette();
   const nav = useNav();
-  const { api, memory, noteResult } = useWriter();
+  const { api, memory, cache, noteResult } = useWriter();
+  const focused = useIsFocused();
   const [sessions, setSessions] = useState<NovelSession[] | null>(null);
+  const [expanded, setExpanded] = useState(false);
   const [error, setError] = useState<WriterError | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [query, setQuery] = useState('');
@@ -44,11 +48,10 @@ export function SavesScreen({ novel }: { novel: Novel }) {
       if (refresh) setRefreshing(true);
       try {
         const list = await api.listSessions(novel.id);
-        // 新的在前
-        list.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
         setSessions(list);
         setError(null);
         noteResult();
+        void cache.setSessions(novel.id, list);
       } catch (e) {
         const err = toWriterError(e);
         if (err.kind !== 'aborted') {
@@ -59,12 +62,27 @@ export function SavesScreen({ novel }: { novel: Novel }) {
         setRefreshing(false);
       }
     },
-    [api, novel.id, noteResult],
+    [api, cache, novel.id, noteResult],
   );
 
+  // 先秒开缓存里的上次列表，同时去电脑上取最新的
   useEffect(() => {
+    let cancelled = false;
+    void cache.getSessions(novel.id).then((c) => {
+      if (!cancelled && c) setSessions((prev) => prev ?? c.items);
+    });
     void load();
-  }, [load]);
+    return () => {
+      cancelled = true;
+    };
+  }, [load, cache, novel.id]);
+
+  // 从存档里退回来：悄悄刷新一次（电脑上可能新开了存档）
+  const wasFocused = useRef(focused);
+  useEffect(() => {
+    if (focused && !wasFocused.current) void load();
+    wasFocused.current = focused;
+  }, [focused, load]);
 
   const known = useMemo(() => {
     const map = new Map<string, SaveMemory>();
@@ -72,12 +90,11 @@ export function SavesScreen({ novel }: { novel: Novel }) {
     return map;
   }, [memory, novel.id, memVersion]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!sessions) return [];
-    if (!q) return sessions;
-    return sessions.filter((s) => s.name.toLowerCase().includes(q) || (known.get(s.id)?.lastTitle ?? '').toLowerCase().includes(q));
-  }, [sessions, query, known]);
+  const sorted = useMemo(() => (sessions ? sortSaves(sessions, (id) => known.get(id)?.openedAt) : []), [sessions, known]);
+  const view = useMemo(
+    () => visibleSaves(sorted, { expanded, query, known: (id) => known.get(id)?.lastTitle ?? '' }),
+    [sorted, expanded, query, known],
+  );
 
   const open = (s: NovelSession) =>
     nav.push({ name: 'story', ctx: { novelId: novel.id, sessionId: s.id }, novelName: novel.name, sessionName: s.name });
@@ -138,7 +155,7 @@ export function SavesScreen({ novel }: { novel: Novel }) {
 
       {sessions !== null && sessions.length > 0 && (
         <FlatList
-          data={filtered}
+          data={view.shown}
           keyExtractor={(s) => s.id}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
@@ -172,6 +189,14 @@ export function SavesScreen({ novel }: { novel: Novel }) {
             </View>
           }
           ListEmptyComponent={<Text style={[styles.noMatch, { color: p.muted }]}>没有叫「{query.trim()}」的存档</Text>}
+          ListFooterComponent={
+            view.hidden > 0 ? (
+              <Tap onPress={() => setExpanded(true)} style={[styles.more, { borderColor: p.outline, backgroundColor: p.surface }]} testID="saves-more">
+                <Text style={[styles.moreText, { color: p.text }]}>更早的存档（{view.hidden} 个）</Text>
+                <Icon name="chevronDown" size={16} color={p.muted} />
+              </Tap>
+            ) : null
+          }
           renderItem={({ item }) => {
             const m = known.get(item.id);
             const status = m ? saveStatusLabel(m.status) : '';
@@ -246,6 +271,17 @@ const styles = StyleSheet.create({
   rowTitle: { fontSize: 15.5, lineHeight: 21, fontWeight: '600' },
   rowMeta: { fontSize: 12, lineHeight: 16, marginTop: 3 },
   rowWhen: { fontSize: 12 },
+  more: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    minHeight: 46,
+    marginTop: space.lg,
+    borderRadius: radius.md,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  moreText: { fontSize: 14, fontWeight: '600' },
   sheetLead: { ...type.callout, marginBottom: space.lg },
   createError: { ...type.footnote, marginTop: space.sm },
   createButton: { marginTop: space.lg, marginBottom: space.sm },

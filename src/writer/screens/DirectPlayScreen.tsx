@@ -388,8 +388,8 @@ function LiveStatus({ live }: { live: DirectLive }) {
         </Text>
         <Text style={[styles.liveTime, { color: p.muted }]}>{formatElapsed(Date.now() - live.startedAt)}</Text>
       </View>
-      <Text style={[styles.liveHint, { color: live.link === 'polling' ? p.warn : p.muted }]}>
-        {live.link === 'polling' ? '实时连接断了，电脑那边还在写。这里每隔几秒更新一次。' : '一轮一般要两三分钟。可以锁屏或者切去别处，写完会自动存好。'}
+      <Text style={[styles.liveHint, { color: p.muted }]}>
+        {live.link === 'polling' ? '电脑那边照常在写，这里每隔几秒更新一次。' : '一轮一般要两三分钟。可以锁屏或者切去别处，写完会自动存好。'}
       </Text>
     </View>
   );

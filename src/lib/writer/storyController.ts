@@ -10,6 +10,7 @@
  */
 
 import type { WriterApi } from './api';
+import type { WriterCache } from './cache';
 import { WriterError, cleanServerMessage, describeError, isConnectivityError, reasonText, toWriterError } from './errors';
 import type { WriterMemory } from './memory';
 import { buildStartBody, normalizeOptions, type ChapterIntent } from './options';
@@ -45,6 +46,8 @@ import type {
 export interface StoryControllerDeps {
   api: WriterApi;
   memory: WriterMemory;
+  /** 本地缓存：进存档先显示上次的章节，后台再核对。不给就不缓存。 */
+  cache?: WriterCache;
   ctx: DataContext;
   names?: { novelName: string; sessionName: string };
   now?: () => number;
@@ -64,6 +67,9 @@ const UNREACHABLE_AFTER = 3;
 const MAX_POLL_BACKOFF_MS = 20_000;
 /** 「出卡」一直没结果的最长等待。 */
 const ADVANCE_MAX_MS = 30 * 60_000;
+/** 显示着缓存、却一直核对不上时，自动再试的间隔（逐次加长，最长这么久）。 */
+const VERIFY_RETRY_MS = 5_000;
+const MAX_VERIFY_RETRY_MS = 30_000;
 
 type Listener = (s: StoryState) => void;
 
@@ -72,6 +78,7 @@ export class StoryController {
   private readonly listeners = new Set<Listener>();
   private readonly api: WriterApi;
   private readonly memory: WriterMemory;
+  private readonly cache?: WriterCache;
   private readonly ctx: DataContext;
   private readonly pollMs: number;
   private readonly nowFn: () => number;
@@ -82,6 +89,8 @@ export class StoryController {
   private streamGen = 0;
   private syncSeq = 0;
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
+  private verifyTimer: ReturnType<typeof setTimeout> | null = null;
+  private verifyFailures = 0;
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private deltaBuf = '';
   private thinkBuf = 0;
@@ -93,6 +102,7 @@ export class StoryController {
   constructor(deps: StoryControllerDeps) {
     this.api = deps.api;
     this.memory = deps.memory;
+    this.cache = deps.cache;
     this.ctx = deps.ctx;
     this.pollMs = deps.pollMs ?? DEFAULT_POLL_MS;
     this.nowFn = deps.now ?? Date.now;
@@ -140,7 +150,33 @@ export class StoryController {
       ...(this.names?.sessionName ? { sessionName: this.names.sessionName } : {}),
     });
     this.set({ intent: mem?.intent ?? null, runStartedAt: this.memo?.startedAt ?? null });
+    await this.showCached();
     await this.sync();
+  }
+
+  /** 先把上次缓存的章节（和当时的行动卡）显示出来；核对完之前标成 verifying。 */
+  private async showCached(): Promise<void> {
+    if (!this.cache) return;
+    let snap: Awaited<ReturnType<WriterCache['getStory']>> = null;
+    try {
+      snap = await this.cache.getStory(this.ctx.novelId, this.ctx.sessionId);
+    } catch {
+      return;
+    }
+    if (!snap || this.disposed || this.state.phase.kind !== 'loading' || this.state.chapters.length > 0) return;
+    if (snap.chapters.length === 0 && !snap.phase) return;
+    // 本地记着有一轮在跑：缓存里的「等选卡」肯定过时了，只显示章节
+    const phase: StoryPhase = this.memo ? { kind: 'loading' } : (snap.phase ?? { kind: 'loading' });
+    this.set({ chapters: snap.chapters, phase, verifying: true });
+  }
+
+  /** 把现在的章节和稳定状态记进缓存，下次进来秒开。 */
+  private persistSnapshot(): void {
+    if (!this.cache || this.disposed) return;
+    const { chapters, phase } = this.state;
+    const p =
+      phase.kind === 'choose' ? { kind: 'choose' as const, options: phase.options } : phase.kind === 'opening' ? { kind: 'opening' as const } : null;
+    void this.cache.setStory(this.ctx.novelId, this.ctx.sessionId, { chapters, phase: p }).catch(() => {});
   }
 
   /** 离开存档：断开连接、停掉定时器。后台的生成不受影响，下次进来会对上。 */
@@ -151,6 +187,7 @@ export class StoryController {
     this.stream?.abort();
     this.stream = null;
     this.stopPolling();
+    this.stopVerifyRetry();
     if (this.flushTimer) clearTimeout(this.flushTimer);
     this.listeners.clear();
     void this.memory.flush();
@@ -159,6 +196,11 @@ export class StoryController {
   /** App 从后台回到前台。awayMs = 离开了多久。 */
   onForeground(awayMs: number): void {
     if (this.disposed) return;
+    // 在后台时系统会掐网络，那段时间的失败不算数：重新开始数，不带着「连不上」回来
+    if (awayMs > 0) {
+      this.pollFailures = 0;
+      if (this.state.unreachable) this.set({ unreachable: false, linkError: null });
+    }
     if (this.streaming) {
       if (awayMs < BACKGROUND_DROP_MS) return; // 短暂切走，连接多半还在
       // 系统多半已经把连接掐了，但不一定通知我们：主动放弃，改成对账
@@ -168,7 +210,7 @@ export class StoryController {
     }
     const k = this.state.phase.kind;
     if (k === 'writing' || k === 'advancing') this.schedulePoll(0);
-    else if (awayMs > 3_000) void this.sync({ quiet: true });
+    else if (awayMs > 3_000 || this.state.loadError) void this.sync({ quiet: !this.state.loadError });
   }
 
   // ── 对账 ────────────────────────────────────────────────────────────────
@@ -186,7 +228,9 @@ export class StoryController {
       ]);
       if (stale()) return;
       this.pollFailures = 0;
-      if (this.state.unreachable) this.set({ unreachable: false });
+      this.verifyFailures = 0;
+      this.stopVerifyRetry();
+      if (this.state.unreachable) this.set({ unreachable: false, linkError: null });
       const input = {
         ctx: this.ctx,
         snapshot: { chapters, pending, live } as Parameters<typeof reconcile>[0]['snapshot'],
@@ -230,12 +274,15 @@ export class StoryController {
       if (this.state.phase.kind === 'choose' && this.state.phase.options.length === 0 && chapters.length > 0) {
         await this.recoverOptions(seq, chapters);
       }
+      this.persistSnapshot();
     } catch (e) {
       if (stale()) return;
       const err = toWriterError(e);
       if (err.kind === 'aborted') return;
-      if (this.state.phase.kind === 'loading') {
+      if (this.state.phase.kind === 'loading' || this.state.verifying) {
+        // 还没对上账：有缓存的内容照常显示，出错只占一行；没缓存才整页报错。过一会儿自动再试
         this.set({ loadError: err });
+        this.scheduleVerifyRetry();
       } else if (!opts.quiet) {
         const copy = describeError(err);
         this.bannerFromSync = true;
@@ -245,7 +292,7 @@ export class StoryController {
       const k = this.state.phase.kind;
       if (k === 'writing' || k === 'advancing') {
         this.pollFailures += 1;
-        if (this.pollFailures >= UNREACHABLE_AFTER && !this.state.unreachable) this.set({ unreachable: true });
+        if (this.pollFailures >= UNREACHABLE_AFTER) this.set({ unreachable: true, linkError: err });
         this.schedulePoll(Math.min(this.pollMs * 2 * Math.max(1, this.pollFailures), MAX_POLL_BACKOFF_MS));
       }
     } finally {
@@ -263,6 +310,7 @@ export class StoryController {
       draft: nextDraft,
       chapters,
       loadError: null,
+      verifying: false,
       runStartedAt: this.memo?.startedAt ?? (phase.kind === 'writing' || phase.kind === 'advancing' ? this.state.runStartedAt : null),
       ...extra,
     });
@@ -281,6 +329,7 @@ export class StoryController {
       if (this.disposed || seq !== this.syncSeq || this.state.phase.kind !== 'choose') return;
       const options = extractOptionsFromRun(run);
       if (options.length > 0) this.set({ phase: { kind: 'choose', options } });
+      this.persistSnapshot();
     } catch {
       /* 找不回来就让读者「换一批」或自己写 */
     }
@@ -299,6 +348,22 @@ export class StoryController {
   private stopPolling(): void {
     if (this.pollTimer) clearTimeout(this.pollTimer);
     this.pollTimer = null;
+  }
+
+  private scheduleVerifyRetry(): void {
+    if (this.disposed) return;
+    this.stopVerifyRetry();
+    this.verifyFailures += 1;
+    const delay = Math.min(VERIFY_RETRY_MS * 2 ** (this.verifyFailures - 1), MAX_VERIFY_RETRY_MS);
+    this.verifyTimer = setTimeout(() => {
+      this.verifyTimer = null;
+      void this.sync({ quiet: true });
+    }, delay);
+  }
+
+  private stopVerifyRetry(): void {
+    if (this.verifyTimer) clearTimeout(this.verifyTimer);
+    this.verifyTimer = null;
   }
 
   private async pollTick(): Promise<void> {
@@ -383,6 +448,7 @@ export class StoryController {
   start(intent: ChapterIntent): void {
     const k = this.state.phase.kind;
     if (k !== 'choose' && k !== 'opening' && k !== 'failed') return;
+    if (this.state.verifying) return; // 显示的是缓存，还没和电脑核对过
     this.dropStream();
     this.stopPolling();
     const now = this.now();
@@ -497,7 +563,7 @@ export class StoryController {
   /** 换一批行动卡。hint = 读者想往哪个方向。 */
   async regenerate(hint: string): Promise<void> {
     const phase = this.state.phase;
-    if (phase.kind !== 'choose' || this.state.regenerating) return;
+    if (phase.kind !== 'choose' || this.state.regenerating || this.state.verifying) return;
     const pov = phase.options.find((o) => o.pov_character)?.pov_character ?? '';
     this.set({ regenerating: true, banner: null });
     try {
@@ -826,6 +892,7 @@ export class StoryController {
     const draft = draftAlreadySaved(this.state.draft, chapters) ? null : this.state.draft;
     this.set({ phase: { kind: 'choose', options }, chapters, draft, intent: null, runStartedAt: null, banner: null });
     this.rememberHints();
+    this.persistSnapshot();
     this.stopPolling();
     if (draft) void this.sync({ quiet: true });
   }

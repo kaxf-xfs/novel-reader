@@ -206,9 +206,11 @@ interface TrackerProps {
   revising?: boolean;
   /** 现在问不到电脑（连着几次轮询都失败）。 */
   offline?: boolean;
+  /** 问不到的原因，一句话（「手机没连上网」「电脑没回应」）。 */
+  offlineReason?: string;
 }
 
-export function Tracker({ stages, current, link, startedAt, draft, revising, offline }: TrackerProps) {
+export function Tracker({ stages, current, link, startedAt, draft, revising, offline, offlineReason }: TrackerProps) {
   const p = usePalette();
   useTicker(true);
   const curIdx = stageIndex(current);
@@ -257,15 +259,27 @@ export function Tracker({ stages, current, link, startedAt, draft, revising, off
         </Text>
         {startedAt !== null && <Text style={[styles.trackTime, { color: p.muted }]}>{formatElapsed(Date.now() - startedAt)}</Text>}
       </View>
-      <Text style={[styles.trackHint, { color: offline || link === 'polling' ? p.warn : p.muted }]}>
-        {offline
-          ? '现在连不上电脑。它多半还在写，连上之后会自动接着显示；也可以在右上角「更多」里放弃这次生成。'
-          : link === 'polling'
-          ? '实时连接断了，电脑那边还在写。写完会自动显示出来。'
-          : '可以锁屏或者切去别处，写完会自动存好，回来就能看到。'}
+      <Text style={[styles.trackHint, { color: offline ? p.warn : p.muted }]}>
+        {trackerHint(link, !!offline, offlineReason, current === 'write')}
       </Text>
     </View>
   );
+}
+
+/**
+ * 进度卡底下那句话。
+ * 切去别的 App 再回来，实时流多半已经被系统掐了（后台没有「从中间接上」的接口），之后改成
+ * 隔几秒问一次进度——这是正常情况，不是出错，不用警示色、不说「断了」。只有连着几次都问不到
+ * 电脑才用警示色，并说清楚是手机没网还是电脑没回应。
+ */
+export function trackerHint(link: Link, offline: boolean, offlineReason: string | undefined, writing: boolean): string {
+  if (offline) {
+    return `${offlineReason ? `${offlineReason.replace(/[。.]$/, '')}。` : '现在连不上电脑。'}电脑那边多半还在写，连上之后会自动接着显示；也可以在右上角「更多」里放弃这次生成。`;
+  }
+  if (link === 'polling') {
+    return writing ? '电脑那边照常在写。这一章写完会整章显示出来，可以先去做别的。' : '电脑那边照常在做，好了会自动显示。';
+  }
+  return '可以锁屏或者切去别处，写完会自动存好，回来就能看到。';
 }
 
 /** 正文末尾的「还在写」标记。 */
@@ -508,42 +522,78 @@ interface OpeningPanelProps {
 
 const PRESET_PREVIEW = 4;
 
+/**
+ * 开篇面板。这本书存着开篇预设时，预设排在最前（新开一档最常见的就是挑一个现成的开头）：
+ * 点一个 → 它立刻变成选中样式、展开全文，「用这个开头写第一章」就在它自己下面，不用滑到底。
+ * 和行动卡同一套「点一下选中、再点按钮开写」的交互；写一章要花一两分钟和钱，不做点了就开写。
+ * 下面是自己写一句的输入框和「写第一章」按钮。
+ */
 export function OpeningPanel({ presets, busy, onStart }: OpeningPanelProps) {
   const p = usePalette();
   const [text, setText] = useState('');
   const [sceneType, setSceneType] = useState<SceneType | undefined>(undefined);
   const [showAll, setShowAll] = useState(false);
+  const [picked, setPicked] = useState<string | null>(null);
   const list = presets ?? [];
-  const shown = showAll ? list : list.slice(0, PRESET_PREVIEW);
+  const pickedIndex = list.findIndex((x) => x.id === picked);
+  // 只多一两条时不折叠（「还有 1 个」不如直接露出来）；选中的那条在折叠区里也要露出来
+  const limit = list.length <= PRESET_PREVIEW + 2 ? list.length : PRESET_PREVIEW;
+  const shown = showAll ? list : list.slice(0, Math.max(limit, pickedIndex + 1));
+  const hasPresets = list.length > 0;
   return (
     <View>
-      <PanelTitle title="从哪里开始" hint="写一句开篇的场面：谁、在哪、正要发生什么。不写也行，让它自己起头。" />
-      <Field value={text} onChangeText={setText} multiline minLines={3} placeholder="比如：雨夜，她敲开了他的门。" maxLength={2000} testID="opening-input" />
-      <View style={styles.chipRow}>
-        {(Object.keys(SCENE_TYPE_LABELS) as SceneType[]).map((t) => (
-          <Chip key={t} label={SCENE_TYPE_LABELS[t]} selected={sceneType === t} onPress={() => setSceneType(sceneType === t ? undefined : t)} />
-        ))}
-      </View>
-      {list.length > 0 && (
-        <View style={styles.presets}>
-          <Text style={[styles.presetsLabel, { color: p.faint }]}>这本书存着的开篇</Text>
-          {shown.map((preset) => (
-            <Tap
-              key={preset.id}
-              scale={1}
-              onPress={() => {
-                setText(preset.content);
-                if (preset.sceneType) setSceneType(preset.sceneType);
-              }}
-              style={[styles.preset, { borderBottomColor: p.hair }]}
-            >
-              {!!preset.group && <Text style={[styles.presetGroup, { color: p.accent }]}>{preset.group}</Text>}
-              <Text style={[styles.presetText, { color: p.text }]} numberOfLines={2}>
-                {preset.content || preset.label}
-              </Text>
-            </Tap>
-          ))}
-          {list.length > PRESET_PREVIEW && !showAll && (
+      {hasPresets && (
+        <View testID="opening-presets">
+          <PanelTitle title="挑一个开头" hint="点一个看全文，定了就从它写第一章。" />
+          <View style={styles.cards}>
+            {shown.map((preset, i) => {
+              const sel = preset.id === picked;
+              const body = preset.content || preset.label;
+              return (
+                <Tap
+                  key={preset.id}
+                  testID={`preset-${i}`}
+                  scale={sel ? 1 : 0.985}
+                  disabled={busy}
+                  disabledOpacity={0.5}
+                  onPress={() => {
+                    animateLayout();
+                    setPicked(sel ? null : preset.id);
+                  }}
+                  accessibilityState={{ selected: sel }}
+                  accessibilityLabel={`开篇：${body}`}
+                  style={[styles.presetCard, { backgroundColor: sel ? p.surfaceRaised : p.surface, borderColor: sel ? p.accent : p.outline }]}
+                >
+                  <View style={styles.cardMetaRow}>
+                    <Text style={[styles.cardMeta, { color: sel ? p.accent : p.muted }]} numberOfLines={1}>
+                      {[preset.group, preset.sceneType && isSceneType(preset.sceneType) ? SCENE_TYPE_LABELS[preset.sceneType] : ''].filter(Boolean).join(' · ') || '开篇'}
+                    </Text>
+                    {sel ? (
+                      <View style={[styles.presetCheck, { backgroundColor: p.accent }]}>
+                        <Icon name="check" size={10} color={p.onAccent} strokeWidth={2.6} />
+                      </View>
+                    ) : (
+                      <Text style={[styles.cardIndex, { color: p.faint }]}>{String(i + 1).padStart(2, '0')}</Text>
+                    )}
+                  </View>
+                  <Text style={[styles.presetText, { color: p.text }]} numberOfLines={sel ? undefined : 2}>
+                    {body}
+                  </Text>
+                  {sel && (
+                    <Button
+                      label="用这个开头写第一章"
+                      icon="pen"
+                      onPress={() => onStart(preset.content || preset.label, preset.sceneType)}
+                      disabled={busy}
+                      style={styles.presetGo}
+                      testID={`preset-${i}-go`}
+                    />
+                  )}
+                </Tap>
+              );
+            })}
+          </View>
+          {list.length > shown.length && (
             <Tap
               onPress={() => {
                 animateLayout();
@@ -551,13 +601,34 @@ export function OpeningPanel({ presets, busy, onStart }: OpeningPanelProps) {
               }}
               style={styles.presetMore}
               scale={1}
+              testID="preset-more"
             >
-              <Text style={[styles.presetMoreText, { color: p.accent }]}>全部 {list.length} 条</Text>
+              <Text style={[styles.presetMoreText, { color: p.accent }]}>还有 {list.length - shown.length} 个开头</Text>
             </Tap>
           )}
         </View>
       )}
-      <Button label="写第一章" icon="pen" onPress={() => onStart(text, sceneType)} disabled={busy} style={styles.openingGo} testID="opening-go" />
+      <View style={hasPresets ? styles.ownWrap : undefined}>
+        <PanelTitle
+          title={hasPresets ? '或者自己写一句' : '从哪里开始'}
+          hint="写一句开篇的场面：谁、在哪、正要发生什么。不写也行，让它自己起头。"
+        />
+        <Field value={text} onChangeText={setText} multiline minLines={3} placeholder="比如：雨夜，她敲开了他的门。" maxLength={2000} testID="opening-input" />
+        <View style={styles.chipRow}>
+          {(Object.keys(SCENE_TYPE_LABELS) as SceneType[]).map((t) => (
+            <Chip key={t} label={SCENE_TYPE_LABELS[t]} selected={sceneType === t} onPress={() => setSceneType(sceneType === t ? undefined : t)} />
+          ))}
+        </View>
+        <Button
+          label={text.trim() ? '按这句写第一章' : '让它自己起头'}
+          icon="pen"
+          kind={hasPresets ? 'secondary' : 'primary'}
+          onPress={() => onStart(text, sceneType)}
+          disabled={busy}
+          style={styles.openingGo}
+          testID="opening-go"
+        />
+      </View>
     </View>
   );
 }
@@ -652,12 +723,12 @@ const styles = StyleSheet.create({
   failedBack: { marginTop: 6 },
 
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 12 },
-  presets: { marginTop: 22 },
-  presetsLabel: { ...type.eyebrow, marginBottom: 4 },
-  preset: { paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth },
-  presetGroup: { fontSize: 11.5, fontWeight: '600', marginBottom: 3 },
-  presetText: { ...type.callout, lineHeight: 21 },
-  presetMore: { minHeight: HIT, justifyContent: 'center' },
+  presetCard: { borderRadius: radius.lg, borderWidth: 1, paddingHorizontal: 16, paddingTop: 12, paddingBottom: 14 },
+  presetCheck: { width: 16, height: 16, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
+  presetText: { ...type.callout, lineHeight: 22, marginTop: 6 },
+  presetGo: { marginTop: 14 },
+  presetMore: { minHeight: HIT, justifyContent: 'center', alignItems: 'center' },
+  ownWrap: { marginTop: 36 },
   presetMoreText: { ...type.footnote, fontWeight: '700' },
   openingGo: { marginTop: 22 },
 });

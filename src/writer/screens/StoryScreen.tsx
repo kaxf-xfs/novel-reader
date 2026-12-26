@@ -24,7 +24,7 @@ import { ConnectionSheet } from '../ConnectionSheet';
 import { Icon } from '../icons';
 import { useIsFocused, useNav } from '../Stack';
 import { insets, motion, paletteFromTheme, radius } from '../theme';
-import { Button, IconButton, NATIVE_DRIVER, NavBar, PaletteProvider, PulseDot, Skeleton, StateView, Tap, usePalette } from '../ui';
+import { Button, IconButton, NATIVE_DRIVER, NavBar, Notice, PaletteProvider, PulseDot, Skeleton, StateView, Tap, usePalette } from '../ui';
 import { useWriter } from '../WriterContext';
 import {
   ActionCards,
@@ -63,14 +63,14 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
   const { settings } = useSettings();
   const rs = useMemo(() => computeReaderStyles(settings), [settings]);
   const palette = useMemo(() => paletteFromTheme(rs.theme), [rs.theme]);
-  const { api, memory, noteResult } = useWriter();
+  const { api, memory, cache, noteResult } = useWriter();
   const nav = useNav();
   const focused = useIsFocused();
 
   const controller = useMemo(
-    () => new StoryController({ api, memory, ctx, names: { novelName, sessionName } }),
+    () => new StoryController({ api, memory, cache, ctx, names: { novelName, sessionName } }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [api, memory, ctx.novelId, ctx.sessionId],
+    [api, memory, cache, ctx.novelId, ctx.sessionId],
   );
   const [state, setState] = useState<StoryState>(() => controller.getState());
 
@@ -103,8 +103,8 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
   // 连接状态顺手同步给首页的小圆点
   useEffect(() => {
     if (state.loadError) noteResult(state.loadError);
-    else if (state.phase.kind !== 'loading') noteResult();
-  }, [state.loadError, state.phase.kind, noteResult]);
+    else if (state.phase.kind !== 'loading' && !state.verifying) noteResult();
+  }, [state.loadError, state.phase.kind, state.verifying, noteResult]);
 
   const { phase, chapters, draft, intent, banner } = state;
 
@@ -118,7 +118,8 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
   const pinFirst = useRef(false);
 
   useEffect(() => {
-    if (phase.kind === 'loading') return;
+    // 有缓存的章节就先按它排（还在和电脑核对也一样），没有才等
+    if (phase.kind === 'loading' && chapters.length === 0) return;
     if (decided.current) {
       // 空存档写出了第一章：从它排起并钉住，之后再写新章时它不会从列表顶上消失
       if (pinFirst.current && chapters.length > 0) {
@@ -261,18 +262,31 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
   );
 
   // ── 开篇用的预设 ────────────────────────────────────────────────────────
+  // 空存档（新开的那种）一进来就去取，不等对账做完；先用缓存里上次取到的
   const [presets, setPresets] = useState<ActionPreset[] | null>(null);
+  const wantPresets = phase.kind === 'opening' || (phase.kind === 'loading' && chapters.length === 0);
+  const presetsAsked = useRef(false);
   useEffect(() => {
-    if (phase.kind !== 'opening' || presets !== null) return;
+    if (!wantPresets || presetsAsked.current) return;
+    presetsAsked.current = true;
     let cancelled = false;
+    let fresh = false;
+    void cache.getPresets(ctx.novelId).then((c) => {
+      if (!cancelled && !fresh && c && c.items.length > 0) setPresets(c.items);
+    });
     api
       .listPresets(ctx.novelId)
-      .then((list) => !cancelled && setPresets(list))
-      .catch(() => !cancelled && setPresets([]));
+      .then((list) => {
+        fresh = true;
+        if (cancelled) return;
+        setPresets(list);
+        void cache.setPresets(ctx.novelId, list);
+      })
+      .catch(() => !cancelled && setPresets((prev) => prev ?? []));
     return () => {
       cancelled = true;
     };
-  }, [phase.kind, presets, api, ctx.novelId]);
+  }, [wantPresets, api, cache, ctx.novelId]);
 
   // ── 动作 ────────────────────────────────────────────────────────────────
   const startFromCard = (opt: ActionOption, continuity: SceneContinuity | undefined) => controller.start(intentFromOption(opt, continuity));
@@ -294,6 +308,7 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
   };
 
   const running = phase.kind === 'writing' || phase.kind === 'advancing';
+  const offlineReason = state.linkError ? describeError(state.linkError).title : undefined;
   const draftChars = useMemo(() => countChars(draftText), [draftText]);
 
   // ── 导航栏副标题：读到哪 / 正在干什么 ───────────────────────────────────
@@ -319,7 +334,7 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
             <Text style={[styles.openingNovel, { color: palette.heading, fontFamily: rs.heading.fontFamily }]}>{novelName}</Text>
             <Text style={[styles.openingSave, { color: palette.muted }]}>{sessionName} · 还没有章节</Text>
           </View>
-          <OpeningPanel presets={presets} onStart={startOpening} />
+          <OpeningPanel presets={presets} onStart={startOpening} busy={state.verifying} />
         </FadeIn>
       )}
 
@@ -347,12 +362,12 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
           {state.regenerating ? (
             <CardsSkeleton />
           ) : (
-            <ActionCards options={phase.options} onStart={startFromCard} fontFamily={rs.paragraph.fontFamily} />
+            <ActionCards options={phase.options} onStart={startFromCard} fontFamily={rs.paragraph.fontFamily} disabled={state.verifying} />
           )}
           {!state.regenerating && (
             <View style={styles.altRow}>
-              <Button label="自己写一句" kind="secondary" size="md" icon="pen" onPress={() => setCompose('custom')} style={styles.flex} testID="alt-custom" />
-              <Button label="顺着写" kind="secondary" size="md" icon="arrowDown" onPress={() => setCompose('continue')} style={styles.flex} testID="alt-continue" />
+              <Button label="自己写一句" kind="secondary" size="md" icon="pen" onPress={() => setCompose('custom')} disabled={state.verifying} style={styles.flex} testID="alt-custom" />
+              <Button label="顺着写" kind="secondary" size="md" icon="arrowDown" onPress={() => setCompose('continue')} disabled={state.verifying} style={styles.flex} testID="alt-continue" />
             </View>
           )}
           {phase.options.length === 0 && !state.regenerating && (
@@ -362,7 +377,7 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
       )}
 
       {phase.kind === 'writing' && draftChars > 0 && (
-        <WritingTail label={state.unreachable ? '现在连不上电脑，连上后接着显示' : phase.stage === 'check' ? '写完了，正在通读一遍…' : phase.link === 'polling' ? '电脑那边还在写…' : '还在写…'} />
+        <WritingTail label={state.unreachable ? '现在问不到电脑，连上后接着显示' : phase.stage === 'check' ? '写完了，正在通读一遍…' : phase.link === 'polling' ? '电脑那边还在写，写完整章显示' : '还在写…'} />
       )}
 
       {phase.kind === 'review' && (
@@ -384,7 +399,7 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
         <FadeIn id="advancing">
           <EndMark />
           <PanelTitle title="正在准备接下来的走向" hint="先把这一章发生的事记下来，再想几种往下走的可能。" />
-          <Tracker stages={['memory', 'cards']} current={phase.stage} link={phase.link} startedAt={state.runStartedAt} offline={state.unreachable} />
+          <Tracker stages={['memory', 'cards']} current={phase.stage} link={phase.link} startedAt={state.runStartedAt} offline={state.unreachable} offlineReason={offlineReason} />
         </FadeIn>
       )}
 
@@ -438,8 +453,12 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
       </View>
     ) : null;
 
-  const showInitialSkeleton = phase.kind === 'loading' && !state.loadError;
-  const showLoadError = phase.kind === 'loading' && !!state.loadError;
+  // 有缓存的章节时直接显示章节；什么都没有才用骨架屏 / 整页报错
+  const nothingToShow = phase.kind === 'loading' && chapters.length === 0;
+  // 核对失败的提示浮在底部：给列表末尾多留出它的高度，最后几行不被挡住
+  const verifyFailed = !nothingToShow && (state.verifying || phase.kind === 'loading') && !!state.loadError && !state.syncing;
+  const showInitialSkeleton = nothingToShow && !state.loadError;
+  const showLoadError = nothingToShow && !!state.loadError;
 
   // 浮在底部的小胶囊：读者不在章末时告诉他那边的进展
   const pill =
@@ -482,7 +501,7 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
           />
         )}
 
-        {phase.kind !== 'loading' && (
+        {!nothingToShow && (
           <FlatList
             key={listKey}
             ref={listRef}
@@ -492,13 +511,13 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
               item.kind === 'intent' ? (
                 <IntentLine intent={item.intent} divider={chapterBlocks.length > 0} />
               ) : item.kind === 'tracker' && phase.kind === 'writing' ? (
-                <Tracker stages={['prepare', 'write', 'check']} current={phase.stage} link={phase.link} startedAt={state.runStartedAt} draft={draft} revising={phase.revising} offline={state.unreachable} />
+                <Tracker stages={['prepare', 'write', 'check']} current={phase.stage} link={phase.link} startedAt={state.runStartedAt} draft={draft} revising={phase.revising} offline={state.unreachable} offlineReason={offlineReason} />
               ) : (
                 <StoryBlock item={item} rs={rs} />
               )
             }
             style={restoring && styles.hidden}
-            contentContainerStyle={[styles.content, rs.content]}
+            contentContainerStyle={[styles.content, rs.content, verifyFailed && styles.contentUnderFloat]}
             ListHeaderComponent={header}
             ListFooterComponent={footer}
             onScroll={onScroll}
@@ -520,6 +539,9 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
         )}
 
         {pill && <FloatingPill live={pill.live} text={pill.text} onPress={scrollToEnd} />}
+        {!nothingToShow && (state.verifying || phase.kind === 'loading') && (
+          <VerifyFloat error={state.loadError} syncing={state.syncing} onRetry={() => void controller.sync()} />
+        )}
 
         <TocSheet
           visible={sheet === 'toc'}
@@ -567,6 +589,37 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
   );
 }
 
+/**
+ * 显示着手机上缓存的上次内容、还没和电脑核对完时，浮在屏幕底部的状态（读者停在哪儿都看得见，
+ * 不用滑到章末才知道为什么卡片点不动）。
+ * 核对中：一个小胶囊；核对不上：说清原因，可以手动再试（也会自己隔一会儿再试）。
+ */
+function VerifyFloat({ error, syncing, onRetry }: { error: unknown; syncing: boolean; onRetry: () => void }) {
+  const p = usePalette();
+  if (error && !syncing) {
+    const copy = describeError(error);
+    return (
+      <View style={styles.verifyWrap} pointerEvents="box-none">
+        <Notice
+          tone="warn"
+          title={`${copy.title}，先显示上次的内容`}
+          hint={copy.hint}
+          action={{ label: '再试一次', onPress: onRetry }}
+          style={[styles.verifyNotice, { backgroundColor: p.surfaceRaised, borderColor: p.outline }]}
+        />
+      </View>
+    );
+  }
+  return (
+    <View style={styles.pillWrap} pointerEvents="none" testID="story-verifying">
+      <View style={[styles.pill, { backgroundColor: p.heading }]}>
+        <PulseDot color={p.bg} size={6} />
+        <Text style={[styles.pillText, { color: p.bg }]}>正在和电脑核对最新进度</Text>
+      </View>
+    </View>
+  );
+}
+
 function ReadingSkeleton({ marginH }: { marginH: number }) {
   return (
     <View style={[styles.skeleton, { paddingHorizontal: marginH }]} testID="story-skeleton">
@@ -606,7 +659,17 @@ const styles = StyleSheet.create({
   hidden: { opacity: 0 },
   state: { flex: 1, justifyContent: 'center', paddingBottom: 120 },
   content: { paddingTop: 20, paddingBottom: insets.bottom + 56 },
+  contentUnderFloat: { paddingBottom: insets.bottom + 190 },
   footer: { paddingBottom: 8 },
+  verifyWrap: { position: 'absolute', left: 16, right: 16, bottom: insets.bottom + 10 },
+  verifyNotice: {
+    borderWidth: StyleSheet.hairlineWidth,
+    shadowColor: '#000',
+    shadowOpacity: 0.18,
+    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 6,
+  },
   skeleton: { paddingTop: 36 },
 
   openingHead: { marginTop: 12, marginBottom: 30 },

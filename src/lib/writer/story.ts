@@ -391,8 +391,16 @@ export interface StoryState {
   intent: ChapterIntent | null;
   /** 这一轮从什么时候开始的（显示用时）。 */
   runStartedAt: number | null;
-  /** 第一次同步失败且没有任何可显示的内容时的错误；有内容时错误走 banner。 */
+  /**
+   * 还没和后台对上账时的出错原因。没有任何可显示的内容时整页显示它；
+   * 有上次缓存的内容（verifying）时，内容照常显示，它只占一行提示。
+   */
   loadError: unknown | null;
+  /**
+   * 现在显示的是手机上缓存的上次内容，还没和电脑核对过。核对完之前不让发起生成
+   * （缓存里的「等选卡」可能已经过时：电脑上可能已经写了新的一章）。
+   */
+  verifying: boolean;
   /** 正在同步（下拉刷新 / 回到前台）。 */
   syncing: boolean;
   banner: Banner | null;
@@ -402,6 +410,8 @@ export interface StoryState {
   busy: boolean;
   /** 生成中轮询连着几次都连不上电脑（后台多半还在写，只是现在问不到）。 */
   unreachable: boolean;
+  /** 连不上的原因（手机没网 / 电脑没回应），unreachable 时给提示用。 */
+  linkError: unknown | null;
 }
 
 export function initialStoryState(ctx: DataContext): StoryState {
@@ -413,10 +423,12 @@ export function initialStoryState(ctx: DataContext): StoryState {
     intent: null,
     runStartedAt: null,
     loadError: null,
+    verifying: false,
     syncing: false,
     banner: null,
     regenerating: false,
     busy: false,
     unreachable: false,
+    linkError: null,
   };
 }

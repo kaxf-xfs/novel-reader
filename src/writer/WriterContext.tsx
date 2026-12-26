@@ -9,6 +9,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 
 import type { SettingsGateway } from '../lib/settings/store';
 import { WriterApi } from '../lib/writer/api';
+import { WriterCache, memoryCacheFactory, type CacheGatewayFactory } from '../lib/writer/cache';
 import { WriterClient } from '../lib/writer/client';
 import {
   DEFAULT_WRITER_CONFIG,
@@ -26,6 +27,12 @@ export interface WriterServices {
   transport: Transport;
   configGateway: SettingsGateway;
   memoryGateway: SettingsGateway;
+  /** 本地缓存的落盘（不给就只在内存里缓存，重开 App 就没了）。 */
+  cacheGateway?: CacheGatewayFactory;
+  /** 所有地址都不通时查「手机能不能上网」。不给就用同一个传输层去取苹果的连通检查页。 */
+  checkInternet?: () => Promise<boolean>;
+  /** GET 失败重试前等多久（测试里调成 0）。 */
+  retryDelaysMs?: number[];
 }
 
 export type ConnStatus = 'idle' | 'checking' | 'online' | 'offline';
@@ -44,6 +51,7 @@ interface WriterContextValue {
   api: WriterApi;
   client: WriterClient;
   memory: WriterMemory;
+  cache: WriterCache;
   conn: Connection;
   /** 探一次路。返回连没连上。 */
   check: () => Promise<boolean>;
@@ -62,13 +70,20 @@ export function WriterProvider({ services, children }: { services: WriterService
 
   const persistLastGood = useRef((_: WriterServer) => {});
 
-  const { client, api, memory } = useMemo(() => {
+  const { client, api, memory, cache } = useMemo(() => {
     const c = new WriterClient({
       transport: services.transport,
       getConfig: () => configRef.current,
       onServerResolved: (s) => persistLastGood.current(s),
+      checkInternet: services.checkInternet ?? WriterClient.internetChecker(services.transport),
+      retryDelaysMs: services.retryDelaysMs,
     });
-    return { client: c, api: new WriterApi(c), memory: new WriterMemory(services.memoryGateway) };
+    return {
+      client: c,
+      api: new WriterApi(c),
+      memory: new WriterMemory(services.memoryGateway),
+      cache: new WriterCache(services.cacheGateway ?? memoryCacheFactory()),
+    };
   }, [services]);
 
   persistLastGood.current = (server) => {
@@ -137,8 +152,8 @@ export function WriterProvider({ services, children }: { services: WriterService
   );
 
   const value = useMemo(
-    () => ({ config, ready, setConfig, api, client, memory, conn, check, noteResult }),
-    [config, ready, setConfig, api, client, memory, conn, check, noteResult],
+    () => ({ config, ready, setConfig, api, client, memory, cache, conn, check, noteResult }),
+    [config, ready, setConfig, api, client, memory, cache, conn, check, noteResult],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
