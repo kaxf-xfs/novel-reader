@@ -19,7 +19,10 @@ node scripts/roleplay-eval/run.mjs chat-after --at "第二集 帝都篇 第一�
 node scripts/roleplay-eval/run.mjs chat-after --dossier-only --store 新标签   # 只立小传
 node scripts/roleplay-eval/run.mjs story-foot --ideas         # 顺带出几个由头灵感
 node scripts/roleplay-eval/run.mjs cost                       # 累计花了多少
+node scripts/roleplay-eval/cards-retest.mjs 标签 v3-1-story-threat-fine.requests.json   # 只重发出卡（见下）
 ```
+
+- 只改了出卡提示词：`cards-retest.mjs` 把 `out/` 里存下的出卡请求原样重发，只换成现在的出卡提示词，正文、小传都和当时一样。一次约 $0.005，产出 `out/cards-retest-<标签>.md`，花费记进同一本账。
 
 - `--quality fast|fine`：文笔档（对话默认快、番外默认精），和 App 里的开关是同一个。
 - `--store 标签`：小传存在 `out/store/<标签>/`，同一个标签下重跑不用重立。改了立传提示词就换个标签，或加 `--fresh`。
@@ -60,3 +63,5 @@ node scripts/roleplay-eval/run.mjs cost                       # 累计花了多�
 | 行动卡 | Pro，不思考（12-27 起，之前 Flash） | 约 5–10 秒 | 约 $0.002 |
 
 改 `engine.ts` 的 `resolveModel` 或 `prompts.ts` 之后，至少把 `chat-after` 和 `story-foot` 各跑一遍再读一遍。
+
+**比新旧提示词，要同一份小传、同一时间各跑几次。** 同一个场景跑三次，结果能从「当场翻脸」到「当场松口」（`story-threat`），玩脚第一段的本名从 2 处到 46 处；小传换一份（立传提示词升版、换 `--store`）也会带偏。12-27 第四轮：上一轮提示词在旧小传上 4 次拒 2 次，换到新小传上和新提示词一起跑，3 次全从——差别多半出在小传和波动，不在提示词。只拿上一轮报告里的数字比，会得出错的结论。

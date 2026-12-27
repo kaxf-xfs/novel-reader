@@ -96,7 +96,7 @@ describe('chatSystem', () => {
     };
     const turns = [turn('user', '你好'), turn('assistant', '“呆子，”阿岚笑道，“我在这。”'), turn('user', '再说一遍')];
     const nudge = chatMessages(rareCtx, turns).at(-1)!.content;
-    expect(nudge).toContain('「呆子」在原文里只出现过一两回，这一场阿岚已经说过了，这一回不再说');
+    expect(nudge).toContain('「呆子」在原文里只出现过一两回，这一场阿岚已经说过了，这一回阿岚嘴里不再出现，自称和叫人换回原文里常用的');
     expect(nudge).not.toContain('「我」');
     expect(chatMessages(rareCtx, [turn('user', '你好')]).at(-1)!.content).not.toContain('呆子');
   });
@@ -252,6 +252,24 @@ describe('storyMessages', () => {
     expect(sys).not.toMatch(/(^|\n)\s*(\d+[.、)]|[-*•])\s/);
   });
 
+  it('松口别太容易：看的是怎么发生不是一定发生；还有路就照那条路走，读者那边怎么还手留给读者；护栏不动', () => {
+    const sys = storySystem(ctx);
+    expect(sys).toContain('读者想看的是这件事怎么发生，不是它一定发生');
+    expect(storyNudge()).toContain('它怎么发生、对方怎么挡怎么接，都在里面');
+    expect(storyNudge()).toContain('算下来还有一条路可走，就不松口，照那条路走');
+    expect(storyNudge()).toContain('回绝、反咬、走开的，就停在对方这一下，读者代入的人怎么还手、随后怎样，都留给读者');
+    expect(sys).toContain('顺理成章该成的照常成');
+    expect(sys).toContain('严禁以任何理由淡化、略写、暗场带过或提前收场');
+  });
+
+  it('不带色的一句：色当看点真在场（对方的样子、自己身子的反应），回绝走开的停在对方这一下', () => {
+    const sys = storySystem(ctx);
+    expect(sys).toContain('阿岚的样子和身子，挨近时的触感和气味');
+    expect(sys).toContain('自己身子起的反应');
+    expect(sys).toContain('不硬往床上拐');
+    expect(storyNudge()).not.toContain('写到这一下就停');
+  });
+
   it('番外里读者代入的人带全版小传（含身子与情事：动手的一方怎么哄、怎么弄）', () => {
     expect(storySystem(ctx)).toContain('【石九】\n〔性情〕石九要强\n〔身子与情事〕石九怕痒');
   });
@@ -276,6 +294,18 @@ describe('行动卡', () => {
     expect(system.content).toContain('阿岚要是没答应、翻了脸');
     expect(system.content).toContain('不必每一个都直奔床上');
     expect(system.content).toContain('大半的走向要让接下来更色、更出格、更有看头');
+  });
+
+  it('cardsMessages：想好对方会怎么挡、什么能让对方松口；卡里不写死对方的反应；悬着的事不编下文', () => {
+    const turns = [turn('user', '夜里，帐中', { kind: 'premise' }), turn('assistant', '刚写完的正文', { kind: 'prose' })];
+    const [system] = cardsMessages(ctx, turns);
+    expect(system.content).toContain('手里握着什么、会怎么挡');
+    expect(system.content).toContain('什么才真能让阿岚松口');
+    expect(system.content).toContain('写到起手的这一下为止，句子停在石九的动作或者局面上出的事上');
+    expect(system.content).toContain('"desc":"说明，写到起手为止"');
+    expect(system.content).toContain('阿岚在里面只是被做的那一方：阿岚跟着怎么应——动作、神情、心思、肯不肯、成没成——标题和说明里都不写');
+    expect(system.content).toContain('小传里正悬着、还没有下文的事也不替它编下文');
+    expect(premiseIdeasMessages(ctx)[0].content).toContain('小传里正悬着、还没有下文的事也不替它编下文');
   });
 
   it('parseCards：认代码围栏和前后的闲话；坏的卡跳过；整个坏了返回空', () => {

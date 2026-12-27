@@ -41,6 +41,9 @@ describe('dossierMessages', () => {
     // 称呼只在一处写、写明出现过几回（免得〔说话〕把偶尔一回写成口头禅）；不用原文里没有的现代说法
     expect(system.content).toContain('怎么叫人、怎么自称不在这一节写，只写在【称呼】里');
     expect(system.content).toContain('原文里出现过几回');
+    // 口头上换着用的自称（只用过一回的）也列出来，代码才数得到、对话才管得住
+    expect(system.content).toContain('口头上换着用的自称都算，只用过一回的也写上');
+    expect(DOSSIER_PROMPT_VERSION).toBe('rp-d4');
     expect(system.content).toContain('原文里没有的现代说法不拿来概括');
     // 情色护栏不动
     expect(system.content).toContain('不换成含蓄的说法，不略过');
