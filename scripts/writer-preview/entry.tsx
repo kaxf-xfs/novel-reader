@@ -268,6 +268,13 @@ async function runActions(backend: MockBackend): Promise<void> {
     else if (verb === 'top') {
       const el = await waitFor(arg || 'story-list');
       if (el) el.scrollTop = 0;
+    } else if (verb === 'pos') {
+      // 滚到指定像素（pos:2200）；看「读到一半」这类中间状态用（虚拟列表滚完内容高度会变，滚一次再看结果）
+      const el = await waitFor('story-list');
+      if (el) {
+        el.scrollTop = Number(arg) || 0;
+        await wait(700);
+      }
     }
     await wait(60);
   }

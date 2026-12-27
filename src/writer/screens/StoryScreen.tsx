@@ -6,11 +6,12 @@
  * 转圈的遮罩，字一边写一边就能读。
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, AppState, Easing, FlatList, Pressable, StyleSheet, Text, View, type NativeScrollEvent, type NativeSyntheticEvent, type ViewToken } from 'react-native';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Animated, AppState, Easing, FlatList, Pressable, StyleSheet, Text, View, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, type StyleProp, type ViewStyle, type ViewToken } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 
 import { computeReaderStyles } from '../../lib/settings/styles';
+import { chapterReadPercent, groupKeyOf, storyGroups, type StoryGroup } from '../../lib/writer/chapterProgress';
 import { describeError } from '../../lib/writer/errors';
 import { formatCharCount } from '../../lib/writer/format';
 import { countChars } from '../../lib/writer/markdown';
@@ -51,6 +52,17 @@ interface StoryScreenProps {
   sessionName: string;
 }
 
+/** 包在每个列表项外面量位置的那层 View（FlatList 的 CellRendererComponent）。 */
+interface CellWrapProps {
+  item: StoryItem;
+  style?: StyleProp<ViewStyle>;
+  children?: ReactNode;
+  onLayout?: (e: LayoutChangeEvent) => void;
+  // FlatList 系（VirtualizedList）默认的单元格 View 会收到它；View 的类型里没写，运行时照传
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  onFocusCapture?: (e: any) => void;
+}
+
 type SheetName = 'more' | 'toc' | 'typography' | 'connection' | null;
 
 /** 一个浮层关掉到下一个打开之间留的时间：等关闭动画走完，避免两个原生 Modal 叠在一起。 */
@@ -65,6 +77,54 @@ const LAND_SETTLE_MS = 120;
 const FOLLOW_WINDOW_MS = 8_000;
 /** 底栏的高度（含底部安全区）：浮在底部的胶囊要让开它。 */
 const BAR_H = 8 + 44 + insets.bottom - 4;
+
+const EMPTY_ITEMS: StoryItem[] = [];
+
+/** 段落里的字数（和 countChars 同一套：只数汉字、英文字母和数字）。 */
+function paraChars(it: StoryItem): number {
+  if (it.kind !== 'para') return 0;
+  let n = 0;
+  for (const s of it.spans) n += countChars(s.text);
+  return n;
+}
+
+/**
+ * 下一章还没排出来量不到「下一章章名在哪」时（读前文的长章、或者写着下一章时回看上一章），
+ * 用本章已经量到位置的段落算出平均「每字多高」，再乘全章字数，估这一章正文有多高。
+ * 只是过渡：量到下一章章名或本章最后一个段落之后，computeProgress 会用精确位置取代它。
+ */
+function estimateBodyHeight(items: StoryItem[], geom: Map<string, { y: number; h: number }>): number | null {
+  let headH = 0;
+  let measuredH = 0;
+  let measuredChars = 0;
+  let totalChars = 0;
+  let rules = 0;
+  let ruleMeasured = 0;
+  let ruleSumH = 0;
+  for (const it of items) {
+    const box = geom.get(it.key);
+    if (it.kind === 'head') {
+      if (box) headH = box.h;
+    } else if (it.kind === 'para') {
+      const w = paraChars(it);
+      totalChars += w;
+      if (box && w > 0) {
+        measuredH += box.h;
+        measuredChars += w;
+      }
+    } else if (it.kind === 'rule') {
+      rules += 1;
+      if (box) {
+        ruleSumH += box.h;
+        ruleMeasured += 1;
+      }
+    }
+  }
+  if (!(measuredChars > 0) || !(totalChars > 0)) return null;
+  const density = measuredH / measuredChars;
+  const avgRuleH = ruleMeasured > 0 ? ruleSumH / ruleMeasured : 0;
+  return headH + totalChars * density + rules * avgRuleH;
+}
 
 export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
   const { settings } = useSettings();
@@ -202,6 +262,20 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chapterBlocks, draftBlocks, showIntent, intent, draftNumber]);
 
+  // 按章分组：顶栏的「本章字数 / 已读进度」都按屏幕顶上的这一章算
+  const groups = useMemo(() => storyGroups(data), [data]);
+  const groupItems = useMemo(() => {
+    const map = new Map<string, StoryItem[]>();
+    for (const it of data) {
+      const k = groupKeyOf(it.key);
+      if (!k) continue;
+      const arr = map.get(k);
+      if (arr) arr.push(it);
+      else map.set(k, [it]);
+    }
+    return map;
+  }, [data]);
+
   // ── 滚动 ────────────────────────────────────────────────────────────────
   const listRef = useRef<FlatList<StoryItem>>(null);
   const headerH = useRef(0);
@@ -211,6 +285,91 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
   const [nearEnd, setNearEnd] = useState(true);
   const [scrolled, setScrolled] = useState(false);
   const [topChapter, setTopChapter] = useState<number | null>(null);
+  const [topGroup, setTopGroup] = useState<string | null>(null);
+  const activeGroup = useMemo<StoryGroup | null>(() => groups.find((g) => g.key === topGroup) ?? groups[0] ?? null, [groups, topGroup]);
+  const activeItems = activeGroup ? groupItems.get(activeGroup.key) ?? EMPTY_ITEMS : EMPTY_ITEMS;
+
+  // ── 本章阅读进度：量正文范围，按滚动位置算百分比 ────────────────────────
+  // 单元格在列表内容坐标里的 y / 高度（和 FlatList 自己排列表用的是同一套坐标）。
+  const geomRef = useRef<Map<string, { y: number; h: number }>>(new Map());
+  const viewHRef = useRef(0);
+  const padTopRef = useRef(0);
+  const contentH = useRef(0);
+  const footerH = useRef(0);
+  const padBottom = useRef(0);
+  const metaRef = useRef<StoryMetaHandle>(null);
+  const progressLiveRef = useRef<{ groups: StoryGroup[]; active: StoryGroup | null; items: StoryItem[] }>({ groups: [], active: null, items: [] });
+  progressLiveRef.current = { groups, active: activeGroup, items: activeItems };
+
+  const computeProgress = useCallback((): number | null => {
+    const { groups: gs, active, items } = progressLiveRef.current;
+    if (!active) return null;
+    const gi = gs.findIndex((g) => g.key === active.key);
+    if (gi < 0) return null;
+    const geom = geomRef.current;
+    const startBox = geom.get(active.startKey);
+    // 第一组上面只有「上一章」入口（headerH）和列表上留白；量到了就以量到的为准
+    const bodyStart = startBox ? startBox.y : gi === 0 ? headerH.current + padTopRef.current : null;
+    if (bodyStart === null) return null;
+    let bodyEnd: number | null = null;
+    if (gi === gs.length - 1) {
+      // 列表最后一章：章末收尾面板（行动卡 / 进度卡 / 待审面板）不算正文
+      if (contentH.current > 0) bodyEnd = contentH.current - padBottom.current - footerH.current;
+    } else {
+      const nextBox = geom.get(gs[gi + 1].startKey);
+      if (nextBox) bodyEnd = nextBox.y;
+      else {
+        // 下一章还没排出来（长章读前文、或在写下一章时回看上一章）：先看本章最后一个正文块量到了没有，
+        // 还没量到就拿本章已经排出来的段落算平均「每字多高」，估出正文终点；量到之后自动换成精确值
+        const last = items[items.length - 1];
+        const lastBox = last ? geom.get(last.key) : undefined;
+        if (lastBox) bodyEnd = lastBox.y + lastBox.h;
+        else {
+          const estH = estimateBodyHeight(items, geom);
+          if (estH !== null) bodyEnd = bodyStart + estH;
+        }
+      }
+    }
+    if (bodyEnd === null) return null;
+    return chapterReadPercent({ scrollY: yRef.current, viewportH: viewHRef.current, bodyStart, bodyEnd });
+  }, []);
+
+  /** 重算一次并交给顶栏的小组件（只重画那一行，不连带 FlatList 一起重画）。 */
+  const refreshProgress = useCallback(() => {
+    metaRef.current?.setPercent(computeProgress() ?? 0);
+  }, [computeProgress]);
+
+  // 每个列表项外套一层 View 量它在内容里的位置；同时照常调用 FlatList 给的 onLayout，不影响它自己的排版。
+  const recordCell = useCallback(
+    (item: StoryItem, e: LayoutChangeEvent) => {
+      const { y, height } = e.nativeEvent.layout;
+      geomRef.current.set(item.key, { y, h: height });
+      refreshProgress();
+    },
+    [refreshProgress],
+  );
+  const StoryCell = useMemo(() => {
+    return function Cell({ item, style, children, onLayout, onFocusCapture }: CellWrapProps) {
+      return (
+        <View
+          {...(onFocusCapture ? ({ onFocusCapture } as object) : null)}
+          style={style}
+          onLayout={(e) => {
+            recordCell(item, e);
+            onLayout?.(e);
+          }}
+          testID={`story-cell-${item.key}`}
+        >
+          {children}
+        </View>
+      );
+    };
+  }, [recordCell]);
+
+  // 当前章的分组变了（从屏幕顶上滑到下一章）就重算一次
+  useEffect(() => {
+    refreshProgress();
+  }, [activeGroup, refreshProgress]);
 
   const saveSpot = useCallback(() => {
     const first = chapters[startIndex];
@@ -224,14 +383,16 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
       const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
       yRef.current = contentOffset.y;
+      if (layoutMeasurement.height > 0) viewHRef.current = layoutMeasurement.height;
       const near = contentSize.height - (contentOffset.y + layoutMeasurement.height) < NEAR_END_PX;
       setNearEnd((prev) => (prev === near ? prev : near));
       const sc = contentOffset.y > 4;
       setScrolled((prev) => (prev === sc ? prev : sc));
+      refreshProgress();
       if (saveTimer.current) clearTimeout(saveTimer.current);
       saveTimer.current = setTimeout(saveSpot, SPOT_SAVE_MS);
     },
-    [saveSpot],
+    [saveSpot, refreshProgress],
   );
 
   useEffect(
@@ -249,6 +410,8 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
     const m = /^c(\d+)-/.exec(key);
     // 顶上是「走向」这类不属于某一章的项：保持上一次的章号，不让底栏、胶囊闪一下
     if (m) setTopChapter(Number(m[1]));
+    const g = groupKeyOf(key);
+    if (g) setTopGroup((prev) => (prev === g ? prev : g));
   }).current;
   const viewability = useRef({ itemVisiblePercentThreshold: 10 }).current;
 
@@ -266,9 +429,6 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
   // （没排出来的段落高度是估的，滚过去会落偏）。回到末尾时把最新一章整章一次排出来，量好再落下，
   // 期间把列表藏住，读者看不到中间的跳动。
   const endJump = useRef(false);
-  const contentH = useRef(0);
-  const footerH = useRef(0);
-  const padBottom = useRef(0);
   const landTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const landNow = useCallback(() => {
     if (landTimer.current) clearTimeout(landTimer.current);
@@ -311,11 +471,13 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
     headerH.current = 0;
     contentH.current = 0;
     footerH.current = 0;
+    geomRef.current.clear(); // 列表要重排了，旧的位置作废；新的一章从 0% 重新算
     endJump.current = where === 'end';
     if (landTimer.current) clearTimeout(landTimer.current);
     landTimer.current = null;
     setRestoring(where === 'end'); // 跳到章首不用藏；上一次「到章末」还没落下也一并作废
     setTopChapter(null);
+    setTopGroup(null);
     setAnchor(index);
     setListKey((k) => k + 1);
   }, []);
@@ -412,6 +574,23 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
   const offlineReason = state.linkError ? describeError(state.linkError).title : undefined;
   const draftChars = useMemo(() => countChars(draftText), [draftText]);
 
+  // ── 顶栏：本章字数 / 本章阅读进度 ───────────────────────────────────────
+  // 字数用列表里章名行上同一个数（章节 / 正在写的草稿；流式变长时跟着变）
+  const activeChars = useMemo(() => {
+    if (!activeGroup) return null;
+    const head = data.find((it) => it.key === activeGroup.startKey && it.kind === 'head');
+    if (head && head.kind === 'head') return head.chars;
+    if (activeGroup.number !== null) {
+      const saved = chapters.find((c) => c.number === activeGroup.number);
+      if (saved) return countChars(saved.body);
+      if (draft && draftNumber === activeGroup.number) return countChars(draft.text);
+      return 0;
+    }
+    return draft ? countChars(draftText) : 0;
+  }, [activeGroup, data, chapters, draft, draftNumber, draftText]);
+  // 滚动中由 onScroll / onLayout 直接改顶栏那一行的状态（不重画整页）；这里给的是本次渲染时的值
+  const metaPercent = computeProgress() ?? 0;
+
   // ── 导航栏副标题：读到哪 / 正在干什么 ───────────────────────────────────
   const subtitle = useMemo(() => {
     if (phase.kind === 'writing') return phase.revising ? '正在重写这一章' : '正在写下一章';
@@ -431,6 +610,7 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
       testID="story-footer"
       onLayout={(e) => {
         footerH.current = e.nativeEvent.layout.height;
+        refreshProgress();
         landSoon();
       }}
     >
@@ -558,7 +738,12 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
   // 列表顶上：跳到上一章的开头（不在上面拼一章——那样要靠 maintainVisibleContentPosition 稳住位置）
   const header =
     startIndex > 0 ? (
-      <View onLayout={(e) => (headerH.current = e.nativeEvent.layout.height)}>
+      <View
+        onLayout={(e) => {
+          headerH.current = e.nativeEvent.layout.height;
+          refreshProgress();
+        }}
+      >
         <Tap onPress={() => jumpTo(startIndex - 1, 'top')} style={styles.prev} scale={1} testID="prev-chapter">
           <Icon name="arrowUp" size={13} color={palette.muted} />
           <Text style={[styles.prevText, { color: palette.muted }]}>上一章：第 {chapters[startIndex - 1].number} 章</Text>
@@ -596,7 +781,9 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
   const onPill = () => (startIndex === lastIndex && pill?.id === 'float-pill' ? scrollToEnd() : goLatestEnd());
 
   const contentStyle = [styles.content, rs.content, verifyFailed && styles.contentUnderFloat];
-  padBottom.current = Number((StyleSheet.flatten(contentStyle) as { paddingBottom?: number }).paddingBottom ?? 0);
+  const flatContent = StyleSheet.flatten(contentStyle) as { paddingTop?: number; paddingBottom?: number };
+  padTopRef.current = Number(flatContent.paddingTop ?? 0);
+  padBottom.current = Number(flatContent.paddingBottom ?? 0);
   const toggleBar = useCallback(() => setBar((b) => !b), []);
 
   return (
@@ -609,6 +796,7 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
           serif
           onBack={nav.pop}
           bordered={scrolled}
+          meta={activeGroup ? <StoryMeta key={`${listKey}:${activeGroup.key}`} ref={metaRef} chars={activeChars ?? 0} percent={metaPercent} /> : undefined}
           right={
             <>
               <IconButton icon="list" label="目录" onPress={() => setSheet('toc')} disabled={chapters.length === 0} testID="open-toc" />
@@ -636,6 +824,7 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
             ref={listRef}
             data={data}
             keyExtractor={(it) => it.key}
+            CellRendererComponent={StoryCell}
             renderItem={({ item }) =>
               item.kind === 'intent' ? (
                 <IntentLine intent={item.intent} divider={chapterBlocks.length > 0} />
@@ -650,6 +839,10 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
             contentContainerStyle={contentStyle}
             ListHeaderComponent={header}
             ListFooterComponent={footer}
+            onLayout={(e) => {
+              if (e.nativeEvent.layout.height > 0) viewHRef.current = e.nativeEvent.layout.height;
+              refreshProgress();
+            }}
             onScroll={onScroll}
             onScrollBeginDrag={() => {
               // 读者自己动手了：排着的「回到上次位置」「落到末尾」都作废，底栏收起
@@ -668,6 +861,7 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
             windowSize={9}
             onContentSizeChange={(_, h) => {
               contentH.current = h;
+              refreshProgress();
               if (restore.current && h >= restore.current.offset + 200) tryRestore();
               landSoon();
             }}
@@ -787,6 +981,46 @@ function ReadingSkeleton({ marginH }: { marginH: number }) {
   );
 }
 
+export interface StoryMetaHandle {
+  setPercent: (percent: number) => void;
+}
+
+/**
+ * 章节页顶栏下面那一行：左边「本章 N 字」，右边「已读 N%」，底下一条细进度条。
+ * 滚动时父组件通过 ref 只改这一行的状态，不连带正文列表一起重画（不引入滚动卡顿）。
+ */
+const StoryMeta = forwardRef<StoryMetaHandle, { chars: number; percent: number }>(function StoryMeta({ chars, percent }, ref) {
+  const p = usePalette();
+  const [pct, setPct] = useState(percent);
+  const shown = Math.max(0, Math.min(100, Math.round(pct)));
+  // 父组件重画时给的是按最新几何 / 滚动位置算出的值；滚动过程中父组件不重画，靠 ref 直接更新
+  useEffect(() => {
+    setPct(percent);
+  }, [percent]);
+  useImperativeHandle(
+    ref,
+    () => ({
+      setPercent: (v: number) => setPct((prev) => (prev === v ? prev : v)),
+    }),
+    [],
+  );
+  return (
+    <View style={styles.meta} testID="story-meta" accessibilityLabel={`本章 ${formatCharCount(chars)}，已读 ${shown}%`}>
+      <View style={styles.metaRow}>
+        <Text style={[styles.metaText, { color: p.muted }]} testID="story-meta-chars" numberOfLines={1}>
+          本章 {formatCharCount(chars)}
+        </Text>
+        <Text style={[styles.metaText, { color: p.muted }]} testID="story-meta-percent" numberOfLines={1}>
+          已读 {shown}%
+        </Text>
+      </View>
+      <View style={[styles.metaTrack, { backgroundColor: p.hair }]} pointerEvents="none">
+        <View style={[styles.metaFill, { backgroundColor: p.accent, width: `${shown}%` }]} />
+      </View>
+    </View>
+  );
+});
+
 /**
  * 点正文出来的底栏（和阅读页的底栏同一套：目录 · 上一章 · 第几章 · 下一章 · 排版）。
  * 在最新一章时「下一章」换成「到章末」：一步回到行动卡 / 进度卡。
@@ -865,6 +1099,12 @@ const styles = StyleSheet.create({
     elevation: 6,
   },
   skeleton: { paddingTop: 36 },
+
+  meta: { paddingTop: 0, paddingBottom: 6 },
+  metaRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, minHeight: 16, gap: 12 },
+  metaText: { fontSize: 12, lineHeight: 16, fontVariant: ['tabular-nums'] },
+  metaTrack: { height: 2, borderRadius: 1, marginHorizontal: 16, marginTop: 3, overflow: 'hidden' },
+  metaFill: { height: 2, borderRadius: 1 },
 
   openingHead: { marginTop: 12, marginBottom: 30 },
   openingNovel: { fontSize: 28, lineHeight: 38, fontWeight: '600' },

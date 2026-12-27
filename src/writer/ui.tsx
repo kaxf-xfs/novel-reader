@@ -173,30 +173,35 @@ interface NavBarProps {
   subtitle?: string;
   onBack?: () => void;
   right?: ReactNode;
+  /** 标题、副标题下面再加一行窄条（例如章节页的本章字数 / 阅读进度）。 */
+  meta?: ReactNode;
   /** 标题用衬线体（书名）。 */
   serif?: boolean;
   /** 内容滚到导航栏下面时显示底部发丝线。 */
   bordered?: boolean;
 }
 
-export function NavBar({ title, subtitle, onBack, right, serif, bordered }: NavBarProps) {
+export function NavBar({ title, subtitle, onBack, right, meta, serif, bordered }: NavBarProps) {
   const p = usePalette();
   return (
     <View style={[styles.nav, { backgroundColor: p.bg, borderBottomColor: bordered ? p.hair : 'transparent' }]}>
-      <View style={styles.navSide}>{onBack && <IconButton icon="back" onPress={onBack} label="返回" testID="nav-back" />}</View>
-      <View style={styles.navCenter}>
-        {!!title && (
-          <Text style={[styles.navTitle, { color: p.heading }, serif && styles.serif]} numberOfLines={1}>
-            {title}
-          </Text>
-        )}
-        {!!subtitle && (
-          <Text style={[styles.navSubtitle, { color: p.muted }]} numberOfLines={1}>
-            {subtitle}
-          </Text>
-        )}
+      <View style={styles.navRow}>
+        <View style={styles.navSide}>{onBack && <IconButton icon="back" onPress={onBack} label="返回" testID="nav-back" />}</View>
+        <View style={styles.navCenter}>
+          {!!title && (
+            <Text style={[styles.navTitle, { color: p.heading }, serif && styles.serif]} numberOfLines={1}>
+              {title}
+            </Text>
+          )}
+          {!!subtitle && (
+            <Text style={[styles.navSubtitle, { color: p.muted }]} numberOfLines={1}>
+              {subtitle}
+            </Text>
+          )}
+        </View>
+        <View style={[styles.navSide, styles.navRight]}>{right}</View>
       </View>
-      <View style={[styles.navSide, styles.navRight]}>{right}</View>
+      {meta}
     </View>
   );
 }
@@ -550,11 +555,13 @@ const styles = StyleSheet.create({
 
   nav: {
     paddingTop: insets.top,
-    height: insets.top + NAV_HEIGHT,
-    flexDirection: 'row',
-    alignItems: 'center',
     paddingHorizontal: space.sm,
     borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  navRow: {
+    height: NAV_HEIGHT,
+    flexDirection: 'row',
+    alignItems: 'center',
   },
   navSide: { width: 96, flexDirection: 'row', alignItems: 'center' },
   navRight: { justifyContent: 'flex-end' },

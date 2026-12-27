@@ -96,7 +96,32 @@ export function chapterContent(body: string, fallbackTitle: string): ChapterCont
   return { heading: fallbackTitle, blocks };
 }
 
-/** 数字数：去掉空白和 Markdown 符号。 */
+/** 字数里要数的字符：汉字、英文字母和数字（含全角）；空白、标点、Markdown 符号都不算。 */
+function isCountedChar(cp: number): boolean {
+  return (
+    (cp >= 0x30 && cp <= 0x39) || // 0-9
+    (cp >= 0x41 && cp <= 0x5a) || // A-Z
+    (cp >= 0x61 && cp <= 0x7a) || // a-z
+    (cp >= 0xff10 && cp <= 0xff19) || // ０-９
+    (cp >= 0xff21 && cp <= 0xff3a) || // Ａ-Ｚ
+    (cp >= 0xff41 && cp <= 0xff5a) || // ａ-ｚ
+    (cp >= 0x3400 && cp <= 0x4dbf) || // 汉字扩展 A
+    (cp >= 0x4e00 && cp <= 0x9fff) || // 基本汉字
+    (cp >= 0xf900 && cp <= 0xfaff) || // 兼容汉字
+    cp === 0x3007 || // 〇
+    (cp >= 0x20000 && cp <= 0x2ebef) // 汉字扩展 B～F
+  );
+}
+
+/**
+ * 数字数：按中文习惯只数汉字、英文字母和数字，不算空白、标点和 Markdown 符号。
+ * 写作区各处（章名下面那一行、目录、进度卡、章节页顶栏「本章字数」）都用这一个函数，保证同一个数。
+ */
 export function countChars(text: string): number {
-  return (text ?? '').replace(/[\s*#>`_-]/g, '').length;
+  let n = 0;
+  for (const ch of text ?? '') {
+    const cp = ch.codePointAt(0);
+    if (cp !== undefined && isCountedChar(cp)) n += 1;
+  }
+  return n;
 }

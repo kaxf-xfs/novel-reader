@@ -78,6 +78,10 @@ const SHOTS = {
   // 2026-12-26：行动卡上的「修改」入口、点开后的编辑框
   '58-story-card-edit-entry': ['scene=story-choose&theme=dark&do=end', 3500],
   '59-story-card-edit-open': ['scene=story-choose&theme=dark&do=end,click:card-edit-5,wait:600', 4500],
+  // 2026-12-26：章节页顶栏的本章字数、本章阅读进度（长章：顶部 / 读到一半 / 读到底）
+  '60-story-header-top': ['scene=story-choose&theme=dark&long=1&do=top', 4500],
+  '61-story-header-mid': ['scene=story-choose&theme=dark&long=1&do=pos:2200,wait:500', 6000],
+  '62-story-header-bottom': ['scene=story-choose&theme=dark&long=1&do=end', 4500],
 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
