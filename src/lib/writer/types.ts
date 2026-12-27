@@ -185,7 +185,8 @@ export interface StartChapterBody {
     foreshadowing_hint?: string;
     arc_character?: string;
     scene_continuity?: SceneContinuity;
-    mini_plan?: null;
+    /** 普通点卡恒为 null；改过再提交的卡原样带上卡里的 mini_plan（和网页端一致）。 */
+    mini_plan?: unknown;
   } | null;
   novelId: string;
   sessionId: string;

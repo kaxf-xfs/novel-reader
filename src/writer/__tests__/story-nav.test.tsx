@@ -126,6 +126,36 @@ describe('章末往下翻行动卡：页面不许被自动拉回（追加 2）',
     await waitFor(() => expect(spies.end).toHaveBeenCalledTimes(1), LONG);
   });
 
+  it('打开「修改」编辑框、输入、取消、再打开：一次滚动都不调（浮层不碰列表）', async () => {
+    const { services } = setup(2);
+    renderStory(services);
+    await screen.findByTestId('card-0', {}, LONG);
+    const spies = scrollSpies();
+    fireEvent.press(screen.getByTestId('card-edit-0'));
+    fireEvent.changeText(await screen.findByTestId('card-edit-input', {}, LONG), '改过的标题\n\n改过的描述');
+    fireEvent.press(screen.getByTestId('card-edit-cancel'));
+    await waitFor(() => expect(screen.queryByTestId('card-edit-input')).toBeNull(), LONG);
+    fireEvent.press(screen.getByTestId('card-edit-0'));
+    expect(await screen.findByTestId('card-edit-input', {}, LONG)).toBeTruthy();
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 300));
+    });
+    expect(spies.end).not.toHaveBeenCalled();
+    expect(spies.offset).not.toHaveBeenCalled();
+    expect(spies.index).not.toHaveBeenCalled();
+  });
+
+  it('在编辑框里改完提交：和点卡一样开始写，滚到底一次', async () => {
+    const { backend, services } = setup(2);
+    backend.holdBefore('critic');
+    renderStory(services);
+    fireEvent.press(await screen.findByTestId('card-edit-0', {}, LONG));
+    fireEvent.changeText(await screen.findByTestId('card-edit-input', {}, LONG), '夜探书房·改\n\n新描述');
+    const spies = scrollSpies();
+    fireEvent.press(screen.getByTestId('card-edit-submit'));
+    await waitFor(() => expect(spies.end).toHaveBeenCalledTimes(1), LONG);
+  });
+
   it('写的时候：进度卡在正文下面（列表里没有它），正文的 key 从一开始就是存好之后的那一套', async () => {
     const { backend, services } = setup(1);
     const release = backend.holdBefore('critic');

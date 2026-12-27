@@ -14,7 +14,7 @@ import { computeReaderStyles } from '../../lib/settings/styles';
 import { describeError } from '../../lib/writer/errors';
 import { formatCharCount } from '../../lib/writer/format';
 import { countChars } from '../../lib/writer/markdown';
-import { intentFromCustom, intentFromDirectContinue, intentFromOpening, intentFromOption } from '../../lib/writer/options';
+import { intentFromCustom, intentFromDirectContinue, intentFromEditedOption, intentFromOpening, intentFromOption } from '../../lib/writer/options';
 import type { StoryState } from '../../lib/writer/story';
 import { StoryController } from '../../lib/writer/storyController';
 import type { ActionOption, ActionPreset, DataContext, SceneContinuity, SceneType } from '../../lib/writer/types';
@@ -389,7 +389,8 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
   }, [wantPresets, api, cache, ctx.novelId]);
 
   // ── 动作 ────────────────────────────────────────────────────────────────
-  const startFromCard = (opt: ActionOption, continuity: SceneContinuity | undefined) => userStarts(() => controller.start(intentFromOption(opt, continuity)));
+  const startFromCard = (opt: ActionOption, continuity: SceneContinuity | undefined, edited?: boolean) =>
+    userStarts(() => controller.start(edited ? intentFromEditedOption(opt, continuity) : intentFromOption(opt, continuity)));
   const startOpening = (text: string, sceneType: SceneType | undefined) => userStarts(() => controller.start(intentFromOpening(text, sceneType, 'continue')));
 
   const lastScene = useMemo(() => {

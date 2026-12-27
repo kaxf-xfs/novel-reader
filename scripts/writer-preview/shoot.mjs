@@ -75,6 +75,9 @@ const SHOTS = {
   '55-story-toc-jump': ['scene=story-choose&theme=dark&do=click:open-toc,wait:900,click:toc-0,wait:1200', 5500],
   '56-story-back-to-latest': ['scene=story-choose&theme=dark&long=1&do=click:open-toc,wait:900,click:toc-0,wait:1200,click:back-to-latest,wait:2000', 8000],
   '57-story-bar-latest': ['scene=story-choose&theme=paper&do=end,wait:300,click:story-block-c2-3,wait:500', 4500],
+  // 2026-12-26：行动卡上的「修改」入口、点开后的编辑框
+  '58-story-card-edit-entry': ['scene=story-choose&theme=dark&do=end', 3500],
+  '59-story-card-edit-open': ['scene=story-choose&theme=dark&do=end,click:card-edit-5,wait:600', 4500],
 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
