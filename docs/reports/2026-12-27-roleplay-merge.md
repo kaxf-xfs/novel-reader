@@ -136,4 +136,4 @@
 
 ## 10. 12-27 下午：默认改用 DeepSeek Pro
 
-用户 12-27 07:5x 定：「写这种的话，肯定是要用 DeepSeek Pro 啊……跟我们网页版那个一样，这个肯定是必须的」。对话默认从「快」（Flash）改成「精」（DeepSeek Pro），和番外一样。新开一档时的档位提示改成：快＝便宜的 Flash、几秒一条；精＝DeepSeek Pro、跟网页写正文同一个模型。界面里两档都能切；已存的旧偏好（存过的 chatQuality）不强制改。改动：`store.ts` 的 `DEFAULT_PREFS.chatQuality`、`parts.tsx` 的 `QUALITY_COPY`、`RoleplayModal.test.tsx` 里对应那条。tsc 过，全量 jest 122 套件 1452 条过（98 条本来就跳过）。
+用户 12-27 07:5x 定：「写这种的话，肯定是要用 DeepSeek Pro 啊……跟我们网页版那个一样，这个肯定是必须的」。对话默认从「快」（Flash）改成「精」（DeepSeek Pro），和番外一样。新开一档时的档位提示改成：快＝便宜的 Flash、几秒一条；精＝DeepSeek Pro、跟网页写正文同一个模型。界面里两档都能切；已存的旧偏好（存过的 chatQuality）不强制改。同日又按「用 Pro 吧」把行动卡和「帮我想几个由头」也从 Flash（不思考）换成 Pro（不思考），`engine.ts` 的 resolveModel 里 `cards` 分支；这是入戏里最后两处还在用 Flash 的地方。改动：`store.ts` 的 `DEFAULT_PREFS.chatQuality`、`parts.tsx` 的 `QUALITY_COPY`、`RoleplayModal.test.tsx` 里对应那条。tsc 过，全量 jest 122 套件 1452 条过（98 条本来就跳过）。

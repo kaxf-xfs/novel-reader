@@ -24,11 +24,11 @@ describe('resolveModel', () => {
     expect(story.maxTokens).toBeGreaterThanOrEqual(30000);
   });
 
-  it('立传不看文笔档，一律 Pro + 低强度思考；行动卡一律不思考', () => {
+  it('立传不看文笔档，一律 Pro + 低强度思考；行动卡一律 Pro、不思考', () => {
     expect(resolveModel(TEST_CONFIG, 'fast', 'dossier')).toEqual(resolveModel(TEST_CONFIG, 'fine', 'dossier'));
     expect(resolveModel(TEST_CONFIG, 'fast', 'dossier').config.model).toBe(FINE_MODEL);
     const cards = resolveModel(TEST_CONFIG, 'fine', 'cards');
-    expect(cards.config.model).toBe(TEST_CONFIG.model);
+    expect(cards.config.model).toBe(FINE_MODEL);
     expect(cards.extraBody).toEqual({ thinking: { type: 'disabled' } });
   });
 

@@ -40,8 +40,8 @@ export function isDeepSeek(baseUrl: string): boolean {
  *  - 立传：Pro + 低强度思考。约一分钟；不思考的 Flash 只会把原文的词罗列一遍，立不住人。
  *  - 快档：读者配置的模型（默认就是 Flash）+ 思考。Flash 的思考很短，一两秒出第一个字，
  *    但比不思考明显敢写、肯往前走。
- *  - 精档：Pro + 思考（对话低强度、番外高强度）。更像原书的笔调，慢、贵。
- *  - 行动卡 / 由头灵感：短活，不思考。
+ *  - 精档（默认）：Pro + 思考（对话低强度、番外高强度）。更像原书的笔调，慢、贵。
+ *  - 行动卡 / 由头灵感：Pro，不思考（短活，用不着想）。
  * 思考开关是请求体里的 `thinking`；思考的字数算在 max_tokens 里，所以上限给足；思考时不接受 temperature。
  * 别家的服务不认识这些参数：原样用读者配置的模型，不加额外参数。
  */
@@ -51,10 +51,10 @@ export function resolveModel(config: AiConfig, quality: RoleplayQuality, task: R
     const temperature = { chat: 1.0, story: 1.0, dossier: 0.3, cards: 1.0 }[task];
     return { config, extraBody: {}, maxTokens, temperature, thinking: false };
   }
-  if (task === 'cards') {
-    return { config, extraBody: { thinking: { type: 'disabled' } }, maxTokens: 1200, temperature: 1.0, thinking: false };
-  }
   const pro = { ...config, model: FINE_MODEL };
+  if (task === 'cards') {
+    return { config: pro, extraBody: { thinking: { type: 'disabled' } }, maxTokens: 1200, temperature: 1.0, thinking: false };
+  }
   if (task === 'dossier') {
     return { config: pro, extraBody: { thinking: { type: 'enabled' }, reasoning_effort: 'low' }, maxTokens: 20000, thinking: true };
   }

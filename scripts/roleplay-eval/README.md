@@ -54,6 +54,6 @@ node scripts/roleplay-eval/run.mjs cost                       # 累计花了多�
 | 对话 · 精 | Pro + 低强度思考 | 5–18 秒出字 | 约 $0.002 |
 | 番外 · 快 | Flash + 思考 | 约 40 秒一段 | 约 $0.002 |
 | 番外 · 精 | Pro + 高强度思考 | 60–100 秒一段 | 约 $0.01 |
-| 行动卡 | Flash，不思考 | 5 秒 | 约 $0.0007 |
+| 行动卡 | Pro，不思考（12-27 起，之前 Flash） | 约 5–10 秒 | 约 $0.002 |
 
 改 `engine.ts` 的 `resolveModel` 或 `prompts.ts` 之后，至少把 `chat-after` 和 `story-foot` 各跑一遍再读一遍。
