@@ -159,6 +159,19 @@ describe('行动卡', () => {
     expect(parseCards('{"cards":"x"}')).toEqual({ cards: [], summary: '' });
   });
 
+  it('parseCards：字符串里夹了没转义的引号（不是合法 JSON）也能把卡取出来', () => {
+    const raw =
+      '{\n  "summary": "她叫了一声"哥"，停在榻边。",\n  "cards": [\n    {"title": "阿岚说"过来"", "desc": "她招了招手。\\n火还没灭。"},\n    {"title": "石九添柴", "description": "夜还长"}\n  ]\n}';
+    expect(() => JSON.parse(raw)).toThrow();
+    expect(parseCards(raw)).toEqual({
+      summary: '她叫了一声"哥"，停在榻边。',
+      cards: [
+        { title: '阿岚说"过来"', desc: '她招了招手。 火还没灭。' },
+        { title: '石九添柴', desc: '夜还长' },
+      ],
+    });
+  });
+
   it('cardToStep：标题 + 说明拼成一句下一步', () => {
     expect(cardToStep({ title: '阿岚去了河边。', desc: '天刚亮。' })).toBe('阿岚去了河边。天刚亮。');
     expect(cardToStep({ title: '阿岚去了河边', desc: '' })).toBe('阿岚去了河边');

@@ -98,7 +98,8 @@ const SCENARIOS: Record<string, Scenario> = {
     },
     inputs: [
       '石猛半夜起来解手，无意中撞见叶天龙把柳琴儿送回她帐里，这才知道两人的私情。回帐后他发现叶天龙的铺盖底下藏着柳琴儿穿过的贴身衣物——肚兜、亵裤、袜子，还带着她的味道。趁叶天龙不在，他把那些东西翻了出来。',
-      '@card:1',
+      // 第二步不点卡，自己写一句（也顺带测「自己写下一步」这条路）：让两个人当面碰上，看她对一个陌生小兵是什么样。
+      '第二天午后，柳琴儿换了干净衣裳，红着脸到皮帐来找叶天龙，想取回落在他那里的贴身衣物。叶天龙不在，帐里只有石猛，那几件东西就压在他手边。',
     ],
     forbidden: UNREAD,
   },
@@ -210,6 +211,12 @@ function meteredFetch(log: Usage[], requests: { label: string; body: unknown }[]
   return f as typeof fetch;
 }
 
+/** 记账：写之前重读一次，几个场景并着跑时不会互相盖掉。 */
+function appendLedger(ledgerPath: string, usage: Usage[]): void {
+  const current: Usage[] = existsSync(ledgerPath) ? (JSON.parse(readFileSync(ledgerPath, 'utf8')) as Usage[]) : [];
+  writeFileSync(ledgerPath, JSON.stringify([...current, ...usage]));
+}
+
 // ── 主流程 ────────────────────────────────────────────────────────────────
 
 function arg(argv: string[], name: string): string | undefined {
@@ -251,6 +258,12 @@ export async function main(argv: string[], env: { here: string; outDir: string }
   const storeTag = arg(argv, 'store') ?? 'default';
 
   const { book, chapters, fs } = loadBook(bookFile);
+  // --at "章名里的几个字:段号"：换一个阅读位置跑同一个场景（看小传会不会跟着进度重立）。
+  const atArg = arg(argv, 'at');
+  if (atArg) {
+    const cut = atArg.lastIndexOf(':');
+    sc.at = { chapter: cut > 0 ? atArg.slice(0, cut) : atArg, block: cut > 0 ? Number(atArg.slice(cut + 1)) || 0 : 0 };
+  }
   const pos = findPos(chapters, sc.at);
   const config: AiConfig = { ...DEFAULT_AI_CONFIG, apiKey: loadKey(), enabled: true, consentAt: 1 };
   console.log(`场景 ${name} | 文笔档 ${quality} | 《${book.title}》${chapters.length} 章 | 读到 ${chapters[pos.chapterIdx].title} 第 ${pos.blockIdx} 段 | key 已读取`);
@@ -295,7 +308,7 @@ export async function main(argv: string[], env: { here: string; outDir: string }
     if (ctx.personaDossier) md.push(`## 人物小传：${ctx.personaDossier.name}`, '', dossierText(ctx.personaDossier), '');
     await new Promise((r) => setTimeout(r, 300));
     for (const u of usage) console.log(`  ${u.model} 入 ${u.hit + u.miss} 出 ${u.out}（思考 ${u.reasoning}） ${(u.ms / 1000).toFixed(1)}s $${u.usd.toFixed(4)}`);
-    writeFileSync(ledgerPath, JSON.stringify([...ledger, ...usage]));
+    appendLedger(ledgerPath, usage);
     writeFileSync(path.join(env.outDir, `${tag}-dossier.md`), md.join('\n'));
     return;
   }
@@ -371,7 +384,7 @@ export async function main(argv: string[], env: { here: string; outDir: string }
   for (const u of usage) console.log(`  ${u.label.padEnd(10)} ${u.model.padEnd(16)} 入 ${u.hit + u.miss}（命中 ${u.hit}） 出 ${u.out}（思考 ${u.reasoning}） ${(u.ms / 1000).toFixed(1)}s $${u.usd.toFixed(4)}`);
   console.log(`本次 ${usage.length} 次请求，约 $${usd.toFixed(4)}`);
   md.push(`本次 ${usage.length} 次请求，约 $${usd.toFixed(4)}。`, '');
-  writeFileSync(ledgerPath, JSON.stringify([...ledger, ...usage]));
+  appendLedger(ledgerPath, usage);
 
   const outFile = path.join(env.outDir, `${tag}-${name}-${quality}.md`);
   writeFileSync(outFile, md.join('\n'));
