@@ -1,5 +1,5 @@
 import {
-  DOSSIER_PROMPT_VERSION, assembleDossier, dossierMessages, dossierText, isDossierStale, parseDossierSections, pickDossier, sanitizeDossiers,
+  DOSSIER_PROMPT_VERSION, annotateTermCounts, assembleDossier, dossierMessages, dossierText, isDossierStale, parseDossierSections, pickDossier, sanitizeDossiers,
   upsertDossier, verifyQuotes, type Dossier,
 } from '../dossier';
 import type { PassageRun } from '../passages';
@@ -38,6 +38,10 @@ describe('dossierMessages', () => {
     expect(system.content).toContain('同一件事整份小传里只完整讲一遍');
     expect(system.content).toContain('照原文里是谁说出口的来记');
     expect(system.content).toContain('拿不准的直接写拿不准');
+    // 称呼只在一处写、写明出现过几回（免得〔说话〕把偶尔一回写成口头禅）；不用原文里没有的现代说法
+    expect(system.content).toContain('怎么叫人、怎么自称不在这一节写，只写在【称呼】里');
+    expect(system.content).toContain('原文里出现过几回');
+    expect(system.content).toContain('原文里没有的现代说法不拿来概括');
     // 情色护栏不动
     expect(system.content).toContain('不换成含蓄的说法，不略过');
   });
@@ -91,6 +95,25 @@ describe('assembleDossier', () => {
 
   it('立不住两节：当作没写成', () => {
     expect(assembleDossier({ raw: '【性情】要强', name: '阿岚', focus: '', at: { chapterIdx: 0, blockIdx: 0 }, runs, partial: false, model: 'm', now: 1 })).toBeNull();
+  });
+});
+
+describe('annotateTermCounts（说话、称呼里的叫法按原文数一遍）', () => {
+  const src = '“小妹的屁股可娇嫩的紧呢！”\n“哥，太美了。”\n“哥，好痒。”\n傻丫头，你身上哪里有脏的地方';
+  it('引号里的短说法标上原文里出现几回；没有的标原文里没有；同一个只标第一次', () => {
+    expect(annotateTermCounts('口头话是“哥”和“小妹”，叫她「傻丫头」，自称“老子”。又说“小妹”。', src)).toBe(
+      '口头话是“哥”和“小妹”（原文 1 回），叫她「傻丫头」（原文 1 回），自称“老子”（原文里没有）。又说“小妹”。',
+    );
+  });
+  it('整句引语不标；已经标过的不重复标', () => {
+    expect(annotateTermCounts('说过“哥，太美了”。', src)).toBe('说过“哥，太美了”。');
+    const once = annotateTermCounts('「小妹」', src);
+    expect(annotateTermCounts(once, src)).toBe(once);
+  });
+  it('assembleDossier 会给〔称呼〕标上数', () => {
+    const raw = '【性情】要强\n【称呼】阿岚自称“阿岚”，叫人“喂喂”。';
+    const d = assembleDossier({ raw, name: '阿岚', focus: '', at: { chapterIdx: 0, blockIdx: 1 }, runs, partial: false, model: 'm', now: 1 });
+    expect(d?.sections['称呼']).toBe('阿岚自称“阿岚”（原文 1 回），叫人“喂喂”（原文里没有）。');
   });
 });
 

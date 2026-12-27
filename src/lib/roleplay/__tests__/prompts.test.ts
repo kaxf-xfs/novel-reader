@@ -75,6 +75,30 @@ describe('chatSystem', () => {
     expect(sys).toContain('闲话就短，可也不是素的');
     expect(sys).toContain('两边对不上时信原文');
     expect(sys).toContain('只出现过一两回的');
+    expect(sys).toContain('一场里至多带出一回');
+    expect(chatNudge(ctx)).toContain('叫人和自称照原文里的分量');
+  });
+
+  it('读者的话多是语音转写：照意思懂、不纠正；叙述不用「你」；时间地点照情境；要做的事真做起来', () => {
+    expect(sys).toContain('同音错字');
+    expect(sys).toContain('不挑字眼、不纠正，也不因此答偏');
+    expect(sys).toContain('「你」只出现在引号里的话中');
+    expect(sys).toContain('离书里那些事过去了多久');
+    expect(chatNudge(ctx)).toContain('篇幅大半花在做的过程和阿岚的滋味上');
+    expect(chatNudge(ctx)).toContain('写长写足');
+    expect(chatNudge(ctx)).toContain('不照前几回的长短');
+  });
+
+  it('原文只出现一两回的叫法：这一场说过一回以后，落笔提醒点名不再说；没说过不点名', () => {
+    const rareCtx: PromptContext = {
+      ...ctx,
+      target: { ...ctx.target, sections: { ...ctx.target.sections, 称呼: '叫石九“呆子”（原文 1 回），自称“我”（原文 30 回）。' } },
+    };
+    const turns = [turn('user', '你好'), turn('assistant', '“呆子，”阿岚笑道，“我在这。”'), turn('user', '再说一遍')];
+    const nudge = chatMessages(rareCtx, turns).at(-1)!.content;
+    expect(nudge).toContain('「呆子」在原文里只出现过一两回，这一场阿岚已经说过了，这一回不再说');
+    expect(nudge).not.toContain('「我」');
+    expect(chatMessages(rareCtx, [turn('user', '你好')]).at(-1)!.content).not.toContain('呆子');
   });
 
   it('代词不写死：对方、读者代入的人都用名字叫（换成男对方、女读者也成立）', () => {
@@ -205,6 +229,29 @@ describe('storyMessages', () => {
     expect(sys).toContain('上了头要激烈');
   });
 
+  it('番外里对方有主观能动性：读者的话是打算不是结果，不预设松口，也不逢事就拧；护栏不动', () => {
+    const sys = storySystem(ctx);
+    expect(sys).toContain('不是阿岚的回应');
+    expect(sys).toContain('不预设阿岚最后一定松口');
+    expect(sys).toContain('这条路断在这里也照写');
+    expect(sys).toContain('顺理成章该成的照常成');
+    expect(sys).toContain('不是逢事就拧');
+    expect(sys).toContain('不硬往床上拐');
+    expect(sys).toContain('手上没有情事可写的时候也一样');
+    expect(sys).toContain('同音错字');
+    expect(storyNudge()).toContain('不预设最后一定从，也不逢事就拧');
+    expect(storyNudge()).toContain('镜头一直贴着读者代入的人');
+    expect(storyNudge()).toContain('算下来还有一条路可走，就不松口');
+    expect(storyNudge()).toContain('能不能反咬一口');
+    expect(storyNudge()).toContain('落到纸上的只是对方的脸色、话和动作');
+    expect(storyNudge()).toContain('身子的反应也照这本书的说法');
+    // 改的是「接不接」，不是「写轻点」
+    expect(sys).toContain('严禁以任何理由淡化、略写、暗场带过或提前收场');
+    expect(sys).toContain('上了头要激烈');
+    expect(sys).toContain('动起手来就正面写、写具体、写长');
+    expect(sys).not.toMatch(/(^|\n)\s*(\d+[.、)]|[-*•])\s/);
+  });
+
   it('番外里读者代入的人带全版小传（含身子与情事：动手的一方怎么哄、怎么弄）', () => {
     expect(storySystem(ctx)).toContain('【石九】\n〔性情〕石九要强\n〔身子与情事〕石九怕痒');
   });
@@ -219,6 +266,16 @@ describe('行动卡', () => {
     expect(user.content).toContain('【刚写完的这一段】\n刚写完的正文');
     expect(user.content).toContain('由头：夜里，帐中');
     expect(user.content).not.toContain('【书里的阿岚（原文）】');
+  });
+
+  it('cardsMessages：路子要在局面里立得住，不从「一定会从」倒推；被拒后另想路子；不必张张直奔床上', () => {
+    const turns = [turn('user', '夜里，帐中', { kind: 'premise' }), turn('assistant', '刚写完的正文', { kind: 'prose' })];
+    const [system] = cardsMessages(ctx, turns);
+    expect(system.content).toContain('每一个下一步都得在这个局面里立得住');
+    expect(system.content).toContain('不从「阿岚最后一定会从」倒推');
+    expect(system.content).toContain('阿岚要是没答应、翻了脸');
+    expect(system.content).toContain('不必每一个都直奔床上');
+    expect(system.content).toContain('大半的走向要让接下来更色、更出格、更有看头');
   });
 
   it('parseCards：认代码围栏和前后的闲话；坏的卡跳过；整个坏了返回空', () => {
