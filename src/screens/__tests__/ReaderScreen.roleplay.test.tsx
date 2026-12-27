@@ -105,7 +105,11 @@ async function mount(bookId: string, gateway: InMemorySettingsGateway) {
 
 /** 底栏「AI」→ 问书面板顶栏「入戏」。 */
 async function openRoleplay(u: Awaited<ReturnType<typeof mount>>) {
-  if (!u.queryByTestId('reader-bar-ai')) tapSurface(u.getByTestId('reader-surface'));
+  // 工具栏收起的那 0.19 秒里按钮还留在树里，但整条 pointerEvents=None——点不响。
+  // 只看按钮在不在会踩这个窗口（CI 上时快时慢），所以连「能不能点」一起看。
+  const bar = u.queryByTestId('reader-bottombar');
+  const usable = u.queryByTestId('reader-bar-ai') !== null && bar?.props.pointerEvents !== 'none';
+  if (!usable) tapSurface(u.getByTestId('reader-surface'));
   fireEvent.press(await u.findByTestId('reader-bar-ai'));
   fireEvent.press(await u.findByTestId('ai-open-roleplay'));
 }
