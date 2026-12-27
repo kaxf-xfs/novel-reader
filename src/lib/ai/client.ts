@@ -64,6 +64,12 @@ export interface ChatOptions {
   timeoutMs?: number;
   /** best-effort JSON mode；部分 endpoint 不支持时静默忽略，由调用方自行做健壮 JSON 解析兜底。 */
   responseFormat?: 'json_object';
+  /**
+   * 并进请求体的额外参数，排在最后、优先于默认值（包括下面 thinkingParams 的「关思考」）。
+   * 入戏的「快 / 精」两档要开思考，就从这里传 `thinking: { type: 'enabled' }`。
+   * 流式失败改发普通请求时也会带上，两次请求的参数一致。
+   */
+  extraBody?: Record<string, unknown>;
 }
 
 function redact(text: string, key: string): string {
@@ -81,6 +87,18 @@ function redact(text: string, key: string): string {
  */
 export function thinkingParams(config: AiConfig): Record<string, unknown> {
   return /^https:\/\/api\.deepseek\.com(\/|$)/i.test(config.baseUrl) ? { thinking: { type: 'disabled' } } : {};
+}
+
+/** 请求体里的模型参数：默认值 → 关思考（官方 DeepSeek）→ 调用方的 extraBody（最后，谁都盖不掉它）。 */
+function requestParams(opts: ChatOptions): Record<string, unknown> {
+  const { config, maxTokens, temperature, responseFormat, extraBody } = opts;
+  return {
+    ...(maxTokens != null ? { max_tokens: maxTokens } : {}),
+    ...(temperature != null ? { temperature } : {}),
+    ...(responseFormat != null ? { response_format: { type: responseFormat } } : {}),
+    ...thinkingParams(config),
+    ...(extraBody ?? {}),
+  };
 }
 
 function headerOf(res: Response, name: string): string | null {
@@ -183,7 +201,7 @@ function interpretPlain(body: unknown, diag: () => string): ChatResult | null {
 }
 
 export async function chatComplete(opts: ChatOptions): Promise<ChatResult> {
-  const { config, messages, signal, maxTokens, temperature, timeoutMs = 60_000, responseFormat } = opts;
+  const { config, messages, signal, timeoutMs = 60_000 } = opts;
   const doFetch = opts.fetchImpl ?? fetch;
   if (!config.apiKey) throw new AiError('no-key', 'AI 未配置 API key');
 
@@ -210,10 +228,7 @@ export async function chatComplete(opts: ChatOptions): Promise<ChatResult> {
         model: config.model,
         messages,
         stream: false,
-        ...(maxTokens != null ? { max_tokens: maxTokens } : {}),
-        ...(temperature != null ? { temperature } : {}),
-        ...(responseFormat != null ? { response_format: { type: responseFormat } } : {}),
-        ...thinkingParams(config),
+        ...requestParams(opts),
       }),
       signal: controller.signal,
     });
@@ -335,6 +350,17 @@ export interface ChatStreamOptions extends ChatOptions {
    * React Native 自带的 fetch，不经过 expo/fetch，绕开流式读取本身的问题。
    */
   fallbackFetchImpl?: typeof fetch;
+  /** 改发普通请求那次的总超时。默认 max(idleTimeoutMs, 90s)；开了思考的长文要给到几分钟。 */
+  fallbackTimeoutMs?: number;
+  /** 就要改发普通请求了（界面可以换成「写完会整段出现」的提示）。只在真的改发时调一次。 */
+  onFallback?: () => void;
+  /**
+   * 流是通的（收到了 SSE 数据，或服务端回了合法的普通 JSON）、却没拿到正文时，要不要再发一次。
+   * 默认 true（伴读不开思考，重发便宜）。开了思考的调用方给 false：思考的钱已经花了，重发要再花一遍——
+   * 模型没写出正文就返回空正文（交给调用方报「没写出东西」），收到过数据之后才断线就照实报网络错误。
+   * 「一点数据都没收到 / 读不出」这种真正收不了流的情况，两种取值都会改发一次普通请求。
+   */
+  resendWhenEmpty?: boolean;
 }
 
 /**
@@ -352,7 +378,7 @@ export interface ChatStreamOptions extends ChatOptions {
  * 已经收到部分正文后连接断开 → 仍抛 network，由调用方决定是否保留已显示的部分。
  */
 export async function chatStream(opts: ChatStreamOptions): Promise<ChatResult> {
-  const { config, messages, signal, maxTokens, temperature, onDelta, onReasoning, idleTimeoutMs = 60_000 } = opts;
+  const { config, messages, signal, onDelta, onReasoning, idleTimeoutMs = 60_000, resendWhenEmpty = true } = opts;
   const doFetch = opts.fetchImpl ?? fetch;
   if (!config.apiKey) throw new AiError('no-key', 'AI 未配置 API key');
 
@@ -393,6 +419,9 @@ export async function chatStream(opts: ChatStreamOptions): Promise<ChatResult> {
     }
     return false;
   };
+  /** 服务端回了合法的普通 JSON，只是正文为空。 */
+  let plainEmpty = false;
+  let plainFinish: string | null = null;
   /** 整段文本不是 SSE、却是带正文的非流式 JSON → 当非流式结果用。 */
   const adoptPlainJson = (raw: string): boolean => {
     let body: unknown;
@@ -405,7 +434,12 @@ export async function chatStream(opts: ChatStreamOptions): Promise<ChatResult> {
     try {
       result = interpretPlain(body, () => '');
     } catch {
+      plainEmpty = true;
       return false; // 正文为空：交给下面的「改发普通请求」
+    }
+    if (result && !result.content) {
+      plainEmpty = true;
+      plainFinish = result.finishReason;
     }
     if (!result || !result.content) return false;
     content = result.content;
@@ -438,9 +472,7 @@ export async function chatStream(opts: ChatStreamOptions): Promise<ChatResult> {
         model: config.model,
         messages,
         stream: true,
-        ...(maxTokens != null ? { max_tokens: maxTokens } : {}),
-        ...(temperature != null ? { temperature } : {}),
-        ...thinkingParams(config),
+        ...requestParams(opts),
       }),
       signal: controller.signal,
     });
@@ -513,6 +545,8 @@ export async function chatStream(opts: ChatStreamOptions): Promise<ChatResult> {
     }
     // 情况 3：服务端回的是普通 JSON。
     if (!sawSseData && adoptPlainJson(rawAll)) return { content, finishReason };
+    // 流是通的、模型就是没写出正文：调用方不要重发（开了思考），原样交回空正文。
+    if (!resendWhenEmpty && (sawSseData || plainEmpty)) return { content: '', finishReason: sawSseData ? finishReason : plainFinish };
     streamDiag = diagNow(
       sawSseData ? (reasoningSeen ? '流式只有思考没有正文' : '流式没有正文') : '流式读不出数据',
     );
@@ -523,6 +557,9 @@ export async function chatStream(opts: ChatStreamOptions): Promise<ChatResult> {
     }
     const raw = e instanceof Error ? e.message : String(e);
     if (content) throw new AiError('network', redact(`网络错误: ${raw}`, config.apiKey));
+    // 流本来是通的（已经收到过 SSE 数据，比如思考到一半）才断：是连接掉了，不是收不了流。
+    // 不重发的调用方（开了思考）这里照实报网络错误，不替读者把思考的钱再花一遍。
+    if (!resendWhenEmpty && sawSseData) throw new AiError('network', redact(`网络错误: ${raw}`, config.apiKey));
     // 还没显示任何正文就断了：可能是流式读取本身的问题，下面改发一次普通请求。
     streamDiag = diagNow(redact(`流式读取出错: ${raw}`, config.apiKey));
   } finally {
@@ -532,15 +569,19 @@ export async function chatStream(opts: ChatStreamOptions): Promise<ChatResult> {
   }
 
   // 情况 5：改发一次普通请求（用户只会觉得「这次没有逐字出来」）。
+  // 参数（含 extraBody 里的思考开关）和流式那次完全一样，只换 fetch 和超时。
   let result: ChatResult;
+  opts.onFallback?.();
   try {
     result = await chatComplete({
       config,
       messages,
       signal,
-      maxTokens,
-      temperature,
-      timeoutMs: Math.max(idleTimeoutMs, 90_000),
+      maxTokens: opts.maxTokens,
+      temperature: opts.temperature,
+      responseFormat: opts.responseFormat,
+      extraBody: opts.extraBody,
+      timeoutMs: opts.fallbackTimeoutMs ?? Math.max(idleTimeoutMs, 90_000),
       fetchImpl: opts.fallbackFetchImpl ?? fetch,
     });
   } catch (e) {

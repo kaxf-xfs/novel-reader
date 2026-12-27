@@ -4,7 +4,8 @@
  * Every change applies instantly (via the settings context) and persists.
  */
 
-import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useRef, type ReactNode } from 'react';
+import { Animated, Easing, Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import {
   FONT_BOUNDS,
@@ -20,6 +21,11 @@ import { useSettings } from './SettingsContext';
 interface ReaderSettingsSheetProps {
   visible: boolean;
   onClose: () => void;
+  /**
+   * 画在当前这一层里（盖满父容器），不另开原生 Modal。本身已经在一个全屏 Modal 里时用（入戏）：
+   * iOS 上 Modal 套 Modal 出过关不掉、整个卡死的问题。父容器要占满屏幕。
+   */
+  inline?: boolean;
 }
 
 /** 精排的三个开关（逻辑见 src/lib/typeset）。 */
@@ -29,7 +35,7 @@ const TYPESET_TOGGLES = [
   { key: 'typesetCleanup', label: '文本净化', hint: '标点规范 · 去水印' },
 ] as const;
 
-export function ReaderSettingsSheet({ visible, onClose }: ReaderSettingsSheetProps) {
+export function ReaderSettingsSheet({ visible, onClose, inline }: ReaderSettingsSheetProps) {
   const { settings, update } = useSettings();
   const theme = resolveTheme(settings.themeId);
 
@@ -42,7 +48,7 @@ export function ReaderSettingsSheet({ visible, onClose }: ReaderSettingsSheetPro
   const accent = isLight ? '#2b2b2b' : '#f5f3ee';
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+    <Layer inline={inline} visible={visible} onClose={onClose}>
       <Pressable style={styles.backdrop} onPress={onClose} />
       <View style={[styles.sheet, { backgroundColor: sheetBg, borderTopColor: theme.border }]}>
         <View style={styles.grabberWrap}>
@@ -181,7 +187,7 @@ export function ReaderSettingsSheet({ visible, onClose }: ReaderSettingsSheetPro
           sheetBg={sheetBg}
         />
       </View>
-    </Modal>
+    </Layer>
   );
 }
 
@@ -220,6 +226,33 @@ function Stepper({ label, value, bounds, display, onStep, theme, accent, sheetBg
         </Pressable>
       </View>
     </View>
+  );
+}
+
+/** 原生 Modal，或（inline）同一层里盖满父容器的浮层：从下面升起一小段并淡入。 */
+function Layer({ inline, visible, onClose, children }: { inline?: boolean; visible: boolean; onClose: () => void; children: ReactNode }) {
+  if (!inline) {
+    return (
+      <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+        {children}
+      </Modal>
+    );
+  }
+  return visible ? <InlineLayer>{children}</InlineLayer> : null;
+}
+
+function InlineLayer({ children }: { children: ReactNode }) {
+  const v = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    Animated.timing(v, { toValue: 1, duration: 220, easing: Easing.out(Easing.cubic), useNativeDriver: Platform.OS !== 'web' }).start();
+  }, [v]);
+  return (
+    <Animated.View
+      testID="reader-settings-inline"
+      style={[StyleSheet.absoluteFill, { opacity: v, transform: [{ translateY: v.interpolate({ inputRange: [0, 1], outputRange: [48, 0] }) }] }]}
+    >
+      {children}
+    </Animated.View>
   );
 }
 

@@ -26,6 +26,7 @@ import type { AiChat } from '../../src/reader/useAiChat';
 import type { ChatTurn } from '../../src/lib/ai/chatThread';
 import { SettingsProvider, useSettings } from '../../src/settings/SettingsContext';
 import { FakeFileGateway, seedReader } from '../../src/test-utils/fakes';
+import { RoleplayScene } from './roleplayScenes';
 
 (globalThis as unknown as { Buffer: typeof Buffer }).Buffer = Buffer;
 
@@ -423,7 +424,8 @@ function App() {
     case 'library':
       return <Provider theme={theme} extra={arg === 'cards' ? { libraryLayout: 'cards' } : undefined}><LibraryScene /></Provider>;
     default:
-      return null;
+      // 「入戏」的场景（rp* / readerbar）在 roleplayScenes.tsx
+      return <Provider theme={theme}><RoleplayScene scene={scene} arg={arg} /></Provider>;
   }
 }
 

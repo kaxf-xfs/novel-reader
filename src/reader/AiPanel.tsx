@@ -49,6 +49,11 @@ export interface AiPanelProps {
   chapterTitleOf: (idx: number) => string | undefined;
   /** 点出处 → 跳到那一章（由阅读页负责关面板、记住原位置）。 */
   onOpenCitation?: (chapterIdx: number) => void;
+  /**
+   * 顶栏的「入戏」入口（和书里的人对话、写番外）。阅读页底栏功能行只放 5 个，入戏和问书同属 AI，
+   * 并在这一个入口里：点 AI 先到问书，顶栏一点切到入戏（由阅读页负责关掉这里再开入戏）。不传不显示。
+   */
+  onRoleplay?: () => void;
 }
 
 function stageText(kind: ChatTurn['kind'], stage: AiStage | null): string {
@@ -70,7 +75,7 @@ function stageText(kind: ChatTurn['kind'], stage: AiStage | null): string {
 export function AiPanel(props: AiPanelProps) {
   const {
     visible, onClose, configured, consented, onOpenSettings, onConsent, chat,
-    scopeLabel, suggestions, currentChapterIdx, chapterTitleOf, onOpenCitation,
+    scopeLabel, suggestions, currentChapterIdx, chapterTitleOf, onOpenCitation, onRoleplay,
   } = props;
   const { settings } = useSettings();
   const theme = resolveTheme(settings.themeId);
@@ -348,6 +353,18 @@ export function AiPanel(props: AiPanelProps) {
           <View style={styles.header}>
             <Text style={[styles.title, { color: theme.heading }]}>AI 伴读</Text>
             <View style={styles.headerActions}>
+              {onRoleplay && (
+                <Pressable
+                  testID="ai-open-roleplay"
+                  accessibilityRole="button"
+                  accessibilityLabel="入戏：和书里的人对话、写番外"
+                  onPress={onRoleplay}
+                  hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                  style={({ pressed }) => [styles.roleplayPill, { backgroundColor: hexToRgba(theme.accent, 0.14) }, pressed && styles.pressed]}
+                >
+                  <Text style={[styles.roleplayPillText, { color: theme.accent }]}>入戏</Text>
+                </Pressable>
+              )}
               {/* 配置好之后也能随时打开 AI 设置（改 key/模型/续读回顾阈值）。 */}
               <Pressable testID="ai-open-settings-top" accessibilityRole="button" onPress={onOpenSettings} hitSlop={12}>
                 {({ pressed }) => (
@@ -581,6 +598,10 @@ const styles = StyleSheet.create({
   title: { fontSize: 20, fontWeight: '600' },
   headerActions: { flexDirection: 'row', alignItems: 'center', gap: 22 },
   headerAction: { fontSize: 15, fontWeight: '500' },
+  // 「入戏」是去另一个功能的入口，不是这一页的操作：做成小胶囊，和「设置 / 完成」两个文字动作分开。
+  // 看得见的 30 高，加上 hitSlop 点按区 46 高。
+  roleplayPill: { height: 30, paddingHorizontal: 13, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
+  roleplayPillText: { fontSize: 14.5, fontWeight: '600', letterSpacing: 0.5 },
   scope: {
     fontSize: 12.5,
     lineHeight: 18,

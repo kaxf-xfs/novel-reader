@@ -42,6 +42,8 @@ export interface CodexModalProps {
   presentNames?: string[];
   /** 人物卡上的「问 AI」；未传就不显示按钮。 */
   onAskAbout?: (name: string) => void;
+  /** 人物卡上的「和 TA 入戏」；未传就不显示按钮。 */
+  onRoleplay?: (name: string) => void;
 }
 
 const NO_NAMES: string[] = [];
@@ -51,7 +53,7 @@ export function CodexModal(props: CodexModalProps) {
     visible, onClose, configured, consented, onOpenSettings, onConsent,
     codex, complete, versionMismatch, currentChapterLabel, busy, progress, error,
     onComplete, onRebuild, onCancel,
-    loaded = true, hasReadChapters = true, pendingChapters = 0, presentNames = NO_NAMES, onAskAbout,
+    loaded = true, hasReadChapters = true, pendingChapters = 0, presentNames = NO_NAMES, onAskAbout, onRoleplay,
   } = props;
   const { settings } = useSettings();
   const theme = resolveTheme(settings.themeId);
@@ -214,6 +216,7 @@ export function CodexModal(props: CodexModalProps) {
                   onBack={back}
                   onSelectCharacter={openCharacter}
                   onAskAbout={onAskAbout}
+                  onRoleplay={onRoleplay}
                 />
               )}
               {tab === 'terms' && (

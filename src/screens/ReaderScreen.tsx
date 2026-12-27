@@ -74,6 +74,8 @@ import { ResumeRecapCard } from '../reader/ResumeRecapCard';
 import { chatComplete, chatStream, type ChatMessage, type ChatResult } from '../lib/ai/client';
 import type { SummarizeFn } from '../lib/ai/summarize';
 import { CodexModal } from '../reader/CodexModal';
+import { RoleplayModal } from '../reader/roleplay/RoleplayModal';
+import type { RoleplayStore } from '../lib/roleplay/store';
 import type { PolishChatFn } from '../lib/ai/codexPolish';
 import { codexForCutoff } from '../lib/ai/codex';
 
@@ -84,6 +86,8 @@ interface ReaderScreenProps {
   onBack: () => void;
   /** 问书对话的存储；不传就用按书落盘的默认实现（测试里注入内存版）。 */
   chatStore?: ChatStore;
+  /** 入戏存档的存储；不传就用按书落盘的默认实现（测试里注入内存版）。 */
+  roleplayStore?: RoleplayStore;
 }
 
 /** 点了回答里的出处、跳去看原文之前读到的位置。 */
@@ -127,7 +131,7 @@ async function loadChapterBlocks(
   }));
 }
 
-export function ReaderScreen({ repo, fs, bookId, onBack, chatStore }: ReaderScreenProps) {
+export function ReaderScreen({ repo, fs, bookId, onBack, chatStore, roleplayStore }: ReaderScreenProps) {
   const { settings } = useSettings();
   const textGrid = useTextGrid();
   const rs = useMemo(() => computeReaderStyles(settings, textGrid), [settings, textGrid]);
@@ -147,6 +151,9 @@ export function ReaderScreen({ repo, fs, bookId, onBack, chatStore }: ReaderScre
   const [showAi, setShowAi] = useState(false);
   const [showAiSettings, setShowAiSettings] = useState(false);
   const [showCodex, setShowCodex] = useState(false);
+  // 入戏（和书里的人对话 / 写番外）。roleplayTarget：从人物卡进来时预选的对方。
+  const [showRoleplay, setShowRoleplay] = useState(false);
+  const [roleplayTarget, setRoleplayTarget] = useState<string | null>(null);
   // 图鉴/问书面板只要打开过一次，就把本地缓存的图鉴读进来（建议问题、本章出场都要用）。
   const [aiDataWanted, setAiDataWanted] = useState(false);
   const [returnPoint, setReturnPoint] = useState<ReturnPoint | null>(null);
@@ -585,14 +592,14 @@ export function ReaderScreen({ repo, fs, bookId, onBack, chatStore }: ReaderScre
   // 「本章出场」：在当前章读到的位置（外加眼前这一屏）里出现过的已知人物。纯本地匹配。
   // 面板/弹窗打开时算一次即可（阅读位置是 ref，不随滚动重渲染）。
   const presentNames = useMemo(() => {
-    if (!(showCodex || showAi) || displayCodex.characters.length === 0) return [];
+    if (!(showCodex || showAi || showRoleplay) || displayCodex.characters.length === 0) return [];
     const upto = currentBlockIndexRef.current + PRESENT_LOOKAHEAD_BLOCKS;
     const text = blocks
       .filter((b) => b.chapterIndex === currentChapterIndex && b.blockIndex <= upto)
       .map((b) => b.text)
       .join('\n');
     return charactersInText(displayCodex.characters, text);
-  }, [showCodex, showAi, displayCodex, blocks, currentChapterIndex]);
+  }, [showCodex, showAi, showRoleplay, displayCodex, blocks, currentChapterIndex]);
 
   // 问书：拼「已读内容」上下文（最近章节的梗概 + 检索到的已读原文 + 当前章读到的位置），
   // 再流式生成回答。防剧透边界在 buildReadContext / buildAskContext 内部。
@@ -693,6 +700,27 @@ export function ReaderScreen({ repo, fs, bookId, onBack, chatStore }: ReaderScre
       }
     },
     [aiConfigured, aiConsented, aiChatSession],
+  );
+
+  // 入戏：要读本地图鉴（选角色用），所以和问书、图鉴一样先把图鉴读进来。
+  // 入口在问书面板顶栏（底栏功能行只放 5 个，入戏并在「AI」里）：先关问书再开入戏，两个 Modal 不同时可见。
+  const openRoleplay = useCallback(() => {
+    setShowAi(false);
+    setAiDataWanted(true);
+    setRoleplayTarget(null);
+    setShowRoleplay(true);
+  }, []);
+  // 人物卡上的「和 TA 入戏」：先关图鉴再开入戏（iOS 上两个 Modal 不能同时可见），把这个人预选成对方。
+  const roleplayWithCharacter = useCallback((name: string) => {
+    setShowCodex(false);
+    setAiDataWanted(true);
+    setRoleplayTarget(name);
+    setShowRoleplay(true);
+  }, []);
+  // 读者眼下读到的位置：入戏里所有东西都以它为界（防剧透）。
+  const roleplayPos = useCallback(
+    () => ({ chapterIdx: currentChapterIndex, blockIdx: currentBlockIndexRef.current }),
+    [currentChapterIndex],
   );
 
   // 打开书签列表时刷新（先展示 sheet，再异步填充列表，避免列表加载延迟阻塞开关反馈）
@@ -992,7 +1020,7 @@ export function ReaderScreen({ repo, fs, bookId, onBack, chatStore }: ReaderScre
         actions={[
           { key: 'toc', label: '目录', icon: 'list', onPress: fromBar(() => setShowToc(true)), testID: 'reader-bar-toc' },
           { key: 'bookmarks', label: '书签', icon: 'bookmark', onPress: fromBar(openBookmarks), testID: 'reader-bar-bookmarks' },
-          { key: 'ai', label: 'AI', icon: 'sparkle', onPress: fromBar(openAi), testID: 'reader-bar-ai', accessibilityLabel: 'AI 问书' },
+          { key: 'ai', label: 'AI', icon: 'sparkle', onPress: fromBar(openAi), testID: 'reader-bar-ai', accessibilityLabel: 'AI：问书、入戏' },
           { key: 'codex', label: '图鉴', icon: 'people', onPress: fromBar(openCodex), testID: 'reader-bar-codex', accessibilityLabel: '人物图鉴' },
           { key: 'typography', label: '排版', icon: 'type', onPress: fromBar(() => setShowSettings(true)), testID: 'reader-bar-typography' },
         ]}
@@ -1111,6 +1139,7 @@ export function ReaderScreen({ repo, fs, bookId, onBack, chatStore }: ReaderScre
         currentChapterIdx={currentChapterIndex}
         chapterTitleOf={(idx) => chapterTitles[idx]}
         onOpenCitation={openCitation}
+        onRoleplay={book && chapters ? openRoleplay : undefined}
       />
       <AiSettingsModal visible={showAiSettings} onClose={() => setShowAiSettings(false)} />
       <CodexModal
@@ -1138,7 +1167,32 @@ export function ReaderScreen({ repo, fs, bookId, onBack, chatStore }: ReaderScre
         onRebuild={() => codexSession.ensure(true)}
         onCancel={codexSession.cancel}
         onAskAbout={askAboutCharacter}
+        onRoleplay={roleplayWithCharacter}
       />
+      {book && chapters ? (
+        <RoleplayModal
+          visible={showRoleplay}
+          onClose={() => setShowRoleplay(false)}
+          configured={aiConfigured}
+          consented={aiConsented}
+          onOpenSettings={() => {
+            // 先关入戏再开设置：两个 Modal 不同时可见（同上面问书面板的说明）。
+            setShowRoleplay(false);
+            setShowAiSettings(true);
+          }}
+          onConsent={() => updateAiConfig({ consentAt: Date.now() })}
+          book={book}
+          chapters={chapters}
+          fs={fs}
+          aiConfig={aiConfig}
+          getPos={roleplayPos}
+          currentChapterLabel={currentTitle}
+          codex={displayCodex}
+          presentNames={presentNames}
+          initialTarget={roleplayTarget}
+          store={roleplayStore}
+        />
+      ) : null}
     </View>
   );
 }

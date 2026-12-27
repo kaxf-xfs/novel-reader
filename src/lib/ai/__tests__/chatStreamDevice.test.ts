@@ -282,3 +282,47 @@ describe('chatComplete response shapes', () => {
     expect(bodies[1].thinking).toBeUndefined();
   });
 });
+
+describe('caller-chosen params and fallback options (roleplay)', () => {
+  const bodyOf = (f: jest.Mock, i: number) => JSON.parse((f.mock.calls[i] as unknown as [string, RequestInit])[1].body as string);
+
+  it('extraBody wins over the default thinking:disabled, on both the stream and its fallback', async () => {
+    const stream = jest.fn(async () => streamResponse([]));
+    const fallback = jest.fn(async () => jsonResponse(plainAnswer('整段')));
+    const onFallback = jest.fn();
+    const r = await chatStream({
+      config: cfg, messages: msgs, onDelta: jest.fn(), fetchImpl: asFetch(stream), fallbackFetchImpl: asFetch(fallback),
+      extraBody: { thinking: { type: 'enabled' }, reasoning_effort: 'high' }, onFallback,
+    });
+    expect(r).toMatchObject({ content: '整段', viaFallback: true });
+    expect(onFallback).toHaveBeenCalledTimes(1);
+    expect(bodyOf(stream, 0)).toMatchObject({ stream: true, thinking: { type: 'enabled' }, reasoning_effort: 'high' });
+    expect(bodyOf(fallback, 0)).toMatchObject({ stream: false, thinking: { type: 'enabled' }, reasoning_effort: 'high' });
+
+    const plain = jest.fn(async () => jsonResponse(plainAnswer('ok')));
+    await chatComplete({ config: cfg, messages: msgs, fetchImpl: asFetch(plain), extraBody: { thinking: { type: 'enabled' } } });
+    expect(bodyOf(plain, 0).thinking).toEqual({ type: 'enabled' });
+  });
+
+  it('resendWhenEmpty:false — reasoning-only stream returns empty instead of paying for a second request', async () => {
+    const stream = jest.fn(async () => streamResponse([bytes(sseReasoning('想') + DONE)]));
+    const fallback = jest.fn();
+    const onFallback = jest.fn();
+    const r = await chatStream({
+      config: cfg, messages: msgs, onDelta: jest.fn(), fetchImpl: asFetch(stream), fallbackFetchImpl: asFetch(fallback),
+      resendWhenEmpty: false, onFallback,
+    });
+    expect(r.content).toBe('');
+    expect(fallback).not.toHaveBeenCalled();
+    expect(onFallback).not.toHaveBeenCalled();
+  });
+
+  it('resendWhenEmpty:false still falls back when nothing readable arrived at all', async () => {
+    const stream = jest.fn(async () => streamResponse([]));
+    const fallback = jest.fn(async () => jsonResponse(plainAnswer('整段')));
+    const r = await chatStream({
+      config: cfg, messages: msgs, onDelta: jest.fn(), fetchImpl: asFetch(stream), fallbackFetchImpl: asFetch(fallback), resendWhenEmpty: false,
+    });
+    expect(r).toMatchObject({ content: '整段', viaFallback: true });
+  });
+});

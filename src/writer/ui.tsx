@@ -175,13 +175,15 @@ interface NavBarProps {
   right?: ReactNode;
   /** 自己画副标题那一行（例如章节页的「存档 · 第几章 · 字数 · 百分比」）；给了就不用 subtitle。 */
   subtitleContent?: ReactNode;
+  /** 标题那一行下面再加一行窄条（例如入戏的「只用读过的内容 · 读到 第 n 章」）。 */
+  meta?: ReactNode;
   /** 标题用衬线体（书名）。 */
   serif?: boolean;
   /** 内容滚到导航栏下面时显示底部发丝线。 */
   bordered?: boolean;
 }
 
-export function NavBar({ title, subtitle, subtitleContent, onBack, right, serif, bordered }: NavBarProps) {
+export function NavBar({ title, subtitle, subtitleContent, onBack, right, meta, serif, bordered }: NavBarProps) {
   const p = usePalette();
   return (
     <View style={[styles.nav, { backgroundColor: p.bg, borderBottomColor: bordered ? p.hair : 'transparent' }]}>
@@ -202,6 +204,7 @@ export function NavBar({ title, subtitle, subtitleContent, onBack, right, serif,
         </View>
         <View style={[styles.navSide, styles.navRight]}>{right}</View>
       </View>
+      {meta}
     </View>
   );
 }
@@ -216,14 +219,19 @@ interface SheetProps {
   /** 内容区不加左右留白（列表自己管）。 */
   flush?: boolean;
   testID?: string;
+  /**
+   * 画在当前这一层里（盖满父容器），不另开原生 Modal。本身已经在一个全屏 Modal 里时用（入戏）：
+   * 两个原生 Modal 叠在一起在真机上出过关不掉的问题。父容器要占满屏幕。
+   */
+  inline?: boolean;
 }
 
 /**
  * 从底部升起的浮层：遮罩淡入、面板带一点回弹；点遮罩、下拉把手都能关。
  * 用 Modal 实现（能盖住 tab 栏、配合键盘）。同一时间只开一个——两个原生 Modal
- * 叠在一起在真机上出过关不掉的问题（见 ReaderScreen 里的说明）。
+ * 叠在一起在真机上出过关不掉的问题（见 ReaderScreen 里的说明）；已经在全屏 Modal 里的页面传 inline。
  */
-export function Sheet({ visible, onClose, title, children, flush, testID }: SheetProps) {
+export function Sheet({ visible, onClose, title, children, flush, testID, inline }: SheetProps) {
   const p = usePalette();
   const [mounted, setMounted] = useState(visible);
   const progress = useRef(new Animated.Value(0)).current;
@@ -259,9 +267,8 @@ export function Sheet({ visible, onClose, title, children, flush, testID }: Shee
 
   if (!mounted) return null;
   const translateY = Animated.add(progress.interpolate({ inputRange: [0, 1], outputRange: [420, 0] }), drag);
-  return (
-    <Modal transparent visible animationType="none" onRequestClose={onClose} statusBarTranslucent>
-      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.sheetRoot}>
+  const body = (
+      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={inline ? [StyleSheet.absoluteFill, styles.sheetRoot] : styles.sheetRoot}>
         <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: p.scrim, opacity: progress }]}>
           <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="关闭" testID="sheet-scrim" />
         </Animated.View>
@@ -273,6 +280,11 @@ export function Sheet({ visible, onClose, title, children, flush, testID }: Shee
           <View style={[!flush && styles.sheetBody, styles.sheetBodyBase]}>{children}</View>
         </Animated.View>
       </KeyboardAvoidingView>
+  );
+  if (inline) return body;
+  return (
+    <Modal transparent visible animationType="none" onRequestClose={onClose} statusBarTranslucent>
+      {body}
     </Modal>
   );
 }
