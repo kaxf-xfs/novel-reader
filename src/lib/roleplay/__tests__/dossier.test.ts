@@ -27,6 +27,21 @@ describe('dossierMessages', () => {
     expect(user.content).toContain('【原文里写到阿岚的段落】\n〔第一章〕\n原文');
   });
 
+  it('分清人物自己知道的和只有叙述交代的', () => {
+    const [system] = dossierMessages({ bookTitle: '书', name: '阿岚', focusName: '石九', excerptText: 'x' });
+    expect(system.content).toContain('注明阿岚并不知道');
+  });
+
+  it('说话、称呼分清常用和只出现过一两回；同一件事只完整讲一遍；写成定稿', () => {
+    const [system] = dossierMessages({ bookTitle: '书', name: '阿岚', focusName: '石九', excerptText: 'x' });
+    expect(system.content).toContain('只出现过一两回');
+    expect(system.content).toContain('同一件事整份小传里只完整讲一遍');
+    expect(system.content).toContain('照原文里是谁说出口的来记');
+    expect(system.content).toContain('拿不准的直接写拿不准');
+    // 情色护栏不动
+    expect(system.content).toContain('不换成含蓄的说法，不略过');
+  });
+
   it('没有特定对象时不提那个人', () => {
     const [system, user] = dossierMessages({ bookTitle: '书', name: '阿岚', excerptText: 'x' });
     expect(system.content).not.toContain('要写足：两人之间');

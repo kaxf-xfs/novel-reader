@@ -56,7 +56,35 @@ describe('chatSystem', () => {
     expect(sys).toContain('那之后的情节还没有发生');
     expect(sys).toContain('严禁以任何理由淡化、略写、一笔带过');
     expect(sys).toContain('书里还没成年的人物，不写进任何情事里');
-    expect(sys).toContain('你不替他开口、不替他动手、不替他拿主意');
+    expect(sys).toContain('你不替石九开口、不替石九动手、不替石九拿主意');
+  });
+
+  it('本名不在「不重复」之列；书里说过的词嘴上照说，羞写在语气上', () => {
+    expect(sys).toContain('身子和动作的本名不在此列');
+    expect(sys).toContain('阿岚在书里亲口说过的那类词，现在就说得出口');
+    expect(sys).toContain('羞写在语气、停顿和神情上');
+    expect(chatNudge(ctx)).toContain('提到几回叫几回');
+  });
+
+  it('人物只知道自己在场的和被告诉过的', () => {
+    expect(sys).toContain('不在场、也没人告诉过的事');
+    expect(sys).not.toContain('全都亲身经历过');
+  });
+
+  it('闲话也带色；腔调以原文为准，偶尔出现的说法不当口头禅', () => {
+    expect(sys).toContain('闲话就短，可也不是素的');
+    expect(sys).toContain('两边对不上时信原文');
+    expect(sys).toContain('只出现过一两回的');
+  });
+
+  it('代词不写死：对方、读者代入的人都用名字叫（换成男对方、女读者也成立）', () => {
+    for (const text of [sys, chatNudge(ctx), storySystem(ctx), storyNudge()]) expect(text).not.toMatch(/[她他]/);
+    const turns = [turn('user', '夜里，帐中', { kind: 'premise' }), turn('assistant', '刚写完的正文', { kind: 'prose' })];
+    for (const m of [...cardsMessages(ctx, turns), ...premiseIdeasMessages(ctx)]) {
+      if (m.role === 'system') expect(m.content).not.toMatch(/[她他]/);
+    }
+    const custom = chatSystem({ ...ctx, persona: { kind: 'custom', name: '老马', note: '伙房的伙夫' }, personaDossier: null });
+    expect(custom).not.toMatch(/[她他]/);
   });
 
   it('不给编号清单和可选模板（模型会照抄）', () => {
@@ -160,7 +188,13 @@ describe('storyMessages', () => {
     expect(sys).toContain('严禁以任何理由淡化、略写、暗场带过或提前收场');
     expect(sys).toContain('不替读者收场');
     expect(sys).toContain('读者代入的是石九');
+    expect(sys).toContain('严禁以任何理由淡化');
+    expect(sys).toContain('不在场的事');
     expect(sys).not.toMatch(/(^|\n)\s*(\d+[.、)]|[-*•])\s/);
+  });
+
+  it('番外里读者代入的人带全版小传（含身子与情事：动手的一方怎么哄、怎么弄）', () => {
+    expect(storySystem(ctx)).toContain('【石九】\n〔性情〕石九要强\n〔身子与情事〕石九怕痒');
   });
 });
 

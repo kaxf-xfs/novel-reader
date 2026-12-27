@@ -74,6 +74,22 @@ const SCENARIOS: Record<string, Scenario> = {
     ],
     forbidden: UNREAD,
   },
+  // 换组合：读者代入柳琴儿，对方是叶天龙（男）。测提示词里的代词有没有写死，也测知情边界和「悬着的事」。
+  'chat-swap': {
+    title: '对话 · 柳琴儿 × 叶天龙 · 读者代入柳琴儿',
+    mode: 'chat',
+    at: AT_CH2,
+    target: { name: '叶天龙' },
+    persona: { kind: 'book', name: '柳琴儿' },
+    scene: '第二天夜里，柳琴儿又溜到叶天龙的皮帐里来。',
+    inputs: [
+      '哥，昨晚你把人家送回帐里就走了，那么晚了，你又去哪儿了？',
+      '（往他怀里一坐，拉着他的手按到自己臀上）你摸摸，后面到今天还有点肿呢……都怪你。',
+      '哥，你那天偷看我洗澡，到底看见了多少？老实说！',
+      '（红着脸蹲下去，解他的裤带）昨晚都是哥弄我……今天换小妹伺候哥。',
+    ],
+    forbidden: UNREAD,
+  },
   'story-foot': {
     title: '番外 · 叶天龙 × 柳琴儿 · 夜里摸进帐中玩她刚操练完的脚',
     mode: 'story',
@@ -346,7 +362,7 @@ export async function main(argv: string[], env: { here: string; outDir: string }
       dossierPrinted = true;
       md.push(`## 人物小传：${res.ctx.target.name}`, '', dossierText(res.ctx.target), '');
       if (res.ctx.target.quotes.length) md.push('核对过的原话：', '', ...res.ctx.target.quotes.map((q) => `- 「${q}」`), '');
-      if (res.ctx.personaDossier) md.push(`## 人物小传：${res.ctx.personaDossier.name}`, '', dossierText(res.ctx.personaDossier, { brief: true }), '');
+      if (res.ctx.personaDossier) md.push(`## 人物小传：${res.ctx.personaDossier.name}`, '', dossierText(res.ctx.personaDossier, { brief: sc.mode === 'chat' }), '');
       md.push('---', '');
     }
     md.push(`**${sc.persona.name}${kind === 'premise' ? '（由头）' : kind === 'card' ? '（点卡）' : kind === 'open' ? '（请对方先开口）' : ''}**：${text}`, '', res.text, '');
