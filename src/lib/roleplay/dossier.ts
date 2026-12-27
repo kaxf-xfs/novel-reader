@@ -19,7 +19,7 @@ import { comparePos, posLE, sanitizePos, type ReadPos } from './position';
 import { chooseExcerpts, formatExcerpts, sanitizeRuns, type PassageRun } from './passages';
 import type { ChapterRecord } from '../import/repository';
 
-export const DOSSIER_PROMPT_VERSION = 'rp-d3';
+export const DOSSIER_PROMPT_VERSION = 'rp-d4';
 
 /** 立传时喂给模型的原文上限（字）。 */
 export const DOSSIER_SOURCE_BUDGET = 24_000;
@@ -88,7 +88,7 @@ export function dossierMessages(p: {
     `【性情】${n}的脾气和心思：在意什么、怕什么、要强在哪、软在哪。\n` +
     `【说话】${n}开口的腔调：对不同的人怎么说话，急了、羞了、动情了各是什么口气。哪些说法常挂在嘴上，哪些原文里只出现过一两回，分开写明——写手会把列出来的当成口头禅。怎么叫人、怎么自称不在这一节写，只写在【称呼】里。\n` +
     `【原话】从材料里逐字摘出最能听出${n}腔调的话，每行一句，只写${n}说出口的那句话本身，和原文一字不差。\n` +
-    `【称呼】${n}怎么自称，怎么叫身边的人，别人又怎么叫${n}。每个称呼写明是谁对谁说的、原文里出现过几回（数过再写，只有一两回的就写一两回），后面括号里照抄原文里出现它的那半句；原文里找不到这半句的称呼不写。\n` +
+    `【称呼】${n}怎么自称（口头上换着用的自称都算，只用过一回的也写上），怎么叫身边的人，别人又怎么叫${n}。每个称呼写明是谁对谁说的、原文里出现过几回（数过再写，只有一两回的就写一两回），后面括号里照抄原文里出现它的那半句；原文里找不到这半句的称呼不写。\n` +
     `【身子与情事】原文写到的${n}的身子各处是什么样，哪里敏感，动情、泄身时是什么反应；在床上会说什么、做什么，主动时怎么撩拨、怎么哄、用什么手段；` +
     `情事上被调教出了什么、学会了什么。这一节概括身子和习惯，不按场次复述经过——经过只在【与要紧的人】里讲。\n` +
     `【与要紧的人】${n}和身边要紧的人各是什么关系、什么态度。` +
