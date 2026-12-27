@@ -92,6 +92,20 @@ const SHOTS = {
   // 2026-12-26：流断了之后（锁屏、切 App）正文接着往下长；旧版电脑端对照
   '68-story-polling-livetext': ['scene=story-writing-polling&theme=dark&long=1&do=hold:writer-chunk-90,end,click:card-0,wait:300,click:card-0-go,wait:6000,end', 12000],
   '69-story-polling-old': ['scene=story-writing-polling-old&theme=dark&long=1&do=hold:writer-chunk-90,end,click:card-0,wait:300,click:card-0-go,wait:6000,end', 12000],
+  // 2026-12-26 晚：顶栏并成一行（常规宽 / SE 宽 / 存档名很长）、底栏章内菜单、跳转后「回到刚才」、到本章末尾
+  // 小屏用 w= / h=（手机画面和截图窗口都按这个尺寸）
+  '70-nav-header': ['scene=story-choose&theme=dark&long=1&do=pos:2200,wait:500', 6000],
+  '71-nav-header-se': ['scene=story-choose&theme=dark&long=1&w=375&h=667&do=pos:2200,wait:500', 6000],
+  '72-nav-header-se-longname': ['scene=story-choose&theme=paper&long=1&sname=雪夜渡口那一档（重开第三次）&w=375&h=667&do=pos:2200,wait:500', 6000],
+  '73-nav-position-menu': ['scene=story-choose&theme=dark&long=1&do=pos:2200,wait:500,tap,wait:400,click:bar-position,wait:400', 7000],
+  '74-nav-jump-back-bar': ['scene=story-choose&theme=dark&long=1&do=pos:2200,wait:500,tap,wait:400,click:bar-prev,wait:1200', 7500],
+  '75-nav-jump-back-toc': ['scene=story-choose&theme=paper&long=1&do=pos:2200,wait:500,click:open-toc,wait:900,click:toc-0,wait:1200', 8000],
+  '76-nav-chapter-end': ['scene=story-choose&theme=dark&long=1&do=click:open-toc,wait:900,click:toc-0,wait:1200,tap,wait:400,click:bar-position,wait:400,click:menu-chapter-end,wait:2000', 9000],
+  '77-nav-jump-back-se': ['scene=story-choose&theme=dark&long=1&do=pos:2200,wait:500,tap,wait:400,click:bar-prev,wait:1200&w=375&h=667', 7500],
+  // 2026-12-27 合并 nr-story-nav + 新底栏：看前文时「回到最新」（等「回到刚才」8 秒收起后）要让到两行底栏上面；
+  // 写的时候离开章末，「正在写」胶囊同样让开底栏
+  '78-nav-latest-pill-bar': ['scene=story-choose&theme=dark&long=1&do=click:open-toc,wait:900,click:toc-0,wait:9500,tap,wait:500', 16000],
+  '79-nav-writing-pill-bar': ['scene=story-writing-polling&theme=paper&long=1&do=hold:writer-chunk-90,end,click:card-0,wait:300,click:card-0-go,wait:4000,pos:1200,wait:500,tap,wait:500', 12000],
 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

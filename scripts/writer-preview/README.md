@@ -32,7 +32,7 @@ node scripts/writer-preview/shoot.mjs <临时目录>/preview <截图目录>  # �
 node scripts/writer-preview/shoot.mjs <临时目录>/preview <截图目录> 08-story 12-story   # 只截名字里带这些的
 ```
 
-- 场景表在 `shoot.mjs` 的 `SHOTS`：`scene=`（哪个界面 / 状态）、`theme=`（阅读主题）、`font=`、`do=`（进场后自动做的动作：`click:<testID>`、`end`、`top`、`pos:<像素>`、`wait:<毫秒>`、`hold:<假后端停在哪一步之前>`）。另有 `w=375&h=667`（换一台手机的尺寸，默认 390×844）、`long=1`（章节写成真实长度，七十多段）、`step=<毫秒>`（假后端每一步的间隔）、`lag=<毫秒>`（每个 GET 晚这么久回，模拟隧道）、`mvcp=1`（见下一节）。
+- 场景表在 `shoot.mjs` 的 `SHOTS`：`scene=`（哪个界面 / 状态）、`theme=`（阅读主题）、`font=`、`do=`（进场后自动做的动作：`click:<testID>`、`end`、`top`、`pos:<像素>`、`wait:<毫秒>`、`hold:<假后端停在哪一步之前>`、`tap`（点屏幕正中那块正文，像读者点出底栏））。另有 `sname=`（换存档名，看顶栏截断）、`w=375&h=667`（换一台手机的尺寸，默认 390×844）、`long=1`（章节写成真实长度，七十多段）、`step=<毫秒>`（假后端每一步的间隔）、`lag=<毫秒>`（每个 GET 晚这么久回，模拟隧道）、`mvcp=1`（见下一节）。
 - 想自己点着看：浏览器打开 `<临时目录>/preview/index.html?scene=home&anim=1`（`anim=1` 保留动画；截图时动画是一步到位的，因为无头浏览器里帧走得慢）。
 - 截图用独立的浏览器配置目录、静音、无窗口。机器忙时一张可能要等一两分钟；用 `SHOT_TIMEOUT_MS` 调单张超时。**被强行中断后如果后面每张都卡住**，多半是留下了占着配置目录的浏览器进程，结束掉命令行里带 `writer-preview-chrome-profile` 的 `chrome.exe` 即可。
 - 预览里的字体是这台电脑上最接近的替身（没有苹方和 Songti SC），只用来看版面，字形以真机为准。

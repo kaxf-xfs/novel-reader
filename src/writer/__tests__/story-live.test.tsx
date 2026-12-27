@@ -143,3 +143,61 @@ describe('正文往下长：在最底下才跟着走', () => {
     expect(end).not.toHaveBeenCalled();
   });
 });
+
+/**
+ * 2026-12-27 合并 nr-story-nav：边写边跟和读者点出来的跳转（本章开头 / 回到刚才）不能互相触发。
+ * - 停在最底下看着写时点了「本章开头」：新列表排出来会变高，不能被当成「停在最底下」又跟回末尾；
+ * - 跟着往下长不算读者跳转，不出「回到刚才」；
+ * - 已经有「回到刚才」时跟着往下长，不能被当成读者翻了一屏把它收掉。
+ */
+describe('边写边跟 × 跳转', () => {
+  function openPositionMenu() {
+    fireEvent.press(screen.getAllByTestId(/^story-block-c\d+-0$/)[0]);
+    fireEvent.press(screen.getByTestId('bar-position'));
+  }
+
+  it('跟着往下长不出「回到刚才」', async () => {
+    await startWriting();
+    scrollTo(3000 - VIEW_H, 3000);
+    grow(3120);
+    scrollTo(3120 - VIEW_H, 3120);
+    grow(3300);
+    expect(screen.queryByTestId('jump-back')).toBeNull();
+  });
+
+  it('停在最底下时点「本章开头」：跳过去以后新列表变高也不跟回末尾，出「回到刚才」', async () => {
+    await startWriting();
+    scrollTo(3000 - VIEW_H, 3000);
+    openPositionMenu();
+    fireEvent.press(screen.getByTestId('menu-chapter-start'));
+    expect(screen.getByTestId('jump-back')).toBeTruthy();
+    const offset = jest.spyOn(FlatList.prototype, 'scrollToOffset');
+    const end = jest.spyOn(FlatList.prototype, 'scrollToEnd');
+    grow(1800);
+    grow(3200);
+    expect(offset).not.toHaveBeenCalled();
+    expect(end).not.toHaveBeenCalled();
+  });
+
+  it('有「回到刚才」时读者拖到底、再跟着往下长好几屏：不把它当成读者翻走而收掉', async () => {
+    await startWriting();
+    scrollTo(3000 - VIEW_H, 3000);
+    openPositionMenu();
+    fireEvent.press(screen.getByTestId('menu-chapter-start'));
+    expect(screen.getByTestId('jump-back')).toBeTruthy();
+    // 读者在新列表里轻轻往下拖到底（不满一屏）
+    const list = screen.getByTestId('story-list');
+    const at = (y: number, h: number) => ({ nativeEvent: { contentOffset: { y }, contentSize: { height: h, width: 390 }, layoutMeasurement: { height: VIEW_H, width: 390 }, velocity: { x: 0, y: 0 } } });
+    fireEvent(list, 'scrollBeginDrag', at(0, 1000));
+    scrollTo(1000 - VIEW_H, 1000);
+    fireEvent(list, 'scrollEndDrag', at(1000 - VIEW_H, 1000));
+    // 正文接着往下长，每次都跟到新的底部（真机上 scrollToOffset 之后会来一次滚动事件）
+    const offset = jest.spyOn(FlatList.prototype, 'scrollToOffset');
+    for (const h of [1600, 2200, 2800]) {
+      grow(h);
+      expect(offset).toHaveBeenLastCalledWith({ offset: h - VIEW_H, animated: false });
+      scrollTo(h - VIEW_H, h);
+    }
+    expect(screen.getByTestId('jump-back')).toBeTruthy();
+  });
+});

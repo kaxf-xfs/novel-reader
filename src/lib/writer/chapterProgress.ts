@@ -64,3 +64,45 @@ export function storyGroups(items: ReadonlyArray<{ key: string }>): StoryGroup[]
   }
   return out;
 }
+
+/**
+ * 切章 / 跳转之后列表落在哪：
+ * - top：从那一章开头排起，不用再滚；
+ * - footer：列表最后一章的末尾（「接下来」上面露几行正文）；
+ * - start / end：某一章（分组 key，`c<章号>`）的开头 / 正文末尾。
+ */
+export type StoryLand = { kind: 'top' } | { kind: 'footer' } | { kind: 'start'; group: string } | { kind: 'end'; group: string };
+
+export interface LandMetrics {
+  groups: StoryGroup[];
+  /** 列表项在内容坐标里的位置（key → y / 高）。 */
+  geom: Map<string, { y: number; h: number }>;
+  contentH: number;
+  padBottom: number;
+  /** 列表末尾收尾面板（行动卡 / 进度卡 / 待审面板）的高度。 */
+  footerH: number;
+  viewH: number;
+  /** 落到收尾面板时，「接下来」上面留多少正文。 */
+  endLead: number;
+  /** 落到某一章末尾时，最后一行离屏幕底留多少（下面露出下一章开头，底栏开着也看得见最后几行）。 */
+  endTail: number;
+}
+
+/**
+ * 跳转的落点（列表滚动位置）；还量不到就返回 null，等下一次排版事件再算。
+ * - 某一章的末尾 = 正文最后一行停在离屏幕底 endTail 的地方，下面露出下一章开头（顶栏是 100%）；
+ * - 列表最后一章（最新一章，或正在写 / 待点头的草稿）的末尾就是收尾面板：落在「接下来」上面一点。
+ */
+export function landOffset(land: StoryLand, m: LandMetrics): number | null {
+  const footer = () => (m.contentH > 0 ? Math.max(0, m.contentH - m.padBottom - m.footerH - m.endLead) : null);
+  if (land.kind === 'top') return 0;
+  if (land.kind === 'footer') return footer();
+  const gi = m.groups.findIndex((g) => g.key === land.group);
+  if (gi < 0) return null;
+  const startBox = m.geom.get(m.groups[gi].startKey);
+  if (land.kind === 'start') return startBox ? Math.max(0, startBox.y) : null;
+  if (gi === m.groups.length - 1) return footer();
+  const nextBox = m.geom.get(m.groups[gi + 1].startKey);
+  if (!nextBox || !(m.viewH > 0)) return null;
+  return Math.max(startBox ? startBox.y : 0, nextBox.y - m.viewH + m.endTail);
+}
