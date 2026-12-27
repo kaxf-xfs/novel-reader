@@ -6,13 +6,13 @@
  * 转圈的遮罩，字一边写一边就能读。
  */
 
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Animated, AppState, Easing, FlatList, Pressable, StyleSheet, Text, View, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, type StyleProp, type ViewStyle, type ViewToken } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 
 import { setKeepAwake } from '../../lib/keepAwake';
 import { computeReaderStyles } from '../../lib/settings/styles';
-import { chapterReadPercent, groupKeyOf, storyGroups, type StoryGroup } from '../../lib/writer/chapterProgress';
+import { chapterReadPercent, groupKeyOf, landOffset, storyGroups, type StoryGroup, type StoryLand } from '../../lib/writer/chapterProgress';
 import { describeError } from '../../lib/writer/errors';
 import { formatCharCount } from '../../lib/writer/format';
 import { countChars } from '../../lib/writer/markdown';
@@ -27,7 +27,7 @@ import { useTextGrid } from '../../settings/useTextGrid';
 import { ConnectionSheet } from '../ConnectionSheet';
 import { Icon } from '../icons';
 import { useIsFocused, useNav } from '../Stack';
-import { insets, motion, paletteFromTheme, radius } from '../theme';
+import { insets, motion, paletteFromTheme, radius, type as typeScale } from '../theme';
 import { Button, IconButton, NATIVE_DRIVER, NavBar, Notice, PaletteProvider, PulseDot, Skeleton, StateView, Tap, usePalette } from '../ui';
 import { useWriter } from '../WriterContext';
 import {
@@ -74,6 +74,11 @@ const NEAR_END_PX = 260;
 const SPOT_SAVE_MS = 600;
 /** 回到最新一章末尾时，「接下来」上面留多少正文（露出最后几行，知道是接在哪儿）。 */
 const END_LEAD_PX = 150;
+/**
+ * 落到某一章末尾（不是最后一章）时，最后一行离屏幕底留多少：两行底栏和抬到它上面的「回到刚才」胶囊（38 高）
+ * 都在下面，最后几行不能被它们挡住。旧的单行底栏时是 150，换成两行底栏后不够了（12-27 合并时截图里「（本章完）」被挡）。
+ */
+const END_TAIL_PX = TOOLBAR_LIFT + 38 + 20;
 /** 排版事件停下来这么久才落下去（内容尺寸、收尾面板高度会连着来几次）。 */
 const LAND_SETTLE_MS = 120;
 /** 读者点了「写」之后多久内状态变成「在写」才算是他点的（按计划写这类要先等一个请求）。 */
@@ -82,8 +87,48 @@ const FOLLOW_WINDOW_MS = 8_000;
 const FOLLOW_EDGE_PX = 100;
 /** 写正文时不让屏幕自动锁（setKeepAwake 的标记）。 */
 const KEEP_AWAKE_TAG = 'writer-story-live';
+/** 跳转后「回到刚才」留多久（读者不动它就自己收起）。 */
+const BACK_CHIP_MS = 8_000;
 
 const EMPTY_ITEMS: StoryItem[] = [];
+
+/** 跳之前读到的位置：「回到刚才」用它原样排回去。 */
+interface BackPoint {
+  anchor: number;
+  offset: number;
+  index: number;
+  /** 胶囊上的字：「第 3 章 42%」。 */
+  where: string;
+}
+
+/** 顶栏百分比的小仓库：滚动时只通知副标题末尾那个数字重画（顶栏原来那条细进度条 12-27 删了：用户觉得没必要）。 */
+interface PercentStore {
+  get: () => number;
+  set: (v: number) => void;
+  subscribe: (fn: () => void) => () => void;
+}
+function createPercentStore(): PercentStore {
+  let value = 0;
+  const subs = new Set<() => void>();
+  return {
+    get: () => value,
+    set: (v) => {
+      const next = Math.max(0, Math.min(100, Math.round(v)));
+      if (next === value) return;
+      value = next;
+      subs.forEach((fn) => fn());
+    },
+    subscribe: (fn) => {
+      subs.add(fn);
+      return () => {
+        subs.delete(fn);
+      };
+    },
+  };
+}
+function usePercent(store: PercentStore): number {
+  return useSyncExternalStore(store.subscribe, store.get, store.get);
+}
 
 /** 段落里的字数（和 countChars 同一套：只数汉字、英文字母和数字）。 */
 function paraChars(it: StoryItem): number {
@@ -308,7 +353,7 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
   const contentH = useRef(0);
   const footerH = useRef(0);
   const padBottom = useRef(0);
-  const metaRef = useRef<StoryMetaHandle>(null);
+  const pctStore = useMemo(createPercentStore, []);
   const progressLiveRef = useRef<{ groups: StoryGroup[]; active: StoryGroup | null; items: StoryItem[] }>({ groups: [], active: null, items: [] });
   progressLiveRef.current = { groups, active: activeGroup, items: activeItems };
 
@@ -345,17 +390,20 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
     return chapterReadPercent({ scrollY: yRef.current, viewportH: viewHRef.current, bodyStart, bodyEnd });
   }, []);
 
-  /** 重算一次并交给顶栏的小组件（只重画那一行，不连带 FlatList 一起重画）。 */
+  /** 重算一次并交给顶栏副标题末尾的百分比（不连带 FlatList 一起重画）。 */
   const refreshProgress = useCallback(() => {
-    metaRef.current?.setPercent(computeProgress() ?? 0);
-  }, [computeProgress]);
+    pctStore.set(computeProgress() ?? 0);
+  }, [computeProgress, pctStore]);
 
+  // 跳转落点要等位置量出来：单元格排好时也催一次（定义在下面「切章」那一节）
+  const landSoonRef = useRef<() => void>(() => {});
   // 每个列表项外套一层 View 量它在内容里的位置；同时照常调用 FlatList 给的 onLayout，不影响它自己的排版。
   const recordCell = useCallback(
     (item: StoryItem, e: LayoutChangeEvent) => {
       const { y, height } = e.nativeEvent.layout;
       geomRef.current.set(item.key, { y, h: height });
       refreshProgress();
+      landSoonRef.current();
     },
     [refreshProgress],
   );
@@ -377,8 +425,8 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
     };
   }, [recordCell]);
 
-  // 当前章的分组变了（从屏幕顶上滑到下一章）就重算一次
-  useEffect(() => {
+  // 当前章的分组变了（从屏幕顶上滑到下一章）就重算一次；在画出来之前算，不闪上一章的数
+  useLayoutEffect(() => {
     refreshProgress();
   }, [activeGroup, refreshProgress]);
 
@@ -390,6 +438,19 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
     });
   }, [chapters, startIndex, memory, ctx, layoutSig]);
 
+  // ── 跳转后「回到刚才」 ──────────────────────────────────────────────────
+  // 每次切章 / 跳到章末之前记下读到的位置，跳完在底部短暂给一个「回到刚才」。读者自己翻出一屏、
+  // 或者 8 秒不理它，就收起；连着跳（连点几次上一章）记的是第一次跳之前的位置。
+  const backRef = useRef<BackPoint | null>(null);
+  const [back, setBackState] = useState<BackPoint | null>(null);
+  const [backTick, setBackTick] = useState(0);
+  const dragBase = useRef<number | null>(null);
+  const clearBack = useCallback(() => {
+    backRef.current = null;
+    dragBase.current = null;
+    setBackState(null);
+  }, []);
+
   const onScroll = useCallback(
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
       const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
@@ -398,6 +459,8 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
       viewH.current = layoutMeasurement.height;
       const gap = contentSize.height - (contentOffset.y + layoutMeasurement.height);
       atBottom.current = gap < FOLLOW_EDGE_PX;
+      // 只算读者自己拖出来的距离（跳转落下去的那一下、边写边跟的那几下都不算）
+      if (backRef.current && dragBase.current !== null && Math.abs(contentOffset.y - dragBase.current) > Math.max(viewHRef.current, 300)) clearBack();
       const near = gap < NEAR_END_PX;
       setNearEnd((prev) => (prev === near ? prev : near));
       const sc = contentOffset.y > 4;
@@ -406,7 +469,7 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
       if (saveTimer.current) clearTimeout(saveTimer.current);
       saveTimer.current = setTimeout(saveSpot, SPOT_SAVE_MS);
     },
-    [saveSpot, refreshProgress],
+    [saveSpot, refreshProgress, clearBack],
   );
 
   useEffect(
@@ -430,48 +493,73 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
   const viewability = useRef({ itemVisiblePercentThreshold: 10 }).current;
 
   // 回到上次读到的位置：先让它之前的段落排出来，再跳过去，期间把列表藏住
+  // 落好之后隔一帧再露出列表；重排时要清掉（不然上一次的定时器会把还没落好的新列表提前露出来）
+  const revealTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const revealSoon = useCallback(() => {
+    if (revealTimer.current) clearTimeout(revealTimer.current);
+    revealTimer.current = setTimeout(() => {
+      revealTimer.current = null;
+      setRestoring(false);
+    }, 60);
+  }, []);
   const tryRestore = useCallback(() => {
     const r = restore.current;
     if (!r) return;
     listRef.current?.scrollToOffset({ offset: r.offset + headerH.current, animated: false });
     restore.current = null;
-    setTimeout(() => setRestoring(false), 60);
+    revealSoon();
   }, []);
 
   // ── 切章：从某一章的开头排起 / 回到最新一章末尾 ─────────────────────────
   // 和阅读页的 jumpToChapter 一个思路：重排一个从目标章开始的列表，而不是在原列表里滚过去
   // （没排出来的段落高度是估的，滚过去会落偏）。回到末尾时把最新一章整章一次排出来，量好再落下，
   // 期间把列表藏住，读者看不到中间的跳动。
-  const endJump = useRef(false);
+  // 落点（章首以外的）要等位置量出来才知道：期间把列表藏住，量好了再落下去露出来
+  const landRef = useRef<StoryLand | null>(null);
   const landTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const landTarget = useCallback((): number | null => {
+    const land = landRef.current;
+    if (!land) return null;
+    return landOffset(land, {
+      groups: progressLiveRef.current.groups,
+      geom: geomRef.current,
+      contentH: contentH.current,
+      padBottom: padBottom.current,
+      footerH: footerH.current,
+      viewH: viewHRef.current,
+      endLead: END_LEAD_PX,
+      endTail: END_TAIL_PX,
+    });
+  }, []);
   const landNow = useCallback(() => {
     if (landTimer.current) clearTimeout(landTimer.current);
     landTimer.current = null;
-    if (!endJump.current) return;
-    if (contentH.current === 0) return; // 内容高度还没报上来：等下一次事件或兜底，别落到章首
-    endJump.current = false;
-    // 落在「接下来」上面一点：露出这一章最后几行，下面就是行动卡（写的时候是进度卡）
-    const target = Math.max(0, contentH.current - padBottom.current - footerH.current - END_LEAD_PX);
+    if (!landRef.current) return;
+    const target = landTarget();
+    if (target === null) return; // 位置还没报上来：等下一次事件或兜底，别落到章首
+    landRef.current = null;
     listRef.current?.scrollToOffset({ offset: target, animated: false });
-    setTimeout(() => setRestoring(false), 60);
-  }, []);
+    revealSoon();
+  }, [landTarget]);
   const landSoon = useCallback(() => {
-    if (!endJump.current) return;
+    if (!landRef.current) return;
     if (landTimer.current) clearTimeout(landTimer.current);
     landTimer.current = setTimeout(landNow, LAND_SETTLE_MS);
   }, [landNow]);
+  landSoonRef.current = landSoon;
   useEffect(() => {
     if (!restoring) return;
     // 兜底：内容尺寸事件没来也不能一直藏着
     const t = setTimeout(() => {
-      if (endJump.current) {
-        if (contentH.current > 0) landNow();
-        endJump.current = false;
+      if (landRef.current) {
+        landNow();
+        landRef.current = null;
       } else tryRestore();
       setRestoring(false); // 不管上面做没做成，都不能一直藏着
     }, 700);
     return () => clearTimeout(t);
-  }, [restoring, tryRestore, landNow]);
+    // listKey：连着跳时每次重排都重新给它 700ms
+  }, [restoring, listKey, tryRestore, landNow]);
   useEffect(
     () => () => {
       if (landTimer.current) clearTimeout(landTimer.current);
@@ -479,23 +567,87 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
     [],
   );
 
-  const [bar, setBar] = useState(false);
-  const jumpTo = useCallback((index: number, where: 'top' | 'end') => {
+  /** 列表要按新的起点重排：旧的位置、落点、进度一律作废。 */
+  const resetForRelayout = useCallback(() => {
     restore.current = null;
     headerH.current = 0;
     contentH.current = 0;
     footerH.current = 0;
     geomRef.current.clear(); // 列表要重排了，旧的位置作废；新的一章从 0% 重新算
-    endJump.current = where === 'end';
+    // 新列表从顶上开始：旧列表的滚动位置也作废（不然新一章刚排出来时按旧位置算，章首显示成 41%）
+    yRef.current = 0;
+    // 新列表还没报滚动位置：不能沿用旧列表的「停在最底下」，不然新列表一排出来变高就被当成要跟着往下长
+    atBottom.current = false;
+    landRef.current = null;
     if (landTimer.current) clearTimeout(landTimer.current);
     landTimer.current = null;
-    setRestoring(where === 'end'); // 跳到章首不用藏；上一次「到章末」还没落下也一并作废
+    pctStore.set(0);
+    // 「回到刚才」从新列表重新量读者拖了多远；旧列表排着的「存读到哪」和「露出列表」作废
+    dragBase.current = null;
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    saveTimer.current = null;
+    if (revealTimer.current) clearTimeout(revealTimer.current);
+    revealTimer.current = null;
     setTopChapter(null);
     setTopGroup(null);
-    setAnchor(index);
+  }, [pctStore]);
+
+  const [bar, setBar] = useState(false);
+  const jumpTo = useCallback(
+    (index: number, land: StoryLand) => {
+      resetForRelayout();
+      landRef.current = land.kind === 'top' ? null : land;
+      setRestoring(land.kind !== 'top'); // 跳到章首不用藏；上一次跳转还没落下也一并作废
+      setAnchor(index);
+      setListKey((k) => k + 1);
+    },
+    [resetForRelayout],
+  );
+
+  // 跳之前记下读到的位置（连着跳只记第一次的），跳完给「回到刚才」
+  const liveRef = useRef({ startIndex, groupNumber: null as number | null });
+  liveRef.current = { startIndex, groupNumber: activeGroup?.number ?? null };
+  const rememberSpot = useCallback(() => {
+    setBackTick((t) => t + 1);
+    if (backRef.current) return;
+    const r = restore.current; // 回到上次位置还没落下：那才是读者「刚才」的位置
+    const { startIndex: anchorNow, groupNumber } = liveRef.current;
+    const point: BackPoint = {
+      anchor: anchorNow,
+      offset: r ? r.offset : Math.max(0, yRef.current - headerH.current),
+      index: r ? r.index : topIndexRef.current,
+      // 上一次跳转还没落下时，眼前的章号 / 百分比还不是那个位置的：只说「回到刚才的位置」
+      where: !r && groupNumber !== null ? `第 ${groupNumber} 章 ${pctStore.get()}%` : '',
+    };
+    backRef.current = point;
+    dragBase.current = null;
+    setBackState(point);
+  }, [pctStore]);
+  /** 读者点出来的跳转（底栏、目录、列表顶上的「上一章」、回到最新）：都能一步回来。 */
+  const jumpFrom = useCallback(
+    (index: number, land: StoryLand) => {
+      rememberSpot();
+      jumpTo(index, land);
+    },
+    [rememberSpot, jumpTo],
+  );
+  const goLatestEnd = useCallback(() => jumpFrom(lastIndex, { kind: 'footer' }), [jumpFrom, lastIndex]);
+  /** 回到跳之前的位置：按原来的起点重排，再滚回原来的偏移（和进存档时「回到上次位置」同一套）。 */
+  const goBack = useCallback(() => {
+    const b = backRef.current;
+    if (!b) return;
+    clearBack();
+    resetForRelayout();
+    restore.current = { offset: b.offset, index: b.index };
+    setRestoring(true);
+    setAnchor(b.anchor);
     setListKey((k) => k + 1);
-  }, []);
-  const goLatestEnd = useCallback(() => jumpTo(lastIndex, 'end'), [jumpTo, lastIndex]);
+  }, [clearBack, resetForRelayout]);
+  useEffect(() => {
+    if (!back) return;
+    const t = setTimeout(clearBack, BACK_CHIP_MS);
+    return () => clearTimeout(t);
+  }, [back, backTick, clearBack]);
 
   const scrollToEnd = useCallback(() => listRef.current?.scrollToEnd({ animated: true }), []);
 
@@ -516,7 +668,7 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
     follow.current = 0;
     if (phase.kind === 'writing' && want) {
       if (startIndex === lastIndex) setTimeout(scrollToEnd, 80);
-      else goLatestEnd();
+      else jumpTo(lastIndex, { kind: 'footer' }); // 跟着读者点的「写」走，不算误跳，不给「回到刚才」
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase.kind, scrollToEnd]);
@@ -611,20 +763,9 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
     }
     return draft ? countChars(draftText) : 0;
   }, [activeGroup, data, chapters, draft, draftNumber, draftText]);
-  // 滚动中由 onScroll / onLayout 直接改顶栏那一行的状态（不重画整页）；这里给的是本次渲染时的值
-  const metaPercent = computeProgress() ?? 0;
-
-  // ── 导航栏副标题：读到哪 / 正在干什么 ───────────────────────────────────
-  const subtitle = useMemo(() => {
-    if (phase.kind === 'writing') return phase.revising ? '正在重写这一章' : '正在写下一章';
-    if (phase.kind === 'advancing') return '正在准备行动卡';
-    const n = topChapter ?? chapters[startIndex]?.number;
-    if (chapters.length === 0) return sessionName;
-    if (!n) return sessionName;
-    // 屏幕顶上是还没进章节列表的那一章（刚写完、待确认）：不写「第 3 / 2 章」这种对不上的数
-    if (!chapters.some((c) => c.number === n)) return `${sessionName} · 第 ${n} 章`;
-    return `${sessionName} · 第 ${n} / ${chapters.length} 章`;
-  }, [phase, topChapter, chapters, startIndex, sessionName]);
+  // 导航栏副标题一行：「存档 #168 · 第 4 章 · 7,944 字 · 5%」。总章数底栏里有，这里省掉省宽度；
+  // 正在写 / 准备行动卡的状态由正文下面的进度卡和底部小胶囊说，副标题只说读到哪。
+  const metaChapter = activeGroup?.number ?? null;
 
   // ── 收尾面板（列表的 footer） ───────────────────────────────────────────
   const footer = (
@@ -768,7 +909,7 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
           refreshProgress();
         }}
       >
-        <Tap onPress={() => jumpTo(startIndex - 1, 'top')} style={styles.prev} scale={1} testID="prev-chapter">
+        <Tap onPress={() => jumpFrom(startIndex - 1, { kind: 'top' })} style={styles.prev} scale={1} testID="prev-chapter">
           <Icon name="arrowUp" size={13} color={palette.muted} />
           <Text style={[styles.prevText, { color: palette.muted }]}>上一章：第 {chapters[startIndex - 1].number} 章</Text>
         </Tap>
@@ -791,24 +932,65 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
   // 在看前文：给一个「回到最新」，一点就回到最新一章末尾（行动卡 / 进度卡）
   const browsingEarlier = chapters.length > 1 && currentIdx >= 0 && currentIdx < lastIndex;
 
-  // 浮在底部的小胶囊：读者不在章末时告诉他那边的进展；在看前文时带他回最新一章末尾
+  // 浮在底部的小胶囊：读者不在章末时告诉他那边还在忙（写 / 准备行动卡）；在看前文时带他回最新一章末尾。
+  // 「这一章写完了」不再单独弹（12-26 用户：底栏本来就有「到章末」，多余）
   const pill =
-    !nearEnd && (phase.kind === 'writing' || phase.kind === 'review' || phase.kind === 'advancing')
+    !nearEnd && (phase.kind === 'writing' || phase.kind === 'advancing')
       ? phase.kind === 'writing'
         ? { live: true, text: draftChars > 0 ? `正在写 · ${formatCharCount(draftChars)}` : '正在写', id: 'float-pill' }
-        : phase.kind === 'review'
-          ? { live: false, text: '这一章写完了', id: 'float-pill' }
-          : { live: true, text: '正在准备行动卡', id: 'float-pill' }
+        : { live: true, text: '正在准备行动卡', id: 'float-pill' }
       : browsingEarlier
         ? { live: null, text: `回到最新 · 第 ${chapters[lastIndex].number} 章`, id: 'back-to-latest' }
         : null;
-  const onPill = () => (startIndex === lastIndex && pill?.id === 'float-pill' ? scrollToEnd() : goLatestEnd());
+  const onPill = () => {
+    if (startIndex === lastIndex && pill?.id === 'float-pill') {
+      rememberSpot();
+      scrollToEnd();
+    } else goLatestEnd();
+  };
+
+  // ── 底栏：上一章 / 下一章 / 到章末，都按屏幕上正在读的这一章算 ─────────────
+  // 草稿（正在写 / 待点头、还没进章节列表的那一章）排在最新一章后面，也算一章：
+  // 在最新一章读、下面还有草稿时，按钮是「下一章」（到草稿开头），不是「到章末」——以前这里只看
+  // 「是不是最后一个已存章节」，结果「到章末」跳过了下面整章草稿，落到整个存档的最末。
+  const draftGroupKey = draftBlocks.length > 0 && !chapters.some((c) => c.number === draftNumber) ? `c${draftNumber}` : null;
+  const draftAfter = !onDraft && draftGroupKey !== null;
+  const barTotal = chapters.length + (draftGroupKey || onDraft ? 1 : 0);
+  // 屏幕上这一章是列表的最后一章：它的末尾就是收尾面板（行动卡 / 进度卡 / 待审面板）
+  const atLastChapter = onDraft || (curIdx >= lastIndex && !draftAfter);
+  const goNext = () => {
+    if (atLastChapter) jumpFrom(lastIndex, { kind: 'footer' });
+    else if (curIdx < lastIndex) jumpFrom(curIdx + 1, { kind: 'top' });
+    else if (draftGroupKey) jumpFrom(lastIndex, { kind: 'start', group: draftGroupKey });
+  };
+  const goChapterStart = () => {
+    if (onDraft && currentNumber !== null) jumpFrom(lastIndex, { kind: 'start', group: `c${currentNumber}` });
+    else jumpFrom(curIdx, { kind: 'top' });
+  };
+  const goChapterEnd = () => {
+    if (atLastChapter) jumpFrom(lastIndex, { kind: 'footer' });
+    else jumpFrom(curIdx, { kind: 'end', group: `c${chapters[curIdx].number}` });
+  };
+  const [posMenu, setPosMenu] = useState(false);
+
+  // 跳转时一次排出多少项：要落到的位置之前的段落都得排出来，才量得到准确位置
+  const land = landRef.current;
+  let landRender: number | null = null;
+  if (land && land.kind !== 'top') {
+    const gi = land.kind === 'footer' ? -1 : groups.findIndex((g) => g.key === land.group);
+    const key = gi < 0 ? undefined : land.kind === 'start' ? groups[gi].startKey : groups[gi + 1]?.startKey;
+    const at = key ? data.findIndex((d) => d.key === key) : -1;
+    landRender = at >= 0 ? at + 14 : Math.max(data.length, 14);
+  }
 
   const contentStyle = [styles.content, rs.content, verifyFailed && styles.contentUnderFloat];
   const flatContent = StyleSheet.flatten(contentStyle) as { paddingTop?: number; paddingBottom?: number };
   padTopRef.current = Number(flatContent.paddingTop ?? 0);
   padBottom.current = Number(flatContent.paddingBottom ?? 0);
-  const toggleBar = useCallback(() => setBar((b) => !b), []);
+  const toggleBar = useCallback(() => {
+    setBar((b) => !b);
+    setPosMenu(false);
+  }, []);
 
   return (
     <PaletteProvider value={palette}>
@@ -816,11 +998,11 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
         {focused && <StatusBar style={palette.dark ? 'light' : 'dark'} />}
         <NavBar
           title={novelName}
-          subtitle={subtitle}
+          subtitle={sessionName}
+          subtitleContent={activeGroup ? <StoryMeta store={pctStore} lead={sessionName} chapter={metaChapter} chars={activeChars ?? 0} /> : undefined}
           serif
           onBack={nav.pop}
           bordered={scrolled}
-          meta={activeGroup ? <StoryMeta key={`${listKey}:${activeGroup.key}`} ref={metaRef} chars={activeChars ?? 0} percent={metaPercent} /> : undefined}
           right={
             <>
               <IconButton icon="list" label="目录" onPress={() => setSheet('toc')} disabled={chapters.length === 0} testID="open-toc" />
@@ -870,11 +1052,14 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
             onScroll={onScroll}
             onScrollBeginDrag={() => {
               touching.current = true;
-              // 读者自己动手了：排着的「回到上次位置」「落到末尾」都作废，底栏收起
+              // 读者自己动手了：排着的「回到上次位置」「落到某处」都作废，底栏收起
               restore.current = null;
-              endJump.current = false;
+              landRef.current = null;
               setRestoring(false);
               setBar(false);
+              setPosMenu(false);
+              // 「回到刚才」从这里开始量读者自己翻了多远
+              if (backRef.current && dragBase.current === null) dragBase.current = yRef.current;
             }}
             onScrollEndDrag={() => {
               touching.current = false;
@@ -891,7 +1076,7 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
             viewabilityConfig={viewability}
             // 不用 maintainVisibleContentPosition：iOS 上它在每次界面提交后按「第一个露出来的子视图」
             // 挪滚动位置，读者往下翻行动卡时会被拉回正文末尾（追加 2，报告第 2 节）
-            initialNumToRender={restore.current ? restore.current.index + 14 : endJump.current ? Math.max(data.length, 14) : 14}
+            initialNumToRender={restore.current ? restore.current.index + 14 : landRender ?? 14}
             maxToRenderPerBatch={12}
             windowSize={9}
             onContentSizeChange={(_, h) => {
@@ -899,8 +1084,11 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
               contentH.current = h;
               refreshProgress();
               // 正文往下长：读者停在最底下就跟着走（只在写的时候；往上翻了、手指在屏幕上都不跟）
-              if (grew && phase.kind === 'writing' && atBottom.current && !touching.current && !gliding.current && !restore.current && !endJump.current && viewH.current > 0) {
-                listRef.current?.scrollToOffset({ offset: Math.max(0, h - viewH.current), animated: false });
+              if (grew && phase.kind === 'writing' && atBottom.current && !touching.current && !gliding.current && !restore.current && !landRef.current && viewH.current > 0) {
+                const to = Math.max(0, h - viewH.current);
+                // 跟着往下长不是读者翻的：「回到刚才」量拖了多远的起点一起挪，免得把它误收
+                if (dragBase.current !== null) dragBase.current += to - yRef.current;
+                listRef.current?.scrollToOffset({ offset: to, animated: false });
               }
               if (restore.current && h >= restore.current.offset + 200) tryRestore();
               landSoon();
@@ -912,24 +1100,57 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
           />
         )}
 
-        {pill && <FloatingPill key={pill.id} live={pill.live} text={pill.text} onPress={onPill} testID={pill.id} lifted={bar} />}
+        {/* 底部同一个位置只放一个：刚跳完时是「回到刚才」（短暂），平时是进展 / 回到最新；开着章内菜单时都让开 */}
+        {back && !posMenu ? (
+          <FloatingPill
+            key={`back-${backTick}`}
+            live={null}
+            lead="undo"
+            trail={false}
+            text={back.where ? `回到刚才 · ${back.where}` : '回到刚才的位置'}
+            a11y={`回到跳转之前读到的位置${back.where ? `：${back.where}` : ''}`}
+            onPress={goBack}
+            testID="jump-back"
+            lifted={bar}
+          />
+        ) : (
+          pill && !posMenu && <FloatingPill key={pill.id} live={pill.live} text={pill.text} onPress={onPill} testID={pill.id} lifted={bar} />
+        )}
         {!nothingToShow && (state.verifying || phase.kind === 'loading') && (
           <VerifyFloat error={state.loadError} syncing={state.syncing} onRetry={() => void controller.sync()} />
         )}
         <ChapterBar
           visible={bar && !nothingToShow && chapters.length > 0}
           number={onDraft ? currentNumber! : chapters[curIdx]?.number ?? 0}
-          total={onDraft ? chapters.length + 1 : chapters.length}
+          total={barTotal}
           canPrev={onDraft || curIdx > 0}
-          atLatest={onDraft || curIdx >= lastIndex}
+          atLast={atLastChapter}
+          menuOpen={posMenu}
           onToc={() => {
             setBar(false);
+            setPosMenu(false);
             setSheet('toc');
           }}
-          onPrev={() => jumpTo(onDraft ? lastIndex : curIdx - 1, 'top')}
-          onNext={() => (curIdx >= lastIndex ? goLatestEnd() : jumpTo(curIdx + 1, 'top'))}
+          onPrev={() => {
+            setPosMenu(false);
+            jumpFrom(onDraft ? lastIndex : curIdx - 1, { kind: 'top' });
+          }}
+          onNext={() => {
+            setPosMenu(false);
+            goNext();
+          }}
+          onPosition={() => setPosMenu((m) => !m)}
+          onChapterStart={() => {
+            setPosMenu(false);
+            goChapterStart();
+          }}
+          onChapterEnd={() => {
+            setPosMenu(false);
+            goChapterEnd();
+          }}
           onTypography={() => {
             setBar(false);
+            setPosMenu(false);
             setSheet('typography');
           }}
         />
@@ -942,7 +1163,7 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
           onClose={() => setSheet(null)}
           onSelect={(i) => {
             setSheet(null);
-            jumpTo(i, 'top');
+            jumpFrom(i, { kind: 'top' });
           }}
           onSelectDraft={() => {
             setSheet(null);
@@ -1020,99 +1241,141 @@ function ReadingSkeleton({ marginH }: { marginH: number }) {
   );
 }
 
-export interface StoryMetaHandle {
-  setPercent: (percent: number) => void;
-}
-
 /**
- * 章节页顶栏下面那一行：左边「本章 N 字」，右边「已读 N%」，底下一条细进度条。
- * 滚动时父组件通过 ref 只改这一行的状态，不连带正文列表一起重画（不引入滚动卡顿）。
+ * 章节页顶栏的副标题一行：「存档 #168 · 第 4 章 · 7,944 字 · 5%」。
+ * 太长时只截前面的存档名，章号、字数、百分比不截。百分比从小仓库里读：滚动时只有这一行重画，
+ * 不连带正文列表一起重画（不引入滚动卡顿）。
  */
-const StoryMeta = forwardRef<StoryMetaHandle, { chars: number; percent: number }>(function StoryMeta({ chars, percent }, ref) {
+function StoryMeta({ store, lead, chapter, chars }: { store: PercentStore; lead: string; chapter: number | null; chars: number }) {
   const p = usePalette();
-  const [pct, setPct] = useState(percent);
-  const shown = Math.max(0, Math.min(100, Math.round(pct)));
-  // 父组件重画时给的是按最新几何 / 滚动位置算出的值；滚动过程中父组件不重画，靠 ref 直接更新
-  useEffect(() => {
-    setPct(percent);
-  }, [percent]);
-  useImperativeHandle(
-    ref,
-    () => ({
-      setPercent: (v: number) => setPct((prev) => (prev === v ? prev : v)),
-    }),
-    [],
-  );
+  const pct = usePercent(store);
+  const charsText = formatCharCount(chars);
+  const chapterText = chapter !== null ? `第 ${chapter} 章` : null;
+  const a11y = [lead, chapterText, `本章 ${charsText}`, `已读 ${pct}%`].filter(Boolean).join('，');
   return (
-    <View style={styles.meta} testID="story-meta" accessibilityLabel={`本章 ${formatCharCount(chars)}，已读 ${shown}%`}>
-      <View style={styles.metaRow}>
-        <Text style={[styles.metaText, { color: p.muted }]} testID="story-meta-chars" numberOfLines={1}>
-          本章 {formatCharCount(chars)}
+    <View style={styles.metaRow} testID="story-meta" accessible accessibilityLabel={a11y}>
+      <Text style={[styles.metaText, styles.metaLead, { color: p.muted }]} numberOfLines={1} testID="story-meta-lead">
+        {lead}
+      </Text>
+      {/* 后面这一段不截：章号、字数、百分比。「·」单独一段、左右固定留白（不靠空格字符：不同字体里
+          空格宽窄不一，段首的空格有的排版还会吃掉） */}
+      <View style={styles.metaTail}>
+        {chapterText && (
+          <>
+            <MetaDot color={p.muted} />
+            <Text style={[styles.metaText, { color: p.muted }]} numberOfLines={1}>
+              {chapterText}
+            </Text>
+          </>
+        )}
+        <MetaDot color={p.muted} />
+        <Text style={[styles.metaText, { color: p.muted }]} numberOfLines={1} testID="story-meta-chars">
+          {charsText}
         </Text>
-        <Text style={[styles.metaText, { color: p.muted }]} testID="story-meta-percent" numberOfLines={1}>
-          已读 {shown}%
+        <MetaDot color={p.muted} />
+        <Text style={[styles.metaText, { color: p.muted }]} numberOfLines={1} testID="story-meta-percent">
+          {pct}%
         </Text>
-      </View>
-      <View style={[styles.metaTrack, { backgroundColor: p.hair }]} pointerEvents="none">
-        <View style={[styles.metaFill, { backgroundColor: p.accent, width: `${shown}%` }]} />
       </View>
     </View>
   );
-});
+}
+
+function MetaDot({ color }: { color: string }) {
+  return <Text style={[styles.metaText, styles.metaDot, { color }]}>·</Text>;
+}
 
 /**
  * 点正文出来的底部工具栏：和阅读页是同一个组件（reader/toolbar/ReadingToolbar），这里只管配哪些按钮。
- * 上面一行翻章：上一章 · 第几章 · 下一章；在最新一章时「下一章」换成「到章末」，一步回到行动卡 / 进度卡。
- * 下面一行功能：目录 · 排版。
- *
- * 留给后续功能的位置（都是可选的，不传就不显示）：
- *  - onPosition：中间的「第 N / M 章」变成可点的小胶囊（点开「回到本章开头」之类的章内跳转）
- *  - extraActions：功能行里排在「目录」和「排版」之间的入口（图标 + 两字，例如章首、章末、回去）
+ * 上面一行翻章：上一章 · 第几章 · 下一章，都按屏幕上正在读的这一章算（草稿也算一章）；
+ * 这一章是列表最后一章时「下一章」换成「到章末」：到它的末尾（行动卡 / 进度卡 / 待审面板）。
+ * 中间的「第 n / N 章」是可点的小胶囊，点开在工具栏上方弹出章内跳转：本章开头、本章末尾。
+ * 下面一行功能：目录 · 排版。还要加入口时用 extraActions（排在两者之间，图标 + 两字）。
  */
 function ChapterBar(props: {
   visible: boolean;
   number: number;
   total: number;
   canPrev: boolean;
-  atLatest: boolean;
+  atLast: boolean;
+  menuOpen: boolean;
   onToc: () => void;
   onPrev: () => void;
   onNext: () => void;
+  onPosition: () => void;
+  onChapterStart: () => void;
+  onChapterEnd: () => void;
   onTypography: () => void;
-  onPosition?: () => void;
   extraActions?: ToolbarAction[];
 }) {
   const p = usePalette();
-  const { number, total, canPrev, atLatest } = props;
+  const { number, total, canPrev, atLast, menuOpen } = props;
   return (
-    <ReadingToolbar
-      testID="chapter-bar"
-      visible={props.visible}
-      palette={p}
-      prev={{ label: '上一章', onPress: props.onPrev, disabled: !canPrev, testID: 'bar-prev' }}
-      position={{
-        label: `第 ${number} / ${total} 章`,
-        accessibilityLabel: `第 ${number} 章，共 ${total} 章`,
-        onPress: props.onPosition,
-        testID: 'bar-position',
-      }}
-      next={
-        atLatest
-          ? { label: '到章末', icon: 'toEnd', onPress: props.onNext, testID: 'bar-next', accessibilityLabel: '到最新一章末尾' }
-          : { label: '下一章', onPress: props.onNext, testID: 'bar-next' }
-      }
-      actions={[
-        { key: 'toc', label: '目录', icon: 'list', onPress: props.onToc, testID: 'bar-toc' },
-        ...(props.extraActions ?? []),
-        { key: 'typography', label: '排版', icon: 'type', onPress: props.onTypography, testID: 'bar-typography' },
-      ]}
-    />
+    <>
+      {menuOpen && props.visible && (
+        <View style={styles.posMenuWrap} pointerEvents="box-none">
+          <View style={[styles.posMenu, { backgroundColor: p.surfaceRaised, borderColor: p.outline }]} testID="chapter-menu">
+            <Tap onPress={props.onChapterStart} scale={1} style={styles.posItem} testID="menu-chapter-start" accessibilityLabel={`回到第 ${number} 章开头`}>
+              <Icon name="toStart" size={16} color={p.muted} strokeWidth={2} />
+              <Text style={[styles.posItemText, { color: p.text }]}>本章开头</Text>
+            </Tap>
+            <View style={[styles.posSep, { backgroundColor: p.hair }]} />
+            <Tap onPress={props.onChapterEnd} scale={1} style={styles.posItem} testID="menu-chapter-end" accessibilityLabel={`到第 ${number} 章末尾`}>
+              <Icon name="toEnd" size={16} color={p.muted} strokeWidth={2} />
+              <Text style={[styles.posItemText, { color: p.text }]}>本章末尾</Text>
+            </Tap>
+          </View>
+        </View>
+      )}
+      <ReadingToolbar
+        testID="chapter-bar"
+        visible={props.visible}
+        palette={p}
+        prev={{ label: '上一章', onPress: props.onPrev, disabled: !canPrev, testID: 'bar-prev' }}
+        position={{
+          label: `第 ${number} / ${total} 章`,
+          accessibilityLabel: `第 ${number} 章，共 ${total} 章。点开可以回到本章开头或到本章末尾`,
+          onPress: props.onPosition,
+          expanded: menuOpen,
+          testID: 'bar-position',
+        }}
+        next={
+          atLast
+            ? { label: '到章末', icon: 'toEnd', onPress: props.onNext, testID: 'bar-next', accessibilityLabel: `到第 ${number} 章末尾` }
+            : { label: '下一章', onPress: props.onNext, testID: 'bar-next' }
+        }
+        actions={[
+          { key: 'toc', label: '目录', icon: 'list', onPress: props.onToc, testID: 'bar-toc' },
+          ...(props.extraActions ?? []),
+          { key: 'typography', label: '排版', icon: 'type', onPress: props.onTypography, testID: 'bar-typography' },
+        ]}
+      />
+    </>
   );
 }
 
 /** 压在正文上的小胶囊：用反色（标题色做底、页面色做字），任何主题下都醒目。 */
 /** live：true = 还在进行（跳动的点）；false = 好了（对勾）；null = 只是带路（不要前面的标记）。 */
-function FloatingPill({ live, text, onPress, testID, lifted }: { live: boolean | null; text: string; onPress: () => void; testID: string; lifted?: boolean }) {
+/** lead：最前面换成一个图标（例如「回到刚才」的撤销箭头）；trail=false 不要最后的向下箭头。 */
+function FloatingPill({
+  live,
+  text,
+  onPress,
+  testID,
+  lifted,
+  lead,
+  trail = true,
+  a11y,
+}: {
+  live: boolean | null;
+  text: string;
+  onPress: () => void;
+  testID: string;
+  lifted?: boolean;
+  lead?: 'undo';
+  trail?: boolean;
+  a11y?: string;
+}) {
   const p = usePalette();
   const v = useRef(new Animated.Value(0)).current;
   useEffect(() => {
@@ -1123,10 +1386,16 @@ function FloatingPill({ live, text, onPress, testID, lifted }: { live: boolean |
       style={[styles.pillWrap, lifted && { bottom: TOOLBAR_LIFT }, { opacity: v, transform: [{ translateY: v.interpolate({ inputRange: [0, 1], outputRange: [12, 0] }) }] }]}
       pointerEvents="box-none"
     >
-      <Tap onPress={onPress} style={[styles.pill, { backgroundColor: p.heading }]} accessibilityLabel={`${text}，点一下回到最新一章末尾`} testID={testID}>
-        {live === true ? <PulseDot color={p.bg} size={6} /> : live === false ? <Icon name="check" size={14} color={p.bg} strokeWidth={2.2} /> : null}
+      <Tap onPress={onPress} style={[styles.pill, { backgroundColor: p.heading }]} accessibilityLabel={a11y ?? `${text}，点一下回到最新一章末尾`} testID={testID}>
+        {lead ? (
+          <Icon name={lead} size={14} color={p.bg} strokeWidth={2} />
+        ) : live === true ? (
+          <PulseDot color={p.bg} size={6} />
+        ) : live === false ? (
+          <Icon name="check" size={14} color={p.bg} strokeWidth={2.2} />
+        ) : null}
         <Text style={[styles.pillText, { color: p.bg }]}>{text}</Text>
-        <Icon name="arrowDown" size={14} color={p.bg} strokeWidth={2} />
+        {trail && <Icon name="arrowDown" size={14} color={p.bg} strokeWidth={2} />}
       </Tap>
     </Animated.View>
   );
@@ -1151,11 +1420,11 @@ const styles = StyleSheet.create({
   },
   skeleton: { paddingTop: 36 },
 
-  meta: { paddingTop: 0, paddingBottom: 6 },
-  metaRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, minHeight: 16, gap: 12 },
-  metaText: { fontSize: 12, lineHeight: 16, fontVariant: ['tabular-nums'] },
-  metaTrack: { height: 2, borderRadius: 1, marginHorizontal: 16, marginTop: 3, overflow: 'hidden' },
-  metaFill: { height: 2, borderRadius: 1 },
+  metaRow: { flexDirection: 'row', alignItems: 'center', maxWidth: '100%', marginTop: 1 },
+  metaText: { ...typeScale.caption, fontVariant: ['tabular-nums'] },
+  metaLead: { flexShrink: 1, minWidth: 0 },
+  metaTail: { flexShrink: 0, flexDirection: 'row', alignItems: 'center' },
+  metaDot: { marginHorizontal: 3.5 },
 
   openingHead: { marginTop: 12, marginBottom: 30 },
   openingNovel: { fontSize: 28, lineHeight: 38, fontWeight: '600' },
@@ -1170,6 +1439,21 @@ const styles = StyleSheet.create({
   prev: { flexDirection: 'row', gap: 6, alignItems: 'center', justifyContent: 'center', minHeight: 44, marginBottom: 8 },
   prevText: { fontSize: 13 },
 
+  posMenuWrap: { position: 'absolute', left: 0, right: 0, bottom: TOOLBAR_LIFT - 2, alignItems: 'center' },
+  posMenu: {
+    minWidth: 168,
+    borderRadius: radius.md,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+    shadowColor: '#000',
+    shadowOpacity: 0.16,
+    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 6,
+  },
+  posItem: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 46, paddingHorizontal: 18 },
+  posItemText: { fontSize: 15, fontWeight: '500' },
+  posSep: { height: StyleSheet.hairlineWidth, marginLeft: 18 },
   pillWrap: { position: 'absolute', left: 0, right: 0, bottom: insets.bottom + 14, alignItems: 'center' },
   pill: {
     flexDirection: 'row',

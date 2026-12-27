@@ -52,6 +52,8 @@ export interface ToolbarPosition {
   label: string;
   /** 给了就是可点的小胶囊（点开进度面板等二级入口）；不给就是一行安静的说明文字。 */
   onPress?: () => void;
+  /** 点开的东西现在开着：小箭头朝下，读屏报「已展开」。 */
+  expanded?: boolean;
   testID?: string;
   accessibilityLabel?: string;
 }
@@ -203,12 +205,19 @@ function PositionChip({ position, palette: p }: { position: ToolbarPosition; pal
     );
   }
   return (
-    <Tap onPress={position.onPress} scale={0.96} style={styles.chipHit} testID={position.testID} accessibilityLabel={position.accessibilityLabel ?? position.label}>
+    <Tap
+      onPress={position.onPress}
+      scale={0.96}
+      style={styles.chipHit}
+      testID={position.testID}
+      accessibilityLabel={position.accessibilityLabel ?? position.label}
+      accessibilityState={position.expanded === undefined ? undefined : { expanded: position.expanded }}
+    >
       <View style={[styles.chip, { backgroundColor: p.surface, borderColor: p.outline }]}>
         <Text style={[styles.positionText, { color: p.text }]} numberOfLines={1} maxFontSizeMultiplier={MAX_FONT_SCALE}>
           {position.label}
         </Text>
-        <Icon name="chevronUp" size={12} color={p.muted} strokeWidth={2} />
+        <Icon name={position.expanded ? 'chevronDown' : 'chevronUp'} size={12} color={p.muted} strokeWidth={2} />
       </View>
     </Tap>
   );

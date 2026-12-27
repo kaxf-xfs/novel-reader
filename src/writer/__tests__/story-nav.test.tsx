@@ -313,6 +313,14 @@ describe('多章存档切章（追加 3）', () => {
     fireEvent.press(screen.getByTestId('open-toc'));
     fireEvent.press(await screen.findByTestId('toc-0'));
     await waitFor(() => expect(listKeys()[0]).toBe('c1-head'));
+    // 刚跳完，底部那个位置先给「回到刚才」；读者自己往下读出一屏后它收起，换回「回到最新」
+    expect(await screen.findByTestId('jump-back')).toBeTruthy();
+    expect(screen.queryByTestId('back-to-latest')).toBeNull();
+    fireEvent(screen.getByTestId('story-list'), 'scrollBeginDrag');
+    fireEvent.scroll(screen.getByTestId('story-list'), {
+      nativeEvent: { contentOffset: { x: 0, y: 900 }, contentSize: { width: 390, height: 3000 }, layoutMeasurement: { width: 390, height: 700 } },
+    });
+    await waitFor(() => expect(screen.queryByTestId('jump-back')).toBeNull());
     const pill = await screen.findByTestId('back-to-latest');
     const spies = scrollSpies();
     fireEvent.press(pill);

@@ -1,4 +1,4 @@
-import { chapterReadPercent, groupKeyOf, storyGroups } from '../chapterProgress';
+import { chapterReadPercent, groupKeyOf, landOffset, storyGroups, type LandMetrics } from '../chapterProgress';
 
 describe('chapterReadPercent：本章阅读进度', () => {
   const base = { viewportH: 700, bodyStart: 20, bodyEnd: 1620 }; // 正文 1600pt，可滚 900pt
@@ -65,5 +65,48 @@ describe('storyGroups：把列表项按章分组', () => {
     expect(groupKeyOf('c3-0')).toBe('c3');
     expect(groupKeyOf('draft-head')).toBe('draft');
     expect(groupKeyOf('intent')).toBeNull();
+  });
+});
+
+describe('landOffset：跳转落点（到章末 / 本章开头）', () => {
+  const groups = storyGroups([{ key: 'c2-head' }, { key: 'c2-0' }, { key: 'c2-1' }, { key: 'c3-head' }, { key: 'c3-0' }]);
+  const geom = new Map([
+    ['c2-head', { y: 64, h: 90 }],
+    ['c2-0', { y: 154, h: 900 }],
+    ['c2-1', { y: 1054, h: 600 }],
+    ['c3-head', { y: 1700, h: 90 }],
+    ['c3-0', { y: 1790, h: 1200 }],
+  ]);
+  const m: LandMetrics = { groups, geom, contentH: 3600, padBottom: 90, footerH: 500, viewH: 700, endLead: 150, endTail: 150 };
+
+  it('不是最后一章：本章末尾 = 最后一行停在离屏幕底 150 处（下面露出下一章开头），顶栏是 100%', () => {
+    const y = landOffset({ kind: 'end', group: 'c2' }, m);
+    expect(y).toBe(1700 - 700 + 150);
+    expect(chapterReadPercent({ scrollY: y!, viewportH: 700, bodyStart: 64, bodyEnd: 1700 })).toBe(100);
+  });
+
+  it('列表最后一章：本章末尾就是收尾面板（行动卡）上面露一点正文，不是更后面的东西', () => {
+    expect(landOffset({ kind: 'end', group: 'c3' }, m)).toBe(3600 - 90 - 500 - 150);
+    expect(landOffset({ kind: 'footer' }, m)).toBe(3600 - 90 - 500 - 150);
+  });
+
+  it('本章开头 = 章名行的顶；从那一章排起时不用滚', () => {
+    expect(landOffset({ kind: 'start', group: 'c3' }, m)).toBe(1700);
+    expect(landOffset({ kind: 'top' }, m)).toBe(0);
+  });
+
+  it('一章不满一屏：末尾不会落到它开头的上面去', () => {
+    const short = new Map(geom);
+    short.set('c3-head', { y: 400, h: 90 });
+    expect(landOffset({ kind: 'end', group: 'c2' }, { ...m, geom: short })).toBe(64);
+  });
+
+  it('还量不到（下一章章名没排出来、内容高度没报上来、没有这一章）返回 null，等下一次排版', () => {
+    const partial = new Map(geom);
+    partial.delete('c3-head');
+    expect(landOffset({ kind: 'end', group: 'c2' }, { ...m, geom: partial })).toBeNull();
+    expect(landOffset({ kind: 'start', group: 'c3' }, { ...m, geom: partial })).toBeNull();
+    expect(landOffset({ kind: 'footer' }, { ...m, contentH: 0 })).toBeNull();
+    expect(landOffset({ kind: 'end', group: 'c9' }, m)).toBeNull();
   });
 });

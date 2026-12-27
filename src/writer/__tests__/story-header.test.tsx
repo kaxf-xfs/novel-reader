@@ -69,7 +69,7 @@ function textOf(node: { props: { children?: unknown } }): string {
 }
 
 function charsLabel(chars: number): string {
-  return `本章 ${formatCharCount(chars)}`;
+  return formatCharCount(chars);
 }
 
 function flatList() {
@@ -96,7 +96,7 @@ describe('创作区章节页顶栏：本章字数 + 本章阅读进度', () => {
 
     const ch2 = backend.session('n1', 's1').chapters[1];
     expect(textOf(screen.getByTestId('story-meta-chars'))).toBe(charsLabel(countChars(ch2.body)));
-    expect(textOf(screen.getByTestId('story-meta-percent'))).toBe('已读 0%');
+    expect(textOf(screen.getByTestId('story-meta-percent'))).toBe('0%');
 
     const list = screen.getByTestId('story-list');
     fireEvent(list, 'layout', { nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 700 } } });
@@ -110,14 +110,14 @@ describe('创作区章节页顶栏：本章字数 + 本章阅读进度', () => {
 
     const half = Math.round(20 + (maxScroll - 20) / 2);
     scrollList(list, half, 700, 2000);
-    expect(textOf(screen.getByTestId('story-meta-percent'))).toBe('已读 50%');
+    expect(textOf(screen.getByTestId('story-meta-percent'))).toBe('50%');
 
     // 滚到正文最后一行贴到屏幕底 = 100%
     scrollList(list, maxScroll, 700, 2000);
-    expect(textOf(screen.getByTestId('story-meta-percent'))).toBe('已读 100%');
+    expect(textOf(screen.getByTestId('story-meta-percent'))).toBe('100%');
     // 继续往下翻行动卡，不再涨也不降
     scrollList(list, maxScroll + 600, 700, 2000);
-    expect(textOf(screen.getByTestId('story-meta-percent'))).toBe('已读 100%');
+    expect(textOf(screen.getByTestId('story-meta-percent'))).toBe('100%');
   });
 
   it('切到别的章：字数和进度都按那一章重新算；滑到下一章顶上时换成下一章', async () => {
@@ -134,7 +134,7 @@ describe('创作区章节页顶栏：本章字数 + 本章阅读进度', () => {
 
     // 切章后从第 1 章开头重排：字数是第 1 章的，进度从 0% 重新开始
     expect(textOf(screen.getByTestId('story-meta-chars'))).toBe(charsLabel(countChars(ch1.body)));
-    expect(textOf(screen.getByTestId('story-meta-percent'))).toBe('已读 0%');
+    expect(textOf(screen.getByTestId('story-meta-percent'))).toBe('0%');
 
     const list = screen.getByTestId('story-list');
     layout('story-cell-c1-head', 20, 80);
@@ -144,7 +144,7 @@ describe('创作区章节页顶栏：本章字数 + 本章阅读进度', () => {
 
     // 第 1 章正文从 20 到下一章章名 820；可视 700，可滚 120 → y = 70 正好一半
     scrollList(list, 70, 700, 3000);
-    expect(textOf(screen.getByTestId('story-meta-percent'))).toBe('已读 50%');
+    expect(textOf(screen.getByTestId('story-meta-percent'))).toBe('50%');
 
     // 滑到第 2 章开头：顶栏换成第 2 章的字数，进度按第 2 章算（还没往下滚 = 0%）
     const data = flatList().props.data as StoryItem[];
@@ -153,7 +153,7 @@ describe('创作区章节页顶栏：本章字数 + 本章阅读进度', () => {
       flatList().props.onViewableItemsChanged({ viewableItems: [{ item: head, key: 'c2-head', index: data.indexOf(head), isViewable: true }], changed: [] });
     });
     await waitFor(() => expect(textOf(screen.getByTestId('story-meta-chars'))).toBe(charsLabel(countChars(ch2.body))), LONG);
-    expect(textOf(screen.getByTestId('story-meta-percent'))).toBe('已读 0%');
+    expect(textOf(screen.getByTestId('story-meta-percent'))).toBe('0%');
   });
 
   it('读前文的长章、下一章还没排出来时：先按已排出的段落估正文终点，不会一直卡在 0%；量到下一章后换成精确值', async () => {
@@ -175,12 +175,12 @@ describe('创作区章节页顶栏：本章字数 + 本章阅读进度', () => {
     fireEvent(list, 'contentSizeChange', 390, 3000);
     layout('story-footer', 0, 500);
     scrollList(list, halfY, 700, 3000);
-    expect(textOf(screen.getByTestId('story-meta-percent'))).toMatch(/^已读 (49|50|51)%$/);
+    expect(textOf(screen.getByTestId('story-meta-percent'))).toMatch(/^(49|50|51)%$/);
 
     // 下一章章名排出来量到了：改用精确的正文终点
     layout('story-cell-c2-head', 1200, 80);
     scrollList(list, 260, 700, 3000); // (260-20)/(1200-700-20)=240/480=50%
-    expect(textOf(screen.getByTestId('story-meta-percent'))).toBe('已读 50%');
+    expect(textOf(screen.getByTestId('story-meta-percent'))).toBe('50%');
     expect(pad).toBeGreaterThan(0);
   });
 
@@ -200,6 +200,22 @@ describe('创作区章节页顶栏：本章字数 + 本章阅读进度', () => {
     });
     await waitFor(() => expect(textOf(screen.getByTestId('story-meta-chars'))).toBe(charsLabel(countChars(TEXT[2]))), LONG);
     // 草稿这章在列表最下面，章末是进度卡（不算正文）——顶栏有字数，进度也正常显示着
-    expect(textOf(screen.getByTestId('story-meta-percent'))).toMatch(/^已读 \d+%$/);
+    expect(textOf(screen.getByTestId('story-meta-percent'))).toMatch(/^\d+%$/);
+  });
+
+  it('字数、百分比并进副标题那一行：「存档 · 第 n 章 · 字数 · 百分比」，不再单独占一行；无障碍标签写全「已读」', async () => {
+    const { backend, services } = setup(2);
+    renderStory(services);
+    await screen.findByTestId('card-0', {}, LONG);
+    const ch2 = backend.session('n1', 's1').chapters[1];
+    const meta = screen.getByTestId('story-meta');
+    // 「·」是单独一段、靠左右留白隔开（不靠空格字符），拼起来的文字里没有空格
+    expect(meta).toHaveTextContent(`存档 #2·第 2 章·${formatCharCount(countChars(ch2.body))}·0%`);
+    expect(meta.props.accessibilityLabel).toBe(`存档 #2，第 2 章，本章 ${formatCharCount(countChars(ch2.body))}，已读 0%`);
+    // 只有存档名那一段可以被截断；章号、字数、百分比那一段不截
+    expect(StyleSheet.flatten(screen.getByTestId('story-meta-lead').props.style).flexShrink).toBe(1);
+    // 顶栏那条细进度条 12-27 删了（用户：没太多必要），百分比只在副标题里
+    expect(screen.queryByTestId('story-progress')).toBeNull();
+    expect(screen.queryByText(/第 2 \/ 2 章/)).toBeNull();
   });
 });
