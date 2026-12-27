@@ -1,0 +1,271 @@
+/**
+ * 入戏：全屏弹层 + 里面的几页（首页 → 新开一档 → 存档页；人物小传从存档页进）。
+ *
+ * 内容只在打开时挂载：关着的时候不读存档、不占内存，离开入戏时在途的请求一并停掉
+ * （useRoleplaySession 卸载时会停）。颜色全部跟阅读主题走。
+ *
+ * 两道门和问书、图鉴是同一组：没配置 AI → 引导去设置；没同意外发 → 先同意。
+ * 同意之前这里不发任何请求。
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Modal, StyleSheet, Text, View } from 'react-native';
+
+import type { Codex } from '../../lib/ai/codex';
+import type { AiConfig } from '../../lib/ai/config';
+import { getStreamingFetch } from '../../lib/ai/streamFetch';
+import type { FileGateway } from '../../lib/import/importBook';
+import type { BookRecord, ChapterRecord } from '../../lib/import/repository';
+import { codexNotes } from '../../lib/roleplay/codexNotes';
+import { defaultRoleplayStore } from '../../lib/roleplay/expoRoleplayStore';
+import type { ReadPos } from '../../lib/roleplay/position';
+import type { RoleplayDeps } from '../../lib/roleplay/run';
+import { metaOf, type RoleplayStore } from '../../lib/roleplay/store';
+import type { RoleplayMode, RoleplayQuality, RoleplaySession, SessionMeta } from '../../lib/roleplay/types';
+import { Icon, type IconName } from '../../writer/icons';
+import { space, type } from '../../writer/theme';
+import { Button, IconButton, NavBar, PaletteProvider, usePalette } from '../../writer/ui';
+import { NewSessionScreen } from './NewSessionScreen';
+import { useLook } from './parts';
+import { RoleplayHome } from './RoleplayHome';
+import { SessionScreen } from './SessionScreen';
+
+export interface RoleplayModalProps {
+  visible: boolean;
+  onClose: () => void;
+  /** AI 已启用且填了 Key。 */
+  configured: boolean;
+  /** 读者同意过把读过的内容发给 AI 服务。 */
+  consented: boolean;
+  onOpenSettings: () => void;
+  onConsent: () => void;
+  book: BookRecord;
+  chapters: ChapterRecord[];
+  fs: FileGateway;
+  aiConfig: AiConfig;
+  /** 读者眼下读到的位置。 */
+  getPos: () => ReadPos;
+  /** 顶上「读到 XX」用。 */
+  currentChapterLabel: string;
+  /** 已按阅读进度过滤过的图鉴。 */
+  codex: Codex;
+  /** 本章出场的人。 */
+  presentNames: string[];
+  /** 从人物卡进来时预选的对方：直接落在「新开一档」。 */
+  initialTarget?: string | null;
+  /** 不传用按书落盘的默认实现；测试注入内存版。 */
+  store?: RoleplayStore;
+  fetchStream?: typeof fetch;
+  fetchPlain?: typeof fetch;
+}
+
+type Route =
+  | { name: 'home' }
+  | { name: 'new'; mode: RoleplayMode; target: string | null }
+  | { name: 'session'; session: RoleplaySession; premise?: string };
+
+/** 弹层外壳。 */
+export function RoleplayModal(props: RoleplayModalProps) {
+  return (
+    <Modal visible={props.visible} animationType="slide" onRequestClose={props.onClose}>
+      {props.visible ? <RoleplayBody {...props} /> : null}
+    </Modal>
+  );
+}
+
+function RoleplayBody(props: RoleplayModalProps) {
+  const { onClose, configured, consented, onOpenSettings, onConsent, book, chapters, currentChapterLabel, codex, presentNames, initialTarget } = props;
+  const { rs, palette } = useLook();
+  const store = useMemo(() => props.store ?? defaultRoleplayStore(), [props.store]);
+  const fetchStream = useMemo(() => props.fetchStream ?? getStreamingFetch() ?? undefined, [props.fetchStream]);
+
+  // 依赖每次用的时候现取：读者中途改了 AI 配置、往后读了几段，都能跟上
+  const latest = useRef(props);
+  latest.current = props;
+  const getDeps = useCallback(
+    (): RoleplayDeps => ({ fs: latest.current.fs, store, config: latest.current.aiConfig, fetchStream, fetchPlain: latest.current.fetchPlain }),
+    [store, fetchStream],
+  );
+  const getPos = useCallback(() => latest.current.getPos(), []);
+  const codexNotesFor = useCallback((name: string) => codexNotes(latest.current.codex, name), []);
+  const env = useMemo(() => ({ getDeps, codexNotesFor }), [getDeps, codexNotesFor]);
+
+  const ready = configured && consented;
+  const [route, setRoute] = useState<Route>(() => (initialTarget ? { name: 'new', mode: 'chat', target: initialTarget } : { name: 'home' }));
+
+  // ── 这本书的存档 ──────────────────────────────────────────────────────
+  const [sessions, setSessions] = useState<SessionMeta[] | null>(null);
+  const [brokenId, setBrokenId] = useState<string | null>(null);
+  const alive = useRef(true);
+  useEffect(
+    () => () => {
+      alive.current = false;
+    },
+    [],
+  );
+  const reload = useCallback(async () => {
+    const list = await store.listSessions(book.id);
+    if (alive.current) setSessions(list);
+  }, [store, book.id]);
+  useEffect(() => {
+    if (ready) void reload();
+  }, [ready, reload]);
+
+  const opening = useRef(false);
+  const openSession = async (meta: SessionMeta) => {
+    if (opening.current) return;
+    opening.current = true;
+    setBrokenId(null);
+    try {
+      const session = await store.loadSession(book.id, meta.id);
+      if (!alive.current) return;
+      if (session) setRoute({ name: 'session', session });
+      else setBrokenId(meta.id);
+    } finally {
+      opening.current = false;
+    }
+  };
+
+  const deleteSession = async (id: string) => {
+    await store.deleteSession(book.id, id);
+    if (!alive.current) return;
+    setBrokenId((b) => (b === id ? null : b));
+    setSessions((list) => (list ? list.filter((m) => m.id !== id) : list));
+  };
+
+  /** 从存档页回首页：先用手里的存档把列表补对，稍后再按盘上的校一遍。 */
+  const backHome = (final?: RoleplaySession) => {
+    if (final && final.turns.length > 0) {
+      const meta = metaOf(final);
+      setSessions((list) => [meta, ...(list ?? []).filter((m) => m.id !== meta.id)].sort((a, b) => b.updatedAt - a.updatedAt));
+    }
+    setRoute({ name: 'home' });
+    setTimeout(() => void reload(), 500);
+  };
+
+  const rememberQuality = async (mode: RoleplayMode, quality: RoleplayQuality) => {
+    const prefs = await store.loadPrefs();
+    await store.savePrefs({ ...prefs, ...(mode === 'chat' ? { chatQuality: quality } : { storyQuality: quality }) });
+  };
+
+  const common = { book, chapters, getPos, store, chapterLabel: currentChapterLabel };
+
+  const page = () => {
+    if (!configured) {
+      return (
+        <Gate
+          testID="rp-need-config"
+          icon="link"
+          title="先连接一个 AI 服务"
+          body="填入 API Key 并打开「启用」，就能和书里的人对话、写番外。支持 DeepSeek 等 OpenAI 兼容服务，Key 只保存在这台手机上。"
+          cta="去设置"
+          ctaId="rp-open-settings"
+          onPress={onOpenSettings}
+          onClose={onClose}
+        />
+      );
+    }
+    if (!consented) {
+      return (
+        <Gate
+          testID="rp-consent-gate"
+          icon="sparkle"
+          title="开始之前"
+          body="入戏会把你已经读过的正文发送到你配置的 AI 服务，用来给人物立小传、写对话和番外。还没读到的内容不会被发送。"
+          cta="同意并继续"
+          ctaId="rp-consent"
+          onPress={onConsent}
+          onClose={onClose}
+        />
+      );
+    }
+    if (route.name === 'new') {
+      return (
+        <NewSessionScreen
+          {...common}
+          codex={codex}
+          presentNames={presentNames}
+          getDeps={getDeps}
+          codexNotesFor={codexNotesFor}
+          initialMode={route.mode}
+          initialTarget={route.target}
+          onBack={() => backHome()}
+          onStart={(session, premise) => setRoute({ name: 'session', session, premise })}
+        />
+      );
+    }
+    if (route.name === 'session') {
+      return (
+        <SessionScreen
+          key={route.session.id}
+          {...common}
+          session={route.session}
+          premise={route.premise}
+          env={env}
+          onOpenSettings={onOpenSettings}
+          onQualityChange={(mode, q) => void rememberQuality(mode, q)}
+          onBack={backHome}
+          onDeleted={(id) => {
+            setSessions((list) => (list ? list.filter((m) => m.id !== id) : list));
+            backHome();
+          }}
+        />
+      );
+    }
+    return (
+      <RoleplayHome
+        chapterLabel={currentChapterLabel}
+        theme={rs.theme}
+        sessions={sessions}
+        brokenId={brokenId}
+        onNew={(mode) => setRoute({ name: 'new', mode, target: null })}
+        onOpen={(meta) => void openSession(meta)}
+        onDelete={(meta) => void deleteSession(meta.id)}
+        onClose={onClose}
+      />
+    );
+  };
+
+  return (
+    <PaletteProvider value={palette}>
+      <View style={[styles.root, { backgroundColor: palette.bg }]} testID="rp-modal">
+        {page()}
+      </View>
+    </PaletteProvider>
+  );
+}
+
+/** 没配置 / 没同意时的引导页：一句话说清为什么、点一下能解决。 */
+function Gate({ testID, icon, title, body, cta, ctaId, onPress, onClose }: {
+  testID: string;
+  icon: IconName;
+  title: string;
+  body: string;
+  cta: string;
+  ctaId: string;
+  onPress: () => void;
+  onClose: () => void;
+}) {
+  const p = usePalette();
+  return (
+    <View style={styles.root} testID={testID}>
+      <NavBar title="入戏" right={<IconButton icon="close" label="关闭" onPress={onClose} testID="rp-close" />} />
+      <View style={styles.gate}>
+        <View style={[styles.gateIcon, { backgroundColor: p.surface, borderColor: p.hair }]}>
+          <Icon name={icon} size={24} color={p.muted} />
+        </View>
+        <Text style={[styles.gateTitle, { color: p.heading }]}>{title}</Text>
+        <Text style={[styles.gateBody, { color: p.muted }]}>{body}</Text>
+        <Button label={cta} onPress={onPress} style={styles.gateButton} testID={ctaId} />
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: { flex: 1 },
+  gate: { flex: 1, alignItems: 'center', paddingHorizontal: 36, paddingTop: 96 },
+  gateIcon: { width: 60, height: 60, borderRadius: 30, alignItems: 'center', justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth, marginBottom: space.xl },
+  gateTitle: { ...type.title, textAlign: 'center' },
+  gateBody: { ...type.callout, lineHeight: 22, textAlign: 'center', marginTop: space.sm },
+  gateButton: { alignSelf: 'stretch', marginTop: space.xxl },
+});

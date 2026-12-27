@@ -19,9 +19,15 @@ export interface CodexCharacterCardProps {
   onBack: () => void;
   onSelectCharacter: (name: string) => void;
   onAskAbout?: (name: string) => void;
+  /** 人物卡底部的「和 TA 入戏」；不传不显示。 */
+  onRoleplay?: (name: string) => void;
 }
 
-export function CodexCharacterCard({ character, characters, relations, theme, onBack, onSelectCharacter, onAskAbout }: CodexCharacterCardProps) {
+/** 名字超过这么多个字，底部两个按钮并排就放不下「问 AI：名字」，改成上下排。 */
+const FOOTER_ROW_NAME_MAX = 6;
+
+export function CodexCharacterCard({ character, characters, relations, theme, onBack, onSelectCharacter, onAskAbout, onRoleplay }: CodexCharacterCardProps) {
+  const stackFooter = !!onAskAbout && !!onRoleplay && [...character.name].length > FOOTER_ROW_NAME_MAX;
   const [expanded, setExpanded] = useState(false);
   // 初值直接按屏宽减去弹窗两侧页边距算，首帧就是对的；onLayout 再按实际宽度校正。
   const { width: windowWidth } = useWindowDimensions();
@@ -140,16 +146,29 @@ export function CodexCharacterCard({ character, characters, relations, theme, on
         </Section>
       </ScrollView>
 
-      {onAskAbout && (
-        <View style={[styles.footer, { borderTopColor: theme.border }]}>
-          <Pressable
-            testID="codex-ask-about"
-            accessibilityRole="button"
-            onPress={() => onAskAbout(character.name)}
-            style={({ pressed }) => [styles.ask, { backgroundColor: theme.accent, opacity: pressed ? 0.6 : 1 }]}
-          >
-            <Text numberOfLines={1} style={[styles.askText, { color: theme.background }]}>问 AI：{character.name}</Text>
-          </Pressable>
+      {(onAskAbout || onRoleplay) && (
+        // 两个按钮并排；名字长到并排放不下时改成上下排，两边的字都不截断
+        <View style={[styles.footer, stackFooter && styles.footerStacked, { borderTopColor: theme.border }]}>
+          {onAskAbout && (
+            <Pressable
+              testID="codex-ask-about"
+              accessibilityRole="button"
+              onPress={() => onAskAbout(character.name)}
+              style={({ pressed }) => [styles.ask, !stackFooter && styles.askGrow, { backgroundColor: theme.accent, opacity: pressed ? 0.6 : 1 }]}
+            >
+              <Text numberOfLines={1} style={[styles.askText, { color: theme.background }]}>问 AI：{character.name}</Text>
+            </Pressable>
+          )}
+          {onRoleplay && (
+            <Pressable
+              testID="codex-roleplay"
+              accessibilityRole="button"
+              onPress={() => onRoleplay(character.name)}
+              style={({ pressed }) => [styles.ask, styles.roleplay, !onAskAbout && styles.askGrow, { borderColor: theme.accent, opacity: pressed ? 0.6 : 1 }]}
+            >
+              <Text numberOfLines={1} style={[styles.askText, { color: theme.accent }]}>和 TA 入戏</Text>
+            </Pressable>
+          )}
         </View>
       )}
     </View>
@@ -197,7 +216,11 @@ const styles = StyleSheet.create({
   relKind: { flex: 1, fontSize: 13, lineHeight: 19, textAlign: 'right' },
   chevron: { fontSize: 20, lineHeight: 24 },
   // 底部操作区：左右出血到屏幕边（抵消弹窗的 20 页边距），上沿一条细线
-  footer: { marginHorizontal: -20, paddingHorizontal: 20, paddingTop: 12, paddingBottom: 30, borderTopWidth: StyleSheet.hairlineWidth },
+  footer: { marginHorizontal: -20, paddingHorizontal: 20, paddingTop: 12, paddingBottom: 30, borderTopWidth: StyleSheet.hairlineWidth, flexDirection: 'row', gap: 10 },
+  footerStacked: { flexDirection: 'column' },
   ask: { height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 24 },
+  askGrow: { flex: 1, minWidth: 0 },
+  // 次级：描边、不填色（这一排只有「问 AI」是实心的）
+  roleplay: { borderWidth: 1, paddingHorizontal: 20 },
   askText: { fontSize: 15.5, lineHeight: 22, fontWeight: '600' },
 });
