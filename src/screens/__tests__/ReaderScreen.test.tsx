@@ -1,5 +1,5 @@
 import { act, fireEvent, waitFor, within } from '@testing-library/react-native';
-import { FlatList } from 'react-native';
+import { Dimensions, FlatList } from 'react-native';
 
 import { sanitizeAiConfig, saveAiConfig } from '../../lib/ai/config';
 import { InMemoryBookRepository } from '../../lib/import/repository';
@@ -219,6 +219,43 @@ describe('ReaderScreen', () => {
     fireEvent(surface, 'touchEnd', { nativeEvent: { changedTouches: [{ pageX: 90, pageY: 305 }] } });
 
     expect(onBack).toHaveBeenCalled();
+  });
+
+  it('右边缘往左划也回书架（右手拇指）', async () => {
+    const { repo, fs } = setup();
+    await seedReader(repo, fs, { bookId: 'bsw3', chapters: CHAPTERS, progressChapterIndex: 0 });
+    const onBack = jest.fn();
+    const w = Dimensions.get('window').width;
+
+    const { findByText, getByTestId } = renderReader(repo, fs, 'bsw3', onBack);
+
+    await findByText(/内容一。/);
+    const surface = getByTestId('reader-surface');
+    fireEvent(surface, 'touchStart', { nativeEvent: { touches: [{ pageX: w - 10, pageY: 300 }] } });
+    fireEvent(surface, 'touchMove', { nativeEvent: { touches: [{ pageX: w - 90, pageY: 305 }] } });
+    fireEvent(surface, 'touchEnd', { nativeEvent: { changedTouches: [{ pageX: w - 90, pageY: 305 }] } });
+
+    expect(onBack).toHaveBeenCalled();
+  });
+
+  it('右边缘往右划、屏幕中间往左划都不回书架', async () => {
+    const { repo, fs } = setup();
+    await seedReader(repo, fs, { bookId: 'bsw4', chapters: CHAPTERS, progressChapterIndex: 0 });
+    const onBack = jest.fn();
+    const w = Dimensions.get('window').width;
+
+    const { findByText, getByTestId } = renderReader(repo, fs, 'bsw4', onBack);
+
+    await findByText(/内容一。/);
+    const surface = getByTestId('reader-surface');
+    fireEvent(surface, 'touchStart', { nativeEvent: { touches: [{ pageX: w / 2, pageY: 300 }] } });
+    fireEvent(surface, 'touchMove', { nativeEvent: { touches: [{ pageX: w / 2 - 120, pageY: 305 }] } });
+    fireEvent(surface, 'touchEnd', { nativeEvent: { changedTouches: [{ pageX: w / 2 - 120, pageY: 305 }] } });
+    fireEvent(surface, 'touchStart', { nativeEvent: { touches: [{ pageX: w - 30, pageY: 300 }] } });
+    fireEvent(surface, 'touchMove', { nativeEvent: { touches: [{ pageX: w - 5, pageY: 302 }] } });
+    fireEvent(surface, 'touchEnd', { nativeEvent: { changedTouches: [{ pageX: w - 5, pageY: 302 }] } });
+
+    expect(onBack).not.toHaveBeenCalled();
   });
 
   it('does not go back on a rightward swipe that starts away from the left edge', async () => {

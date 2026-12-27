@@ -2,10 +2,12 @@
  * T7: table-of-contents sheet — a full-height modal listing every chapter with
  * a search box. Tapping a chapter jumps the reader there. Follows the current
  * reading theme.
+ * 单手：底部「关闭」一直在；标题行往下拖、章节列表到顶继续下拉都能关；左右边缘横划返回。
  */
 
 import { useMemo, useState } from 'react';
 import {
+  Animated,
   FlatList,
   Modal,
   Pressable,
@@ -16,6 +18,7 @@ import {
 } from 'react-native';
 
 import { EdgeBackSwipe } from '../components/EdgeBackSwipe';
+import { useSheetDrag } from '../components/useSheetDrag';
 import { filterChapters, type TocEntry } from '../lib/reader/toc';
 import type { SearchOutcome } from '../lib/reader/searchBook';
 import { resolveTheme } from '../lib/settings/styles';
@@ -46,14 +49,19 @@ export function TocSheet({
   const [query, setQuery] = useState('');
   const [mode, setMode] = useState<'chapter' | 'fulltext'>('chapter');
   const hasFullText = onFullTextSearch != null;
+  const drag = useSheetDrag({ visible, onDismiss: onClose });
 
   const filtered = useMemo(() => filterChapters(chapters, query), [chapters, query]);
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <EdgeBackSwipe onBack={onClose}>
-      <View testID="toc-sheet" style={[styles.container, { backgroundColor: theme.background }]}>
-        <View style={[styles.header, { borderBottomColor: theme.border }]}>
+      <Animated.View
+        testID="toc-sheet"
+        onLayout={drag.onSheetLayout}
+        style={[styles.container, { backgroundColor: theme.background }, drag.sheetStyle]}
+      >
+        <View testID="toc-drag-handle" style={[styles.header, { borderBottomColor: theme.border }]} {...drag.handlers}>
           <Text style={[styles.title, { color: theme.heading }]}>目录</Text>
         </View>
 
@@ -88,6 +96,7 @@ export function TocSheet({
             />
 
             <FlatList
+              {...drag.scrollProps()}
               style={styles.list}
               data={filtered}
               keyExtractor={(item) => `${item.index}`}
@@ -142,7 +151,7 @@ export function TocSheet({
         >
           <Text style={[styles.closeBarText, { color: theme.text }]}>关闭</Text>
         </Pressable>
-      </View>
+      </Animated.View>
       </EdgeBackSwipe>
     </Modal>
   );

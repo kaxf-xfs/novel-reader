@@ -53,6 +53,7 @@ SIZE=375x667 ./shot.sh reader-dark-bar           # 换一台手机的尺寸 → 
 | 场景 | 看什么 |
 |---|---|
 | `readerbar-<主题>` / `readerbar-<主题>-ai` | 阅读页 + 两行底栏（功能行 5 个）；`-ai` 再点开「AI」，看问书面板顶栏的「入戏」入口。配 `SIZE=320x568` / `SIZE=375x667` 量窄屏 |
+| `readerbar-<主题>-thumb*` | 单手手势进行到一半（按住拖、不松手，走 App 里真实的手势代码）：`thumbai` 问书面板顶部往下拖，`thumbset` 排版面板往下拖，`thumbjump` 进度面板往下拖，`thumbtoc` 目录从右边缘往左划，`thumbbook` 书签（不拖，看底部那一行） |
 | `rpcard-<主题>` / `rpcard-<主题>-long` | 人物卡底部的「问 AI」+「和 TA 入戏」；`long` 是名字很长时改成上下排 |
 | `rpgate-<主题>` / `rpgate-<主题>-config` | 没同意外发 / 没配置 AI 时的引导 |
 | `rphome-<主题>` | 首页，有存档。`-empty` 没有存档，`-loading` 读取中，`-broken` 有一档读不出来 |
@@ -76,6 +77,9 @@ SIZE=375x667 ./shot.sh reader-dark-bar           # 换一台手机的尺寸 → 
 - 动画在预览里一步到位（无头浏览器帧走得慢，不然会截到「升起到一半」）；想看动画，浏览器里打开 `index.html?anim=1#reader-dark-bar`。
 - 预览窗口的可视高度比 844 小一截，「按屏幕高度决定要不要滚动」的逻辑在这里会比真机
   更容易触发。
+- 模拟手势（`touchDragHold`）：无头浏览器的窗口有最小宽度（实测 491），比 390 的页面宽，App 读到的「屏宽」是窗口宽，
+  所以右边缘起手按窗口宽度算；react-native-web 不认 `shadowOpacity`，边缘返回时页面的阴影会画成一条实心黑边，
+  `thumb*` 场景用 CSS 换回 iOS 上的淡影。
 - 问书面板的消息有 JS 驱动的浮入动画，无头浏览器的虚拟时间里常常停在透明度 0、截出来一片空白；
   `aierror` 场景用一段 CSS 把它定格到终点。新场景遇到「DOM 里有、截图里没有」先查动画。
 - 这个目录不在 `tsc` 的检查范围内（`tsconfig.json` 的 `exclude`），也不参与 App 打包。

@@ -288,6 +288,29 @@ function useAfterRender(fn: () => void, ms = 500) {
 function click(testId: string) {
   (document.querySelector(`[data-testid="${testId}"]`) as HTMLElement | null)?.click();
 }
+/**
+ * 模拟一根手指按下后拖到一半、不松手（截「手势进行中」的图）。走的是 react-native-web 的触摸事件，
+ * 也就是 App 里真实的手势代码。每一步隔一个定时器，让时间戳往前走（PanResponder 按时间戳去重）。
+ * from：testID + 在这个元素里 (fx, fy) 比例的起手位置。
+ */
+function touchDragHold(from: { testId: string; fx: number; fy: number; rightEdge?: boolean }, dx: number, dy: number, steps = 8) {
+  // 事件直接发给这个元素（不用 elementFromPoint）。
+  const el = document.querySelector(`[data-testid="${from.testId}"]`) as HTMLElement | null;
+  if (!el) return;
+  const r = el.getBoundingClientRect();
+  // 无头浏览器的窗口有最小宽度（实测 491），比 390 的页面宽，App 读到的「屏宽」是窗口宽：
+  // 右边缘起手要按窗口宽度算，才落在 App 认的右边缘里。真机上窗口就是屏幕，没有这个差别。
+  const x0 = from.rightEdge ? window.innerWidth - 6 : r.left + r.width * from.fx;
+  const y0 = r.top + r.height * from.fy;
+  const mk = (x: number, y: number) => new Touch({ identifier: 7, target: el, clientX: x, clientY: y, pageX: x, pageY: y });
+  const fire = (type: string, t: Touch) =>
+    el.dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable: true, touches: [t], targetTouches: [t], changedTouches: [t] }));
+  fire('touchstart', mk(x0, y0));
+  for (let i = 1; i <= steps; i++) {
+    setTimeout(() => fire('touchmove', mk(x0 + (dx * i) / steps, y0 + (dy * i) / steps)), i * 40);
+  }
+}
+
 function scrollToEnd(testId: string) {
   const el = document.querySelector(`[data-testid="${testId}"]`) as HTMLElement | null;
   if (el) el.scrollTop = el.scrollHeight;
@@ -350,7 +373,21 @@ function CardScene({ longName }: { longName?: boolean }) {
 }
 
 /** 阅读页 + 点一下正文把底栏叫出来。width：模拟更窄的手机。 */
-function ReaderBarScene({ width, ai }: { width?: number; ai?: boolean }) {
+/**
+ * 单手手势的截图（readerbar-<主题>-thumb*）：点开底栏里的一个面板，再按住拖到一半。
+ * thumbai 问书面板顶部往下拖；thumbset 排版面板往下拖；thumbjump 进度面板往下拖；
+ * thumbtoc 目录从右边缘往左划；thumbbook 书签（不拖，看底部那一行）。
+ */
+const THUMB: Record<string, { open: string; drag?: () => void }> = {
+  thumbai: { open: 'reader-bar-ai', drag: () => touchDragHold({ testId: 'ai-drag-handle', fx: 0.72, fy: 0.4 }, 0, 230) },
+  thumbset: { open: 'reader-bar-typography', drag: () => touchDragHold({ testId: 'reader-settings-sheet', fx: 0.72, fy: 0.08 }, 0, 150) },
+  thumbjump: { open: 'progress-jump-open', drag: () => touchDragHold({ testId: 'progress-jump-sheet', fx: 0.72, fy: 0.12 }, 0, 70) },
+  thumbtoc: { open: 'reader-bar-toc', drag: () => touchDragHold({ testId: 'toc-sheet', fx: 1, fy: 0.5, rightEdge: true }, -150, 6) },
+  thumbbook: { open: 'reader-bar-bookmarks' },
+};
+
+function ReaderBarScene({ width, ai, thumb }: { width?: number; ai?: boolean; thumb?: string }) {
+  const t = thumb ? THUMB[thumb] : undefined;
   const [deps, setDeps] = useState<{ repo: InMemoryBookRepository; fs: FakeFileGateway } | null>(null);
   useEffect(() => {
     if (width) {
@@ -376,10 +413,30 @@ function ReaderBarScene({ width, ai }: { width?: number; ai?: boolean }) {
     return gw;
   }, [ai]);
   useEffect(() => {
-    if (!deps || !ai) return;
+    if (!deps || !ai || t) return;
     const timer = setTimeout(() => click('reader-bar-ai'), 1500);
     return () => clearTimeout(timer);
-  }, [deps, ai]);
+  }, [deps, ai, t]);
+  useEffect(() => {
+    if (!deps || !t) return;
+    const a = setTimeout(() => click(t.open), 1500);
+    // 网页的焦点框（手机上没有）会在面板 / 遮罩外面画一圈黑边，截图前藏掉；
+    // 边缘返回时页面的阴影，react-native-web 不认 shadowOpacity、画成一条实心黑边，按 iOS 上的样子（16% 的淡影）补回来
+    const style = document.createElement('style');
+    style.textContent =
+      '*:focus,*:focus-visible{outline:none!important}' +
+      '[data-testid="edge-back-page"]{box-shadow:4px 0 14px rgba(0,0,0,0.16)!important}';
+    document.head.appendChild(style);
+    const b = setTimeout(() => {
+      (document.activeElement as HTMLElement | null)?.blur();
+      t.drag?.();
+    }, 3200);
+    return () => {
+      clearTimeout(a);
+      clearTimeout(b);
+      style.remove();
+    };
+  }, [deps, t]);
   useEffect(() => {
     if (!deps) return;
     // 等阅读页排出来，在正文上点一下（触摸事件），底栏才会出来
@@ -448,7 +505,7 @@ function HomeScene({ arg }: { arg?: string }) {
 export function RoleplayScene({ scene, arg }: { scene: string; arg?: string }) {
   switch (scene) {
     case 'readerbar':
-      return <ReaderBarScene width={arg?.includes('w375') ? 375 : arg?.includes('w320') ? 320 : undefined} ai={arg?.startsWith('ai')} />;
+      return <ReaderBarScene width={arg?.includes('w375') ? 375 : arg?.includes('w320') ? 320 : undefined} ai={arg?.startsWith('ai') || arg === 'thumbai'} thumb={arg?.startsWith('thumb') ? arg : undefined} />;
     case 'rpcard':
       return <CardScene longName={arg === 'long'} />;
     case 'rpgate':

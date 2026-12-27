@@ -1,9 +1,11 @@
 /**
  * 增量1: 进度拖动跳转浮层。原生 slider 不在 ipa，故用 RN 内置 PanResponder
  * 自绘轨道。拖动实时预览目标章标题，松手跳转。
+ * 整张面板往下拖就关（useSheetDrag）；在滑轨上起手的拖动永远归滑轨，不会被下拖抢走。
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Animated,
   Modal,
   PanResponder,
   Pressable,
@@ -17,6 +19,7 @@ import type { TocEntry } from '../lib/reader/toc';
 import { chapterIndexToFraction, fractionToChapterIndex } from '../lib/reader/seek';
 import { resolveTheme } from '../lib/settings/styles';
 import { useSettings } from '../settings/SettingsContext';
+import { useSheetDrag } from '../components/useSheetDrag';
 
 interface ProgressJumpSheetProps {
   visible: boolean;
@@ -39,6 +42,7 @@ export function ProgressJumpSheet({
   const { settings } = useSettings();
   const theme = resolveTheme(settings.themeId);
   const total = chapters.length;
+  const drag = useSheetDrag({ visible, onDismiss: onClose });
 
   const [previewIndex, setPreviewIndex] = useState(currentIndex);
   const trackWidthRef = useRef(1);
@@ -67,6 +71,8 @@ export function ProgressJumpSheet({
       PanResponder.create({
         onStartShouldSetPanResponder: () => true,
         onMoveShouldSetPanResponder: () => true,
+        // 拖滑轨时手指往下偏了，也不交给面板的「下拖关闭」。
+        onPanResponderTerminationRequest: () => false,
         onPanResponderGrant: (e) => setFromX(e.nativeEvent.pageX),
         onPanResponderMove: (e) => setFromX(e.nativeEvent.pageX),
         onPanResponderRelease: () => {
@@ -90,11 +96,17 @@ export function ProgressJumpSheet({
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-      <Pressable style={styles.backdrop} onPress={onClose} />
-      <View
+      <Animated.View style={[styles.backdrop, drag.backdropStyle]}>
+        <Pressable testID="progress-jump-backdrop" accessibilityLabel="关闭" style={StyleSheet.absoluteFill} onPress={onClose} />
+      </Animated.View>
+      <Animated.View
         testID="progress-jump-sheet"
-        style={[styles.sheet, { backgroundColor: theme.background, borderTopColor: theme.border }]}
+        onLayout={drag.onSheetLayout}
+        style={[styles.sheet, { backgroundColor: theme.background, borderTopColor: theme.border }, drag.sheetStyle]}
+        {...drag.handlers}
       >
+        {/* 把手：告诉人这张面板能往下拖掉（整张都能拖，不只这里）。 */}
+        <View style={[styles.grabber, { backgroundColor: theme.subtle }]} />
         <Text style={[styles.preview, { color: theme.heading }]} numberOfLines={1}>
           {title}
         </Text>
@@ -131,7 +143,7 @@ export function ProgressJumpSheet({
             <Text style={[styles.atlasEntryArrow, { color: theme.subtle }]}>›</Text>
           </Pressable>
         ) : null}
-      </View>
+      </Animated.View>
     </Modal>
   );
 }
@@ -140,12 +152,13 @@ const styles = StyleSheet.create({
   backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.35)' },
   sheet: {
     paddingHorizontal: 26,
-    paddingTop: 20,
+    paddingTop: 8,
     paddingBottom: 44,
     borderTopLeftRadius: 20,
     borderTopRightRadius: 20,
     borderTopWidth: StyleSheet.hairlineWidth,
   },
+  grabber: { alignSelf: 'center', width: 36, height: 4, borderRadius: 2, opacity: 0.4, marginBottom: 12 },
   preview: { fontSize: 16, fontWeight: '600', textAlign: 'center' },
   pct: { fontSize: 13, textAlign: 'center', marginTop: 6, fontVariant: ['tabular-nums'] },
   trackHit: { paddingVertical: 18, marginTop: 10 },

@@ -23,6 +23,7 @@ import {
   StyleSheet,
   Text,
   View,
+  useWindowDimensions,
   type GestureResponderEvent,
   type ViewToken,
 } from 'react-native';
@@ -30,6 +31,7 @@ import { StatusBar } from 'expo-status-bar';
 
 import type { FileGateway } from '../lib/import/importBook';
 import type { Bookmark, BookRecord, BookRepository, ChapterRecord } from '../lib/import/repository';
+import { isReaderEdgeSwipeBack } from '../lib/gesture/edgeBack';
 import { readChapterText } from '../lib/reader/readChapter';
 import { splitBlocks } from '../lib/reader/blocks';
 import { findBlockArrayIndex } from '../lib/reader/restore';
@@ -136,6 +138,7 @@ export function ReaderScreen({ repo, fs, bookId, onBack, chatStore, roleplayStor
   const textGrid = useTextGrid();
   const rs = useMemo(() => computeReaderStyles(settings, textGrid), [settings, textGrid]);
   const status = useReaderStatus();
+  const { width: screenWidth } = useWindowDimensions();
   const { registerActivity } = useReadingSession({
     bookId,
     persist: (s) => {
@@ -250,17 +253,18 @@ export function ReaderScreen({ repo, fs, bookId, onBack, chatStore, roleplayStor
         return;
       }
 
-      // Left-edge rightward swipe → back to the shelf (iOS-style).
+      // 边缘横划 → 回书架：左边缘往右（iOS 习惯，左手拇指），右边缘往左（右手拇指）。
+      // 左上角「‹」右手拇指够不着，右边缘这一划是给单手右手用的。阈值见 lib/gesture/edgeBack。
       const end = e.nativeEvent.changedTouches[0];
       if (end) {
         const dx = end.pageX - start.x;
         const dy = end.pageY - start.y;
-        if (start.x < 40 && dx > 60 && dx > Math.abs(dy) * 2) {
+        if (isReaderEdgeSwipeBack(start.x, dx, dy, screenWidth)) {
           onBack();
         }
       }
     },
-    [onBack],
+    [onBack, screenWidth],
   );
 
   // Load a forward window STARTING at `index` (the target chapter sits at the

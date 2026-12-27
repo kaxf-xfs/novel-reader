@@ -1,7 +1,12 @@
-/** 增量1: 书签列表（复用目录 modal 风格）+ 收藏当前位置 + 回跳 + 删除。 */
-import { FlatList, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+/**
+ * 增量1: 书签列表（复用目录 modal 风格）+ 收藏当前位置 + 回跳 + 删除。
+ * 单手：底部一行「关闭 ｜ 收藏当前位置」（主操作在右下，右手拇指够得着；右上角那个保留）；
+ * 标题行往下拖、列表到顶继续下拉都能关；左右边缘横划返回。
+ */
+import { Animated, FlatList, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { EdgeBackSwipe } from '../components/EdgeBackSwipe';
+import { useSheetDrag } from '../components/useSheetDrag';
 import type { Bookmark } from '../lib/import/repository';
 import { formatRelativeTime } from '../lib/library/time';
 import { resolveTheme } from '../lib/settings/styles';
@@ -28,12 +33,17 @@ export function BookmarksSheet({
 }: BookmarksSheetProps) {
   const { settings } = useSettings();
   const theme = resolveTheme(settings.themeId);
+  const drag = useSheetDrag({ visible, onDismiss: onClose });
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <EdgeBackSwipe onBack={onClose}>
-      <View testID="bookmarks-sheet" style={[styles.container, { backgroundColor: theme.background }]}>
-        <View style={[styles.header, { borderBottomColor: theme.border }]}>
+      <Animated.View
+        testID="bookmarks-sheet"
+        onLayout={drag.onSheetLayout}
+        style={[styles.container, { backgroundColor: theme.background }, drag.sheetStyle]}
+      >
+        <View testID="bookmarks-drag-handle" style={[styles.header, { borderBottomColor: theme.border }]} {...drag.handlers}>
           <Text style={[styles.title, { color: theme.heading }]}>书签</Text>
           <Pressable testID="bookmark-add" onPress={onAddCurrent} hitSlop={10}>
             <Text style={[styles.add, { color: theme.accent }]}>＋ 收藏当前位置</Text>
@@ -41,6 +51,7 @@ export function BookmarksSheet({
         </View>
 
         <FlatList
+          {...drag.scrollProps()}
           data={bookmarks}
           keyExtractor={(b) => b.id}
           renderItem={({ item }) => (
@@ -62,18 +73,31 @@ export function BookmarksSheet({
           )}
           ListEmptyComponent={
             <Text style={[styles.empty, { color: theme.subtle }]}>
-              还没有书签，点右上角「收藏当前位置」添加
+              还没有书签，点「收藏当前位置」添加
             </Text>
           }
         />
 
-        <Pressable
-          style={({ pressed }) => [styles.closeBar, { borderTopColor: theme.border }, pressed && styles.pressed]}
-          onPress={onClose}
-        >
-          <Text style={[styles.closeBarText, { color: theme.text }]}>关闭</Text>
-        </Pressable>
-      </View>
+        <View style={[styles.bottomBar, { borderTopColor: theme.border }]}>
+          <Pressable
+            testID="bookmarks-close"
+            accessibilityRole="button"
+            style={({ pressed }) => [styles.bottomBtn, pressed && styles.pressed]}
+            onPress={onClose}
+          >
+            <Text style={[styles.closeBarText, { color: theme.text }]}>关闭</Text>
+          </Pressable>
+          <View style={[styles.bottomDivider, { backgroundColor: theme.border }]} />
+          <Pressable
+            testID="bookmark-add-bottom"
+            accessibilityRole="button"
+            style={({ pressed }) => [styles.bottomBtn, pressed && styles.pressed]}
+            onPress={onAddCurrent}
+          >
+            <Text style={[styles.closeBarText, { color: theme.accent }]}>＋ 收藏当前位置</Text>
+          </Pressable>
+        </View>
+      </Animated.View>
       </EdgeBackSwipe>
     </Modal>
   );
@@ -96,6 +120,9 @@ const styles = StyleSheet.create({
   rowSnippet: { fontSize: 15, lineHeight: 22 },
   pressed: { opacity: 0.6 },
   empty: { textAlign: 'center', marginTop: 48, fontSize: 14, paddingHorizontal: 30, lineHeight: 22 },
-  closeBar: { paddingVertical: 16, paddingBottom: 34, alignItems: 'center', borderTopWidth: StyleSheet.hairlineWidth },
+  // 底部一行两个等宽按钮：左「关闭」，右「收藏当前位置」（主操作放右边，右手拇指最顺）。
+  bottomBar: { flexDirection: 'row', alignItems: 'stretch', paddingBottom: 18, borderTopWidth: StyleSheet.hairlineWidth },
+  bottomBtn: { flex: 1, minHeight: 56, alignItems: 'center', justifyContent: 'center' },
+  bottomDivider: { width: StyleSheet.hairlineWidth, marginVertical: 14 },
   closeBarText: { fontSize: 16, fontWeight: '600' },
 });
