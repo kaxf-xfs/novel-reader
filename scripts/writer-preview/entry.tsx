@@ -52,6 +52,11 @@ const action = params.get('do') ?? '';
 if (params.get('mvcp') === '1') installMvcpEmu();
 // long=1：章节写成真实长度（七八十段），复现和滚动有关的问题时用
 const longChapters = params.get('long') === '1';
+// real=1：书名换成电脑上真在写的那几本（有定稿封面），看创作区首页的封面用
+const NAMES: Record<'n1' | 'n2' | 'n3' | 'n4', string> =
+  params.get('real') === '1'
+    ? { n1: '江山美人赋', n2: '夏洛蒂娜女仆洋馆', n3: '神女赋', n4: '翻云覆雨' }
+    : { n1: '灯下旧信', n2: '长夜行', n3: '春山外', n4: '《草稿》' };
 
 // ── 示例内容（原创的占位文字，结构和真数据一致） ──────────────────────────
 
@@ -84,10 +89,10 @@ function makeBackend(): MockBackend {
     stepMs: params.get('step') ? Number(params.get('step')) : scene.startsWith('story-writing') || scene === 'direct-writing' ? 30 : 0,
     chunkChars: 6,
     novels: [
-      { id: 'n1', name: '灯下旧信', createdAt: '2026-04-27T04:33:27.963Z' },
-      { id: 'n2', name: '长夜行', createdAt: '2026-03-22T05:44:29.925Z' },
-      { id: 'n3', name: '春山外', createdAt: '2026-02-24T06:47:08.927Z' },
-      { id: 'n4', name: '《草稿》', createdAt: '2026-02-23T03:01:41.911Z' },
+      { id: 'n1', name: NAMES.n1, createdAt: '2026-04-27T04:33:27.963Z' },
+      { id: 'n2', name: NAMES.n2, createdAt: '2026-03-22T05:44:29.925Z' },
+      { id: 'n3', name: NAMES.n3, createdAt: '2026-02-24T06:47:08.927Z' },
+      { id: 'n4', name: NAMES.n4, createdAt: '2026-02-23T03:01:41.911Z' },
     ],
     presets: [
       { id: 'p1', label: '', content: '雨夜，她在灯下重读一封三日前送到的信，门外有人站了很久。', sceneType: 'plot', group: '林晚' },
@@ -178,10 +183,10 @@ function makeServices(backend: MockBackend): { services: WriterServices; ready: 
           v: 1,
           direct: {},
           saves: {
-            'n1/s1': { novelId: 'n1', sessionId: 's1', novelName: '灯下旧信', sessionName: '存档 #24', openedAt: now - 9 * 60_000, chapterCount: 2, lastTitle: '一盏温茶分宾主', status: scene === 'home-writing' ? 'writing' : 'choose', intent: null, memo: null, reading: null },
-            'n2/x1': { novelId: 'n2', sessionId: 'x1', novelName: '长夜行', sessionName: '存档 #7', openedAt: now - 26 * 3_600_000, chapterCount: 5, lastTitle: '渡口', status: 'review', intent: null, memo: null, reading: null },
-            'n1/old-21': { novelId: 'n1', sessionId: 'old-21', novelName: '灯下旧信', sessionName: '存档 #21', openedAt: now - 4 * 86_400_000, chapterCount: 1, lastTitle: '灯下旧信惊残梦', status: 'choose', intent: null, memo: null, reading: null },
-            'n3/y1': { novelId: 'n3', sessionId: 'y1', novelName: '春山外', sessionName: '雪夜那一档', openedAt: now - 9 * 86_400_000, chapterCount: 12, lastTitle: '大雪封山', status: 'failed', intent: null, memo: null, reading: null },
+            'n1/s1': { novelId: 'n1', sessionId: 's1', novelName: NAMES.n1, sessionName: '存档 #24', openedAt: now - 9 * 60_000, chapterCount: 2, lastTitle: '一盏温茶分宾主', status: scene === 'home-writing' ? 'writing' : 'choose', intent: null, memo: null, reading: null },
+            'n2/x1': { novelId: 'n2', sessionId: 'x1', novelName: NAMES.n2, sessionName: '存档 #7', openedAt: now - 26 * 3_600_000, chapterCount: 5, lastTitle: '渡口', status: 'review', intent: null, memo: null, reading: null },
+            'n1/old-21': { novelId: 'n1', sessionId: 'old-21', novelName: NAMES.n1, sessionName: '存档 #21', openedAt: now - 4 * 86_400_000, chapterCount: 1, lastTitle: '灯下旧信惊残梦', status: 'choose', intent: null, memo: null, reading: null },
+            'n3/y1': { novelId: 'n3', sessionId: 'y1', novelName: NAMES.n3, sessionName: '雪夜那一档', openedAt: now - 9 * 86_400_000, chapterCount: 12, lastTitle: '大雪封山', status: 'failed', intent: null, memo: null, reading: null },
           },
         };
   // 「手机上缓存过上次内容」的几个场景：先把缓存写好
@@ -265,6 +270,8 @@ async function runActions(backend: MockBackend): Promise<void> {
     const [verb, arg = ''] = step.split(':');
     if (verb === 'end') await scrollEnd(arg || 'story-list');
     else if (verb === 'click') (await waitFor(arg))?.click();
+    // show:<testID>：把这个元素滚进屏幕（没有 testID 的 ScrollView 里用，比如创作区首页）
+    else if (verb === 'show') (await waitFor(arg))?.scrollIntoView({ block: 'center' });
     else if (verb === 'wait') await wait(Number(arg) || 300);
     else if (verb === 'hold') backend.holdBefore(arg);
     else if (verb === 'top') {
