@@ -33,6 +33,16 @@ describe('sanitizeTurns', () => {
     expect(out[1]).toMatchObject({ id: 'b', kind: 'ask', chapterIdx: 0, status: 'stopped', coverage: 'partial', missingChapters: 40 });
   });
 
+  it('keeps a string errorDetail (capped) and drops a non-string one', () => {
+    const out = sanitizeTurns([
+      { id: 'e1', role: 'assistant', text: '', status: 'error', errorText: '出错', errorDetail: 'HTTP 200 · ' + 'x'.repeat(2000) },
+      { id: 'e2', role: 'assistant', text: '', status: 'error', errorText: '出错', errorDetail: 42 },
+    ]);
+    expect(out[0].errorDetail?.startsWith('HTTP 200')).toBe(true);
+    expect(out[0].errorDetail?.length).toBe(1000);
+    expect(out[1].errorDetail).toBeUndefined();
+  });
+
   it('keeps only the most recent MAX_TURNS', () => {
     const many = Array.from({ length: MAX_TURNS + 7 }, (_, i) => turn({ id: `t${i}` }));
     const out = sanitizeTurns(many);

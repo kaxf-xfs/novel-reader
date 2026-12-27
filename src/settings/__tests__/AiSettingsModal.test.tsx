@@ -1,3 +1,4 @@
+import type React from 'react';
 import { fireEvent, render, waitFor } from '@testing-library/react-native';
 import { InMemorySettingsGateway } from '../../lib/settings/store';
 import { loadAiConfig } from '../../lib/ai/config';
@@ -6,13 +7,13 @@ import { SettingsProvider } from '../SettingsContext';
 import { InMemorySettingsGateway as SettingsGw } from '../../lib/settings/store';
 import { AiSettingsModal } from '../AiSettingsModal';
 
-function renderModal() {
+function renderModal(testConnection?: React.ComponentProps<typeof AiSettingsModal>['testConnection']) {
   const aiGw = new InMemorySettingsGateway();
   const onClose = jest.fn();
   const utils = render(
     <SettingsProvider gateway={new SettingsGw()}>
       <AiConfigProvider gateway={aiGw}>
-        <AiSettingsModal visible onClose={onClose} />
+        <AiSettingsModal visible onClose={onClose} testConnection={testConnection} />
       </AiConfigProvider>
     </SettingsProvider>,
   );
@@ -20,6 +21,31 @@ function renderModal() {
 }
 
 describe('AiSettingsModal', () => {
+  it('测试连接：用此刻填着的值（不必先保存）测，并显示结论、回复和详情', async () => {
+    const testConnection = jest.fn(async () => ({
+      ok: true, title: '连接正常，回答可以逐字显示。', reply: '好', detail: '模型 deepseek-flash · 420 毫秒',
+    }));
+    const { findByTestId, getByTestId, aiGw } = renderModal(testConnection);
+    fireEvent.changeText(await findByTestId('ai-api-key'), 'sk-typed');
+    fireEvent.changeText(getByTestId('ai-model'), 'deepseek-flash');
+    fireEvent.press(getByTestId('ai-test-connection'));
+    const result = await findByTestId('ai-test-result');
+    expect(result).toHaveTextContent('连接正常', { exact: false });
+    expect(result).toHaveTextContent('模型回复：好', { exact: false });
+    expect(result).toHaveTextContent('420 毫秒', { exact: false });
+    expect(testConnection).toHaveBeenCalledWith(expect.objectContaining({ apiKey: 'sk-typed', model: 'deepseek-flash' }));
+    expect((await loadAiConfig(aiGw)).apiKey).toBe(''); // 测试不等于保存
+  });
+
+  it('测试连接：地址不是 https 开头时直接说明，不发请求', async () => {
+    const testConnection = jest.fn();
+    const { findByTestId, getByTestId } = renderModal(testConnection);
+    fireEvent.changeText(await findByTestId('ai-base-url'), 'http://192.168.1.2:8000/v1');
+    fireEvent.press(getByTestId('ai-test-connection'));
+    expect(await findByTestId('ai-test-result')).toHaveTextContent('https://', { exact: false });
+    expect(testConnection).not.toHaveBeenCalled();
+  });
+
   it('saves the entered api key + enable to the gateway', async () => {
     const { findByTestId, getByTestId, aiGw } = renderModal();
     fireEvent.changeText(await findByTestId('ai-api-key'), 'sk-abc');

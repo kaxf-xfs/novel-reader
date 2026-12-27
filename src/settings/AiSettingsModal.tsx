@@ -1,13 +1,26 @@
-/** 增量 5: AI 配置弹窗——baseUrl / key（保密）/ model / 启用，本地保存 + 同意说明。 */
+/** 增量 5: AI 配置弹窗——baseUrl / key（保密）/ model / 启用 / 测试连接，本地保存 + 同意说明。 */
 import { useEffect, useRef, useState } from 'react';
-import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 
-import { DEFAULT_AI_CONFIG } from '../lib/ai/config';
+import { DEFAULT_AI_CONFIG, sanitizeAiConfig, type AiConfig } from '../lib/ai/config';
+import { testAiConnection, type ConnectionTestResult } from '../lib/ai/connectionTest';
+import { getStreamingFetch } from '../lib/ai/streamFetch';
 import { resolveTheme } from '../lib/settings/styles';
 import { useAiConfig } from './AiConfigContext';
 import { useSettings } from './SettingsContext';
 
-export function AiSettingsModal({ visible, onClose }: { visible: boolean; onClose: () => void }) {
+const defaultTestConnection = (config: AiConfig) => testAiConnection(config, { streamFetch: getStreamingFetch() });
+
+export function AiSettingsModal({
+  visible,
+  onClose,
+  testConnection = defaultTestConnection,
+}: {
+  visible: boolean;
+  onClose: () => void;
+  /** 测试注入用；默认走和问书相同的请求路径。 */
+  testConnection?: (config: AiConfig) => Promise<ConnectionTestResult>;
+}) {
   const { settings } = useSettings();
   const theme = resolveTheme(settings.themeId);
   const { aiConfig, update } = useAiConfig();
@@ -19,6 +32,9 @@ export function AiSettingsModal({ visible, onClose }: { visible: boolean; onClos
   const [recapEnabled, setRecapEnabled] = useState(aiConfig.recapEnabled);
   const [recapGap, setRecapGap] = useState(String(aiConfig.recapGapDays));
   const [autoSummarize, setAutoSummarize] = useState(aiConfig.autoSummarize);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<ConnectionTestResult | null>(null);
+  const testRun = useRef(0);
 
   // Resync from the persisted config only on the opening edge (closed -> open),
   // not on every render where `visible` stays true. `aiConfig` gets a fresh
@@ -36,7 +52,10 @@ export function AiSettingsModal({ visible, onClose }: { visible: boolean; onClos
       setRecapEnabled(aiConfig.recapEnabled);
       setRecapGap(String(aiConfig.recapGapDays));
       setAutoSummarize(aiConfig.autoSummarize);
+      setTestResult(null);
+      setTesting(false);
     }
+    if (!visible) testRun.current += 1; // 关掉后回来的旧结果不再显示
     wasVisible.current = visible;
   }, [visible, aiConfig]);
 
@@ -45,6 +64,23 @@ export function AiSettingsModal({ visible, onClose }: { visible: boolean; onClos
     const recapGapDays = Number.isNaN(parsed) ? 7 : Math.min(90, Math.max(0, parsed));
     update({ baseUrl, apiKey, model, enabled, recapEnabled, recapGapDays, autoSummarize });
     onClose();
+  };
+
+  // 用此刻填着的值测（不必先保存）。地址不是 https:// 开头时保存会被换回默认地址，测了也是白测，直接说。
+  const runTest = async () => {
+    if (testing) return;
+    const typedUrl = baseUrl.trim().replace(/\/+$/, '');
+    if (typedUrl && !/^https:\/\/.+/i.test(typedUrl)) {
+      setTestResult({ ok: false, title: '服务地址要以 https:// 开头（例如 https://api.deepseek.com）。' });
+      return;
+    }
+    const run = ++testRun.current;
+    setTesting(true);
+    setTestResult(null);
+    const result = await testConnection(sanitizeAiConfig({ ...aiConfig, baseUrl, apiKey, model, enabled: true }));
+    if (run !== testRun.current) return;
+    setTestResult(result);
+    setTesting(false);
   };
 
   const input = [styles.input, { color: theme.text, borderColor: theme.border }];
@@ -67,6 +103,27 @@ export function AiSettingsModal({ visible, onClose }: { visible: boolean; onClos
             <Text style={[styles.label, { color: theme.subtle }]}>模型</Text>
             <TextInput testID="ai-model" style={input} value={model} onChangeText={setModel}
               placeholder={DEFAULT_AI_CONFIG.model} placeholderTextColor={theme.subtle} autoCapitalize="none" autoCorrect={false} />
+
+            <View style={styles.testRow}>
+              <Pressable testID="ai-test-connection" accessibilityRole="button" disabled={testing} onPress={runTest}
+                style={({ pressed }) => [styles.testButton, { borderColor: theme.accent }, (pressed || testing) && styles.pressed]}>
+                <Text style={[styles.testButtonText, { color: theme.accent }]}>{testing ? '正在测试…' : '测试连接'}</Text>
+              </Pressable>
+              {testing && <ActivityIndicator size="small" color={theme.subtle} />}
+            </View>
+            {testResult && (
+              <View testID="ai-test-result" style={styles.testResult}>
+                <Text style={[styles.testTitle, { color: testResult.ok ? theme.accent : theme.text }]}>
+                  {testResult.ok ? '✓ ' : ''}{testResult.title}
+                </Text>
+                {testResult.reply ? (
+                  <Text style={[styles.testDetail, { color: theme.text }]}>模型回复：{testResult.reply}</Text>
+                ) : null}
+                {testResult.detail ? (
+                  <Text selectable style={[styles.testDetail, { color: theme.subtle }]}>{testResult.detail}</Text>
+                ) : null}
+              </View>
+            )}
 
             {/* testID lives on the row Pressable (not the bare Switch): RNTL's
                 fireEvent.press resolves to an `onPress` prop, which the native
@@ -118,6 +175,13 @@ const styles = StyleSheet.create({
   input: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, fontSize: 15 },
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 18 },
   note: { fontSize: 12, lineHeight: 18, marginTop: 14 },
+  testRow: { flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 14 },
+  testButton: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 16, paddingVertical: 9, minHeight: 40, justifyContent: 'center' },
+  testButtonText: { fontSize: 14.5, fontWeight: '600' },
+  pressed: { opacity: 0.55 },
+  testResult: { marginTop: 10, gap: 4 },
+  testTitle: { fontSize: 13.5, lineHeight: 20, fontWeight: '600' },
+  testDetail: { fontSize: 12, lineHeight: 17 },
   save: { marginTop: 20, borderRadius: 12, paddingVertical: 13, alignItems: 'center' },
   saveText: { color: '#fff', fontSize: 15, fontWeight: '700' },
 });

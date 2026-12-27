@@ -637,6 +637,7 @@ export function ReaderScreen({ repo, fs, bookId, onBack, chatStore }: ReaderScre
         signal,
         temperature: 0.4,
         onDelta,
+        onReasoning: () => onStage({ kind: 'think' }),
         fetchImpl: getStreamingFetch() ?? undefined,
       });
       return { text: res.content, coverage: ctx.coverage, missingChapters: ctx.missingChapters };

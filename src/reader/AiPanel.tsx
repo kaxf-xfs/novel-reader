@@ -60,6 +60,8 @@ function stageText(kind: ChatTurn['kind'], stage: AiStage | null): string {
         : `正在回忆最近的剧情 ${stage.done}/${stage.total}`;
     case 'search':
       return '正在翻找读过的内容';
+    case 'think':
+      return '正在思考';
     case 'answer':
       return '正在组织回答';
   }
@@ -391,6 +393,7 @@ interface TurnViewProps {
 
 function TurnView(p: TurnViewProps) {
   const { turn, first, isLast, theme } = p;
+  const [showDetail, setShowDetail] = useState(false);
 
   // 新消息轻轻浮入；流式更新不会重挂载（key 稳定），所以不会反复闪。
   const appear = useRef(new Animated.Value(0)).current;
@@ -501,7 +504,27 @@ function TurnView(p: TurnViewProps) {
           <Text testID="ai-error" style={[styles.errorText, { color: theme.text }]}>
             {turn.errorText}
           </Text>
+          {showDetail && turn.errorDetail ? (
+            <Text testID="ai-error-detail" selectable style={[styles.errorDetail, { color: theme.subtle }]}>
+              {turn.errorDetail}
+            </Text>
+          ) : null}
           <View style={styles.errorActions}>
+            {turn.errorDetail ? (
+              <Pressable
+                testID="ai-error-detail-toggle"
+                accessibilityRole="button"
+                hitSlop={12}
+                onPress={() => setShowDetail((v) => !v)}
+                style={styles.errorDetailToggle}
+              >
+                {({ pressed }) => (
+                  <Text style={[styles.detailAction, { color: theme.subtle }, pressed && styles.pressed]}>
+                    {showDetail ? '收起详情' : '详情'}
+                  </Text>
+                )}
+              </Pressable>
+            ) : null}
             {turn.needsSettings && isLast && (
               <Pressable testID="ai-error-settings" accessibilityRole="button" hitSlop={12} onPress={p.onOpenSettings}>
                 {({ pressed }) => (
@@ -609,6 +632,10 @@ const styles = StyleSheet.create({
   errorCard: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 12 },
   errorText: { fontSize: 14.5, lineHeight: 22 },
   errorActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 24, marginTop: 10 },
+  // 「详情」靠左，和右边的「去设置 / 重试」分开，不抢主操作。
+  errorDetailToggle: { marginRight: 'auto' },
+  detailAction: { fontSize: 13.5 },
+  errorDetail: { fontSize: 12, lineHeight: 17, marginTop: 8 },
   partial: { marginTop: 16, paddingTop: 12, borderTopWidth: StyleSheet.hairlineWidth, gap: 8, alignItems: 'flex-start' },
   partialText: { fontSize: 13, lineHeight: 20 },
   partialFine: { fontSize: 12, lineHeight: 17, opacity: 0.85 },

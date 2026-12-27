@@ -40,9 +40,9 @@ describe('parseSseLine', () => {
     expect(parseSseLine(': keep-alive')).toBeNull();
     expect(parseSseLine('event: message')).toBeNull();
     expect(parseSseLine('data: {not json')).toBeNull();
-    // reasoning 模型的思考增量不算正文
+    // reasoning 模型的思考增量不算正文，只标记「在思考」
     expect(parseSseLine('data: {"choices":[{"delta":{"reasoning_content":"想"}}]}')).toEqual({
-      delta: '', finishReason: null, done: false,
+      delta: '', finishReason: null, done: false, reasoning: true,
     });
   });
 });
@@ -111,11 +111,17 @@ describe('chatStream', () => {
     expect((await chatStream({ config: cfg, messages: msgs, onDelta: jest.fn(), fetchImpl: viaText })).content).toBe('整段返回');
   });
 
-  it('maps an unparseable body to bad-response', async () => {
-    const fetchImpl = jest.fn(async () => streamResponse([bytes('<html>nope</html>')])) as unknown as typeof fetch;
-    await expect(chatStream({ config: cfg, messages: msgs, onDelta: jest.fn(), fetchImpl })).rejects.toMatchObject({
-      kind: 'bad-response',
+  it('maps an HTML page to not-ai-endpoint and other unparseable bodies (after one plain retry) to bad-response', async () => {
+    const html = jest.fn(async () => streamResponse([bytes('<html>nope</html>')])) as unknown as typeof fetch;
+    await expect(chatStream({ config: cfg, messages: msgs, onDelta: jest.fn(), fetchImpl: html })).rejects.toMatchObject({
+      kind: 'not-ai-endpoint',
     });
+    const junk = jest.fn(async () => streamResponse([bytes('nope nope')])) as unknown as typeof fetch;
+    const retry = jest.fn(async () => ({ ok: true, status: 200, text: async () => 'still nope' })) as unknown as typeof fetch;
+    await expect(
+      chatStream({ config: cfg, messages: msgs, onDelta: jest.fn(), fetchImpl: junk, fallbackFetchImpl: retry }),
+    ).rejects.toMatchObject({ kind: 'bad-response' });
+    expect(retry).toHaveBeenCalledTimes(1);
   });
 
   it('classifies HTTP errors (401/403 auth, 402, 429, other) and redacts the key', async () => {
@@ -187,6 +193,8 @@ describe('aiErrorText (single source of user-facing AI error copy)', () => {
       [new AiError('rate-limited', '', 429), /限流|频繁/],
       [new AiError('network', ''), /网络/],
       [new AiError('bad-response', ''), /服务地址/],
+      [new AiError('not-ai-endpoint', ''), /网页/],
+      [new AiError('empty-response', ''), /没有给出回答/],
       [new AiError('http', '', 404), /模型|接口/],
       [new AiError('http', '', 503), /稍后/],
     ];

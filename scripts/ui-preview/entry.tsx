@@ -20,6 +20,10 @@ import { LibraryScreen } from '../../src/screens/LibraryScreen';
 import { ReaderScreen } from '../../src/screens/ReaderScreen';
 import { AiConfigProvider } from '../../src/settings/AiConfigContext';
 import { ReaderSettingsSheet } from '../../src/settings/ReaderSettingsSheet';
+import { AiSettingsModal } from '../../src/settings/AiSettingsModal';
+import { AiPanel } from '../../src/reader/AiPanel';
+import type { AiChat } from '../../src/reader/useAiChat';
+import type { ChatTurn } from '../../src/lib/ai/chatThread';
 import { SettingsProvider, useSettings } from '../../src/settings/SettingsContext';
 import { FakeFileGateway, seedReader } from '../../src/test-utils/fakes';
 
@@ -289,6 +293,69 @@ function LibraryScene() {
   return <LibraryScreen repo={deps.repo} fs={deps.fs} onOpenBook={() => {}} onOpenStats={() => {}} />;
 }
 
+/** 挂载后按 testID 点一下（react-native-web 把 testID 渲染成 data-testid）。 */
+function useClickAfterMount(testId: string | null) {
+  useEffect(() => {
+    if (!testId) return;
+    const t = setTimeout(() => (document.querySelector(`[data-testid="${testId}"]`) as HTMLElement | null)?.click(), 300);
+    return () => clearTimeout(t);
+  }, [testId]);
+}
+
+/** 问书面板：一次出错（返回的是网页），「详情」已展开。 */
+function AiErrorScene({ kind }: { kind?: string }) {
+  const now = NOW;
+  const page = kind !== 'bad';
+  const turns: ChatTurn[] = [
+    { id: 'u1', role: 'user', kind: 'ask', text: '沈砚是谁？到目前为止做过哪些事，和哪些人有关系？', chapterIdx: 1, createdAt: now, status: 'done' },
+    {
+      id: 'a1', role: 'assistant', kind: 'ask', text: '', chapterIdx: 1, createdAt: now, status: 'error', needsSettings: true,
+      errorText: page
+        ? '这个服务地址返回的是网页，不是 AI 接口。请到「设置」里检查服务地址（例如 https://api.deepseek.com）。'
+        : 'AI 服务返回的内容无法识别。可以展开「详情」看它返回了什么，或到「设置」里点「测试连接」检查服务地址。',
+      errorDetail: page
+        ? '流式 · HTTP 200 · 类型 text/html; charset=utf-8 · 地址 https://www.example.com/chat/completions · 模型 deepseek-chat · 收到 5120 字节 · 返回开头：<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8"><title>欢迎来到示例网站</title>'
+        : '流式读不出数据 · HTTP 200 · 类型 text/event-stream · 地址 https://api.example.com/v1/chat/completions · 模型 some-model · 收到 0 字节 · 返回开头：（空）；改用普通请求：HTTP 200 · 类型 application/json · 返回开头：{"weird":true}',
+    },
+  ];
+  const chat: AiChat = {
+    turns, loaded: true, busy: false, stage: null,
+    send: () => false, backfill: () => false, stop: () => {}, retry: () => false, clear: () => {},
+  };
+  useClickAfterMount('ai-error-detail-toggle');
+  // 消息的浮入动画是 JS 驱动的，无头浏览器的虚拟时间里常常停在透明度 0，截出来一片空白：定格到终点。
+  useEffect(() => {
+    const style = document.createElement('style');
+    style.textContent = '[data-testid^="ai-turn-"]{opacity:1!important;transform:none!important}';
+    document.head.appendChild(style);
+    return () => style.remove();
+  }, []);
+  return (
+    <AiPanel
+      visible onClose={() => {}} configured consented onOpenSettings={() => {}} onConsent={() => {}}
+      chat={chat} scopeLabel="第二章 夜雨" currentChapterIdx={1} chapterTitleOf={(i) => `第${i + 1}章`}
+      suggestions={[{ label: '这一章讲到哪了？', text: '这一章到目前为止讲了什么？', kind: 'ask' }]}
+    />
+  );
+}
+
+/** AI 设置：已点过「测试连接」。 */
+function AiSettingsScene({ variant }: { variant?: string }) {
+  const results = {
+    ok: { ok: true, title: '连接正常，回答可以逐字显示。', reply: '好', detail: '模型 deepseek-flash · 612 毫秒' },
+    fallback: { ok: true, title: '连接正常，但逐字显示没成功，已自动改用整段返回（回答会整段出现）。', reply: '好', detail: '模型 deepseek-chat · 1380 毫秒 · 已改用普通请求' },
+    page: { ok: false, title: '这个服务地址返回的是网页，不是 AI 接口。请检查服务地址（例如 https://api.deepseek.com）。', detail: 'HTTP 403 · 类型 text/html · 地址 https://www.example.com/chat/completions · 模型 deepseek-chat · 返回开头：<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN"> <HTML><HEAD><TITLE>ERROR' },
+  } as const;
+  const r = results[(variant as keyof typeof results) ?? 'ok'] ?? results.ok;
+  useClickAfterMount('ai-test-connection');
+  const aiGw = useMemo(() => new InMemorySettingsGateway(), []);
+  return (
+    <AiConfigProvider gateway={aiGw}>
+      <AiSettingsModal visible onClose={() => {}} testConnection={async () => ({ ...r })} />
+    </AiConfigProvider>
+  );
+}
+
 function App() {
   const [scene, themeRaw, arg] = location.hash.replace('#', '').split('-');
   const theme = (themeRaw || 'dark') as ThemeId;
@@ -308,6 +375,10 @@ function App() {
       return <Provider theme={theme}><JumpScene /></Provider>;
     case 'settings':
       return <Provider theme={theme}><SettingsScene /></Provider>;
+    case 'aierror':
+      return <Provider theme={theme}><AiErrorScene kind={arg} /></Provider>;
+    case 'aisettings':
+      return <Provider theme={theme}><AiSettingsScene variant={arg} /></Provider>;
     case 'library':
       return <Provider theme={theme} extra={arg === 'cards' ? { libraryLayout: 'cards' } : undefined}><LibraryScene /></Provider>;
     default:

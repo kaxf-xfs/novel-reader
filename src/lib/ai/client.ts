@@ -24,22 +24,34 @@ export type AiErrorKind =
   | 'rate-limited'
   | 'http'
   | 'bad-response'
+  /** 返回的是网页（地址填错、填成了官网/控制台/登录页等），不是 AI 接口。 */
+  | 'not-ai-endpoint'
+  /** 接口正常但没给出正文（思考型模型把长度用完、正文为空/null）。 */
+  | 'empty-response'
   | 'network';
 
 export class AiError extends Error {
   kind: AiErrorKind;
   status?: number;
-  constructor(kind: AiErrorKind, message: string, status?: number) {
+  /**
+   * 脱敏后的诊断（状态码、content-type、地址、模型、返回开头 200 字）。只放进界面上可展开的
+   * 「详情」和本地对话记录，方便用户截图排查；不进主提示文案。
+   */
+  detail?: string;
+  constructor(kind: AiErrorKind, message: string, status?: number, detail?: string) {
     super(message);
     this.name = 'AiError';
     this.kind = kind;
     this.status = status;
+    this.detail = detail;
   }
 }
 
 export interface ChatResult {
   content: string;
   finishReason: string | null;
+  /** 流式没拿到可用数据，自动改用一次普通请求拿到的结果（只在发生时出现）。 */
+  viaFallback?: true;
 }
 
 export interface ChatOptions {
@@ -58,20 +70,116 @@ function redact(text: string, key: string): string {
   return key ? text.split(key).join('***') : text;
 }
 
+/**
+ * DeepSeek 官方接口（deepseek-flash / deepseek-v4-pro）默认开「思考」：流式先吐一大段
+ * reasoning_content、正文迟迟不来；非流式时思考会把 max_tokens 吃完，正文变成空串。
+ * 伴读和后台整理都是「照着已读原文作答」，不需要思考，所以对官方地址显式关掉。
+ * 出处：https://api-docs.deepseek.com/guides/thinking_mode 与
+ * https://api-docs.deepseek.com/api/create-chat-completion 的 `thinking` 参数
+ *（`{"type": "enabled" | "disabled"}`，提供时优先于 reasoning_effort）。
+ * 只对官方地址发：别家的 OpenAI 兼容接口未必认识这个字段，可能直接报 400。
+ */
+export function thinkingParams(config: AiConfig): Record<string, unknown> {
+  return /^https:\/\/api\.deepseek\.com(\/|$)/i.test(config.baseUrl) ? { thinking: { type: 'disabled' } } : {};
+}
+
+function headerOf(res: Response, name: string): string | null {
+  try {
+    const v = (res.headers as Headers | undefined)?.get?.(name);
+    return typeof v === 'string' ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 读响应全文。测试替身可能只有 json()，也兼容。text() 自身的失败（断网、取消）照常抛出。 */
+async function readBody(res: Response): Promise<string> {
+  if (typeof res.text === 'function') return res.text();
+  if (typeof res.json === 'function') {
+    try {
+      return JSON.stringify(await res.json());
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
+
+function looksLikeHtml(contentType: string | null, text: string): boolean {
+  return /text\/html/i.test(contentType ?? '') || /^\s*</.test(text);
+}
+
+export interface DiagnosticInput {
+  status?: number;
+  contentType?: string | null;
+  /** 返回内容开头（会再截到 200 字）。 */
+  head: string;
+  bytes?: number;
+  note?: string;
+}
+
+/** 一行脱敏诊断：状态码、content-type、地址、模型、返回开头 200 字。不含 key。 */
+export function buildDiagnostic(config: AiConfig, info: DiagnosticInput): string {
+  const parts: string[] = [];
+  if (info.note) parts.push(info.note);
+  parts.push(info.status != null ? `HTTP ${info.status}` : 'HTTP ?');
+  parts.push(`类型 ${info.contentType || '未标明'}`);
+  parts.push(`地址 ${config.baseUrl}/chat/completions`);
+  parts.push(`模型 ${config.model}`);
+  if (info.bytes != null) parts.push(`收到 ${info.bytes} 字节`);
+  const head = info.head.replace(/\s+/g, ' ').trim().slice(0, 200);
+  parts.push(`返回开头：${head || '（空）'}`);
+  return redact(parts.join(' · '), config.apiKey);
+}
+
 /** 非 2xx 响应 → 分类后的 AiError（message 已脱敏，仅供日志；给用户看的文案见 errorText.ts）。 */
-async function httpError(res: Response, apiKey: string): Promise<AiError> {
+async function httpError(res: Response, config: AiConfig): Promise<AiError> {
+  let raw = '';
+  try {
+    raw = await readBody(res);
+  } catch {
+    raw = '';
+  }
   let detail = '';
   try {
-    const body = (await res.json()) as { error?: { message?: string } };
-    detail = body?.error?.message ?? '';
+    detail = (JSON.parse(raw) as { error?: { message?: string } })?.error?.message ?? '';
   } catch {
     detail = '';
   }
-  const msg = redact(`AI 请求失败 (${res.status})${detail ? ': ' + detail : ''}`, apiKey);
-  if (res.status === 401 || res.status === 403) return new AiError('auth', msg, res.status);
-  if (res.status === 402) return new AiError('insufficient-balance', msg, 402);
-  if (res.status === 429) return new AiError('rate-limited', msg, 429);
-  return new AiError('http', msg, res.status);
+  const contentType = headerOf(res, 'content-type');
+  const diag = buildDiagnostic(config, { status: res.status, contentType, head: raw });
+  const msg = redact(`AI 请求失败 (${res.status})${detail ? ': ' + detail : ''}`, config.apiKey);
+  // 4xx 却回了一张网页：多半是地址填成了官网 / 控制台 / CDN（实测 https://www.deepseek.com 回 403 网页），
+  // 说成「Key 不对」会把人带偏。5xx 网页（网关报错）和 402/429 仍按原分类。
+  if (res.status >= 400 && res.status < 500 && res.status !== 402 && res.status !== 429 && looksLikeHtml(contentType, raw)) {
+    return new AiError('not-ai-endpoint', msg, res.status, diag);
+  }
+  if (res.status === 401 || res.status === 403) return new AiError('auth', msg, res.status, diag);
+  if (res.status === 402) return new AiError('insufficient-balance', msg, 402, diag);
+  if (res.status === 429) return new AiError('rate-limited', msg, 429, diag);
+  return new AiError('http', msg, res.status, diag);
+}
+
+/**
+ * 解读一个非流式 JSON 结果。
+ *  - 不认识的格式（没有 choices[0].message）→ null，由调用方报 bad-response；
+ *  - 有正文 → 结果；
+ *  - 正文为空/null → empty-response。唯一例外：没有思考内容、单纯被 length 截断的空串，
+ *    原样返回——图鉴抽取靠 finishReason==='length' 二分重试。
+ */
+function interpretPlain(body: unknown, diag: () => string): ChatResult | null {
+  const choice = (body as { choices?: unknown[] } | null)?.choices?.[0] as
+    | { message?: { content?: unknown; reasoning_content?: unknown }; finish_reason?: unknown }
+    | undefined;
+  const message = choice?.message;
+  if (!message || typeof message !== 'object') return null;
+  const content = message.content;
+  const finishReason = typeof choice?.finish_reason === 'string' ? choice.finish_reason : null;
+  if (typeof content === 'string' && content.trim()) return { content, finishReason };
+  if (typeof content !== 'string' && content != null) return null;
+  const reasoned = typeof message.reasoning_content === 'string' && message.reasoning_content.length > 0;
+  if (content === '' && finishReason === 'length' && !reasoned) return { content: '', finishReason };
+  throw new AiError('empty-response', 'AI 没有给出正文', undefined, diag());
 }
 
 export async function chatComplete(opts: ChatOptions): Promise<ChatResult> {
@@ -105,26 +213,32 @@ export async function chatComplete(opts: ChatOptions): Promise<ChatResult> {
         ...(maxTokens != null ? { max_tokens: maxTokens } : {}),
         ...(temperature != null ? { temperature } : {}),
         ...(responseFormat != null ? { response_format: { type: responseFormat } } : {}),
+        ...thinkingParams(config),
       }),
       signal: controller.signal,
     });
 
-    if (!res.ok) throw await httpError(res, config.apiKey);
+    if (!res.ok) throw await httpError(res, config);
 
-    let body: { choices?: { message?: { content?: string }; finish_reason?: string }[] };
-    try {
-      body = (await res.json()) as typeof body;
-    } catch {
-      throw new AiError('bad-response', 'AI 返回无法解析');
+    const contentType = headerOf(res, 'content-type');
+    const raw = await readBody(res);
+    const diag = () => buildDiagnostic(config, { status: res.status, contentType, head: raw });
+    if (looksLikeHtml(contentType, raw)) {
+      throw new AiError('not-ai-endpoint', 'AI 地址返回的是网页', res.status, diag());
     }
-    const choice = body.choices?.[0];
-    const content = choice?.message?.content;
-    if (typeof content !== 'string') throw new AiError('bad-response', 'AI 返回缺少内容');
-    return { content, finishReason: choice?.finish_reason ?? null };
+    let body: unknown;
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      throw new AiError('bad-response', 'AI 返回无法解析', res.status, diag());
+    }
+    const result = interpretPlain(body, diag);
+    if (!result) throw new AiError('bad-response', 'AI 返回缺少内容', res.status, diag());
+    return result;
   } catch (e) {
     if (e instanceof AiError) throw e;
     const name = (e as { name?: string })?.name;
-    if (name === 'AbortError') {
+    if (name === 'AbortError' || controller.signal.aborted) {
       throw timedOut
         ? new AiError('timeout', 'AI 请求超时')
         : new AiError('cancelled', 'AI 请求已取消');
@@ -145,6 +259,8 @@ export interface SseEvent {
   finishReason: string | null;
   /** 收到 `data: [DONE]`。 */
   done: boolean;
+  /** 本条带的是思考内容（reasoning_content），不是正文。 */
+  reasoning?: true;
 }
 
 /**
@@ -159,41 +275,84 @@ export function parseSseLine(line: string): SseEvent | null {
   if (payload === '[DONE]') return { delta: '', finishReason: null, done: true };
   try {
     const obj = JSON.parse(payload) as {
-      choices?: { delta?: { content?: unknown }; finish_reason?: unknown }[];
+      choices?: { delta?: { content?: unknown; reasoning_content?: unknown }; finish_reason?: unknown }[];
     };
     const choice = obj.choices?.[0];
     const content = choice?.delta?.content;
+    const reasoning = choice?.delta?.reasoning_content;
     const finish = choice?.finish_reason;
-    return {
+    const ev: SseEvent = {
       delta: typeof content === 'string' ? content : '',
       finishReason: typeof finish === 'string' ? finish : null,
       done: false,
     };
+    if (typeof reasoning === 'string' && reasoning.length > 0) ev.reasoning = true;
+    return ev;
   } catch {
     return null;
   }
 }
 
+/** 运行时给的块可能是 Uint8Array / Buffer / ArrayBuffer / 普通数组 / 字符串，统一成 Uint8Array。 */
+function toBytes(v: unknown): Uint8Array | null {
+  if (v == null) return null;
+  if (ArrayBuffer.isView(v)) return new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+  if (Object.prototype.toString.call(v) === '[object ArrayBuffer]') return new Uint8Array(v as ArrayBuffer);
+  if (typeof v === 'string') return toBytes(Buffer.from(v, 'utf8'));
+  if (Array.isArray(v)) return Uint8Array.from(v as number[]);
+  return null;
+}
+
+function concatBytes(a: Uint8Array, b: Uint8Array): Uint8Array {
+  if (a.length === 0) return b;
+  const out = new Uint8Array(a.length + b.length);
+  out.set(a, 0);
+  out.set(b, a.length);
+  return out;
+}
+
+/**
+ * 把 bytes[start, end) 按 UTF-8 解码。
+ * 不能写成 `buf.subarray(start, end).toString('utf8')`：iOS 上的 Hermes 不支持 Symbol.species，
+ * Buffer 的 subarray 返回的是普通 Uint8Array，toString 会变成「100,97,116,97,…」这样的数字串
+ *（2026-12-26 真机「返回的内容无法识别」就是这么来的）。Buffer.from(arrayBuffer, offset, len)
+ * 由 buffer 包自己设好原型，Hermes/V8 下都是真正的 Buffer。
+ */
+function decodeUtf8(bytes: Uint8Array, start = 0, end = bytes.length): string {
+  if (end <= start) return '';
+  return Buffer.from(bytes.buffer as ArrayBuffer, bytes.byteOffset + start, end - start).toString('utf8');
+}
+
 export interface ChatStreamOptions extends ChatOptions {
   /** 每来一段正文增量就回调一次（只含新增部分）。 */
   onDelta: (delta: string) => void;
+  /** 思考型模型开始思考（收到 reasoning_content、还没有正文）时回调一次，界面可显示「正在思考」。 */
+  onReasoning?: () => void;
   /** 空闲超时：这么久没有任何新数据就判超时（每收到数据重置）。默认 60s。 */
   idleTimeoutMs?: number;
+  /**
+   * 流式没拿到可用的正文时，用它改发一次普通（非流式）请求。默认全局 fetch——在 App 里就是
+   * React Native 自带的 fetch，不经过 expo/fetch，绕开流式读取本身的问题。
+   */
+  fallbackFetchImpl?: typeof fetch;
 }
 
 /**
  * 流式 chat completions。边收边回调 onDelta，最终返回完整内容。
  *
- * 兼容三种服务端 / 运行时情况，都只发一次请求：
+ * 兼容几种服务端 / 运行时情况：
  *  1. 正常 SSE + 可读的 `res.body`（expo/fetch、浏览器、Node）→ 逐块解析；
  *  2. 运行时拿不到 `res.body`（React Native 自带 fetch）→ 退回 `res.text()` 一次拿全文再解析；
- *  3. 服务端无视 `stream:true` 直接回普通 JSON → 按非流式结果处理。
+ *  3. 服务端无视 `stream:true` 直接回普通 JSON → 按非流式结果处理；
+ *  4. 返回的是网页 → not-ai-endpoint（地址填错，重试没用，不重发）；
+ *  5. 其余「一个字正文都没拿到」的情况（空 body、读不出、乱码、只有思考没有正文、流式读取中途报错）
+ *     → 自动改发一次普通请求，用户无感；那次也没正文才报错。
  *
  * 取消判断只看我们自己的 controller（expo/fetch 取消时抛的不是 AbortError）。
  * 已经收到部分正文后连接断开 → 仍抛 network，由调用方决定是否保留已显示的部分。
  */
 export async function chatStream(opts: ChatStreamOptions): Promise<ChatResult> {
-  const { config, messages, signal, maxTokens, temperature, onDelta, idleTimeoutMs = 60_000 } = opts;
+  const { config, messages, signal, maxTokens, temperature, onDelta, onReasoning, idleTimeoutMs = 60_000 } = opts;
   const doFetch = opts.fetchImpl ?? fetch;
   if (!config.apiKey) throw new AiError('no-key', 'AI 未配置 API key');
 
@@ -216,6 +375,7 @@ export async function chatStream(opts: ChatStreamOptions): Promise<ChatResult> {
   let content = '';
   let finishReason: string | null = null;
   let sawSseData = false;
+  let reasoningSeen = false;
   /** 喂入一行 SSE；返回 true 表示收到了 [DONE]。 */
   const feedLine = (line: string): boolean => {
     const ev = parseSseLine(line);
@@ -223,29 +383,46 @@ export async function chatStream(opts: ChatStreamOptions): Promise<ChatResult> {
     sawSseData = true;
     if (ev.done) return true;
     if (ev.finishReason) finishReason = ev.finishReason;
+    if (ev.reasoning && !reasoningSeen && !content) {
+      reasoningSeen = true;
+      onReasoning?.();
+    }
     if (ev.delta) {
       content += ev.delta;
       onDelta(ev.delta);
     }
     return false;
   };
-  /** 整段文本不是 SSE、却是合法的非流式 JSON → 当非流式结果用。 */
+  /** 整段文本不是 SSE、却是带正文的非流式 JSON → 当非流式结果用。 */
   const adoptPlainJson = (raw: string): boolean => {
+    let body: unknown;
     try {
-      const body = JSON.parse(raw) as {
-        choices?: { message?: { content?: unknown }; finish_reason?: unknown }[];
-      };
-      const choice = body.choices?.[0];
-      const text = choice?.message?.content;
-      if (typeof text !== 'string') return false;
-      content = text;
-      finishReason = typeof choice?.finish_reason === 'string' ? choice.finish_reason : null;
-      if (text) onDelta(text);
-      return true;
+      body = JSON.parse(raw);
     } catch {
       return false;
     }
+    let result: ChatResult | null;
+    try {
+      result = interpretPlain(body, () => '');
+    } catch {
+      return false; // 正文为空：交给下面的「改发普通请求」
+    }
+    if (!result || !result.content) return false;
+    content = result.content;
+    finishReason = result.finishReason;
+    onDelta(result.content);
+    return true;
   };
+
+  /** 流式没拿到正文时，留给「改发普通请求」和报错用的诊断。 */
+  let streamDiag = '';
+  let status: number | undefined;
+  let contentType: string | null = null;
+  let rawHead = '';
+  let rawAll = '';
+  let byteCount = 0;
+  const diagNow = (note: string) =>
+    buildDiagnostic(config, { status, contentType, head: rawHead, bytes: byteCount, note });
 
   try {
     if (controller.signal.aborted) throw new AiError('cancelled', 'AI 请求已取消');
@@ -263,75 +440,118 @@ export async function chatStream(opts: ChatStreamOptions): Promise<ChatResult> {
         stream: true,
         ...(maxTokens != null ? { max_tokens: maxTokens } : {}),
         ...(temperature != null ? { temperature } : {}),
+        ...thinkingParams(config),
       }),
       signal: controller.signal,
     });
-    if (!res.ok) throw await httpError(res, config.apiKey);
+    if (!res.ok) throw await httpError(res, config);
+    status = res.status;
+    contentType = headerOf(res, 'content-type');
 
     const reader = (res.body as ReadableStream<Uint8Array> | null | undefined)?.getReader?.();
     if (!reader) {
       // 情况 2：拿不到可读流，一次性取全文。
       const raw = await res.text();
+      rawHead = raw.slice(0, 2000);
+      rawAll = raw;
+      byteCount = raw.length;
       for (const line of raw.split('\n')) {
         if (feedLine(line)) break;
       }
-      if (!sawSseData && !adoptPlainJson(raw)) throw new AiError('bad-response', 'AI 返回无法解析');
-      return { content, finishReason };
+    } else {
+      // 情况 1：按字节累积、按换行切行。0x0A 不会出现在 UTF-8 多字节序列内部，
+      // 所以「只解码完整的行」不会把一个汉字劈成两半。
+      let pending: Uint8Array = new Uint8Array(0);
+      let finished = false;
+      // 不指望运行时在取消时主动让 read() 报错（各家 fetch 行为不一）：自己拿 abort 去竞争，
+      // 保证「停止」和空闲超时一定能立刻把这个循环打断。
+      const abortedPromise = new Promise<never>((_, reject) => {
+        controller.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+      });
+      abortedPromise.catch(() => undefined);
+      while (!finished) {
+        if (controller.signal.aborted) {
+          void reader.cancel().catch(() => undefined);
+          throw new Error('aborted');
+        }
+        const { done, value } = await Promise.race([reader.read(), abortedPromise]);
+        if (done) break;
+        const chunk = toBytes(value);
+        if (!chunk || chunk.length === 0) continue;
+        armIdleTimer();
+        byteCount += chunk.length;
+        if (rawHead.length < 2000) rawHead += decodeUtf8(chunk, 0, Math.min(chunk.length, 2000));
+        pending = concatBytes(pending, chunk);
+        let start = 0;
+        let nl = pending.indexOf(0x0a, start);
+        while (nl !== -1) {
+          const line = decodeUtf8(pending, start, nl);
+          start = nl + 1;
+          if (!sawSseData && rawAll.length < 200_000) rawAll += line + '\n';
+          if (feedLine(line)) {
+            finished = true;
+            break;
+          }
+          nl = pending.indexOf(0x0a, start);
+        }
+        pending = start > 0 ? pending.slice(start) : pending;
+      }
+      if (finished) {
+        // 收到 [DONE] 就够了，不等服务端慢慢关连接。
+        void reader.cancel().catch(() => undefined);
+      } else if (pending.length > 0) {
+        const tail = decodeUtf8(pending);
+        if (!sawSseData) rawAll += tail;
+        feedLine(tail);
+      }
     }
 
-    // 情况 1：按字节累积、按换行切行。0x0A 不会出现在 UTF-8 多字节序列内部，
-    // 所以「只解码完整的行」不会把一个汉字劈成两半。
-    let pending: Buffer = Buffer.alloc(0);
-    let rawAll = '';
-    let finished = false;
-    // 不指望运行时在取消时主动让 read() 报错（各家 fetch 行为不一）：自己拿 abort 去竞争，
-    // 保证「停止」和空闲超时一定能立刻把这个循环打断。
-    const abortedPromise = new Promise<never>((_, reject) => {
-      controller.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
-    });
-    abortedPromise.catch(() => undefined);
-    while (!finished) {
-      if (controller.signal.aborted) {
-        void reader.cancel().catch(() => undefined);
-        throw new Error('aborted');
-      }
-      const { done, value } = await Promise.race([reader.read(), abortedPromise]);
-      if (done) break;
-      if (!value || value.length === 0) continue;
-      armIdleTimer();
-      pending = Buffer.concat([pending, Buffer.from(value)]);
-      let nl = pending.indexOf(0x0a);
-      while (nl !== -1) {
-        const line = pending.subarray(0, nl).toString('utf8');
-        pending = pending.subarray(nl + 1);
-        if (!sawSseData && rawAll.length < 200_000) rawAll += line + '\n';
-        if (feedLine(line)) {
-          finished = true;
-          break;
-        }
-        nl = pending.indexOf(0x0a);
-      }
-    }
-    if (finished) {
-      // 收到 [DONE] 就够了，不等服务端慢慢关连接。
-      void reader.cancel().catch(() => undefined);
-    } else if (pending.length > 0) {
-      const tail = pending.toString('utf8');
-      if (!sawSseData) rawAll += tail;
-      feedLine(tail);
+    if (content) return { content, finishReason };
+    // 一个字正文都没有。网页 = 地址填错，重发也一样，直接说清楚。
+    if (looksLikeHtml(contentType, rawHead)) {
+      throw new AiError('not-ai-endpoint', 'AI 地址返回的是网页', status, diagNow('流式'));
     }
     // 情况 3：服务端回的是普通 JSON。
-    if (!sawSseData && !adoptPlainJson(rawAll)) throw new AiError('bad-response', 'AI 返回无法解析');
-    return { content, finishReason };
+    if (!sawSseData && adoptPlainJson(rawAll)) return { content, finishReason };
+    streamDiag = diagNow(
+      sawSseData ? (reasoningSeen ? '流式只有思考没有正文' : '流式没有正文') : '流式读不出数据',
+    );
   } catch (e) {
     if (e instanceof AiError) throw e;
     if (controller.signal.aborted) {
       throw timedOut ? new AiError('timeout', 'AI 请求超时') : new AiError('cancelled', 'AI 请求已取消');
     }
     const raw = e instanceof Error ? e.message : String(e);
-    throw new AiError('network', redact(`网络错误: ${raw}`, config.apiKey));
+    if (content) throw new AiError('network', redact(`网络错误: ${raw}`, config.apiKey));
+    // 还没显示任何正文就断了：可能是流式读取本身的问题，下面改发一次普通请求。
+    streamDiag = diagNow(redact(`流式读取出错: ${raw}`, config.apiKey));
   } finally {
     if (timer) clearTimeout(timer);
+    timer = null;
     if (signal) signal.removeEventListener('abort', onExternalAbort);
   }
+
+  // 情况 5：改发一次普通请求（用户只会觉得「这次没有逐字出来」）。
+  let result: ChatResult;
+  try {
+    result = await chatComplete({
+      config,
+      messages,
+      signal,
+      maxTokens,
+      temperature,
+      timeoutMs: Math.max(idleTimeoutMs, 90_000),
+      fetchImpl: opts.fallbackFetchImpl ?? fetch,
+    });
+  } catch (e) {
+    if (e instanceof AiError && (e.kind === 'bad-response' || e.kind === 'empty-response' || e.kind === 'not-ai-endpoint')) {
+      throw new AiError(e.kind, e.message, e.status, `${streamDiag}；改用普通请求：${e.detail ?? e.message}`);
+    }
+    throw e;
+  }
+  if (!result.content) {
+    throw new AiError('empty-response', 'AI 没有给出正文', undefined, `${streamDiag}；改用普通请求：正文为空（${result.finishReason ?? '无结束原因'}）`);
+  }
+  onDelta(result.content);
+  return { ...result, viaFallback: true };
 }
