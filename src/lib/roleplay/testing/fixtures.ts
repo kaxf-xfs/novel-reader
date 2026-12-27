@@ -120,10 +120,11 @@ export function dossierReply(name: string, extra = ''): string {
 }
 
 /** 按请求内容分辨这是在立传、出卡，还是在写正文。 */
-export function kindOf(req: FakeRequest): 'dossier' | 'cards' | 'ideas' | 'write' {
+export function kindOf(req: FakeRequest): 'dossier' | 'cards' | 'ideas' | 'tidy' | 'write' {
   const sys = req.body.messages[0]?.content ?? '';
   if (sys.includes('写一份人物小传')) return 'dossier';
   if (sys.includes('"cards"')) return 'cards';
   if (sys.includes('"ideas"')) return 'ideas';
+  if (sys.includes('语音输入写的一段人物设定')) return 'tidy';
   return 'write';
 }

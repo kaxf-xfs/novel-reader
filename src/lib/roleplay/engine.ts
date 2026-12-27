@@ -14,7 +14,8 @@ import { AiError, chatComplete, chatStream, type ChatMessage, type ChatResult } 
 import type { AiConfig } from '../ai/config';
 import type { RoleplayQuality } from './types';
 
-export type RoleplayTask = 'chat' | 'story' | 'dossier' | 'cards';
+/** tidy：「自己设一个」的设定框里点「整理一下」，把语音输入的设定修错字、理顺。 */
+export type RoleplayTask = 'chat' | 'story' | 'dossier' | 'cards' | 'tidy';
 
 export interface GenModel {
   config: AiConfig;
@@ -29,6 +30,10 @@ export interface GenModel {
 /** 「精」档用的模型：DeepSeek 写长文最好的那个。 */
 export const FINE_MODEL = 'deepseek-v4-pro';
 
+/** 整理设定：设定框最多 2000 字，整理后只会更短，3000 个 token 放得下；温度低，只修不改。 */
+const TIDY_MAX_TOKENS = 3000;
+const TIDY_TEMPERATURE = 0.2;
+
 export function isDeepSeek(baseUrl: string): boolean {
   return /deepseek\.com/i.test(baseUrl);
 }
@@ -42,16 +47,20 @@ export function isDeepSeek(baseUrl: string): boolean {
  *    但比不思考明显敢写、肯往前走。
  *  - 精档（默认）：Pro + 思考（对话低强度、番外高强度）。更像原书的笔调，慢、贵。
  *  - 行动卡 / 由头灵感：Pro，不思考（短活，用不着想）。
+ *  - 整理设定：Pro，不思考，低温度（只修字、不发挥）。
  * 思考开关是请求体里的 `thinking`；思考的字数算在 max_tokens 里，所以上限给足；思考时不接受 temperature。
  * 别家的服务不认识这些参数：原样用读者配置的模型，不加额外参数。
  */
 export function resolveModel(config: AiConfig, quality: RoleplayQuality, task: RoleplayTask): GenModel {
   if (!isDeepSeek(config.baseUrl)) {
-    const maxTokens = { chat: 1600, story: 8000, dossier: 4000, cards: 1200 }[task];
-    const temperature = { chat: 1.0, story: 1.0, dossier: 0.3, cards: 1.0 }[task];
+    const maxTokens = { chat: 1600, story: 8000, dossier: 4000, cards: 1200, tidy: TIDY_MAX_TOKENS }[task];
+    const temperature = { chat: 1.0, story: 1.0, dossier: 0.3, cards: 1.0, tidy: TIDY_TEMPERATURE }[task];
     return { config, extraBody: {}, maxTokens, temperature, thinking: false };
   }
   const pro = { ...config, model: FINE_MODEL };
+  if (task === 'tidy') {
+    return { config: pro, extraBody: { thinking: { type: 'disabled' } }, maxTokens: TIDY_MAX_TOKENS, temperature: TIDY_TEMPERATURE, thinking: false };
+  }
   if (task === 'cards') {
     return { config: pro, extraBody: { thinking: { type: 'disabled' } }, maxTokens: 1200, temperature: 1.0, thinking: false };
   }

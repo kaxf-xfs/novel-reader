@@ -48,12 +48,16 @@ export const CODEX: Codex = {
 
 export type Reply = (req: FakeRequest) => FakeReply | Promise<FakeReply>;
 
-/** 默认的假模型：立传、出卡、想由头、写正文各回一份合法的。 */
+/** 默认的假模型把设定「整理」成这一句。 */
+export const TIDIED_NOTE = '伙房的伙夫，和阿岚不熟，只见过几面。';
+
+/** 默认的假模型：立传、出卡、想由头、整理设定、写正文各回一份合法的。 */
 export const defaultReply: Reply = (req) => {
   const k = kindOf(req);
   if (k === 'dossier') return dossierReply(req.body.messages[0].content.includes('人物「阿岚」') ? '阿岚' : '石九');
   if (k === 'cards') return '{"summary":"两人说了话","cards":[{"title":"阿岚起身","desc":"火快灭了"},{"title":"石九添柴","desc":"夜还长"}]}';
   if (k === 'ideas') return '{"ideas":["雨夜，帐中","清晨，河边"]}';
+  if (k === 'tidy') return TIDIED_NOTE;
   return '阿岚抬起眼：“坐。”';
 };
 

@@ -16,7 +16,7 @@ import { complete, generate, resolveModel } from './engine';
 import { chooseExcerpts, formatExcerpts, readChapterBlocksUpTo, scanCharacterRuns, type NameSet, type PassageRun } from './passages';
 import type { ReadPos } from './position';
 import {
-  cardsMessages, chatMessages, parseCards, parseIdeas, premiseIdeasMessages, storyMessages, type PromptContext,
+  cardsMessages, chatMessages, parseCards, parseIdeas, premiseIdeasMessages, storyMessages, tidyNoteMessages, type PromptContext,
 } from './prompts';
 import type { RoleplayStore } from './store';
 import { RoleplayError, type ActionCard, type Persona, type RoleplayQuality, type RoleplaySession, type RoleplayStage, type RoleplayTurn } from './types';
@@ -348,6 +348,37 @@ export async function runCards(
     }
   }
   return best;
+}
+
+export interface TidyNoteParams {
+  note: string;
+  bookTitle?: string;
+  /** 书里已经出场的人名（按阅读进度过滤过的），帮模型认出听错的名字。 */
+  names?: string[];
+  signal?: AbortSignal;
+}
+
+/**
+ * 「自己设一个」的设定框里点「整理一下」：修错字、补标点、理顺，交回整理后的设定。
+ * 空设定不发请求；回来是空的、或写到长度上限被截断（半截设定会丢事实），都按「没写出东西」报。
+ */
+export async function tidyPersonaNote(deps: Pick<RoleplayDeps, 'config' | 'fetchPlain'>, p: TidyNoteParams): Promise<string> {
+  if (!p.note.trim()) throw new RoleplayError('empty', '设定是空的');
+  let res;
+  try {
+    res = await complete({
+      model: resolveModel(deps.config, 'fast', 'tidy'),
+      messages: tidyNoteMessages(p),
+      signal: p.signal,
+      fetchPlain: deps.fetchPlain,
+    });
+  } catch (e) {
+    if (e instanceof AiError && e.kind === 'empty-response') throw new RoleplayError('empty', '没有整理出内容');
+    throw e;
+  }
+  const text = cleanOutput(res.content);
+  if (!text || res.finishReason === 'length') throw new RoleplayError('empty', '没有整理出内容');
+  return text;
 }
 
 /** 帮读者起几个番外的由头。会先备好小传（可能要立传）。 */
