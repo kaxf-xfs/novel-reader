@@ -23,7 +23,8 @@ await build({
   alias: { 'react-native': 'react-native-web' },
   resolveExtensions: ['.web.tsx', '.web.ts', '.web.js', '.tsx', '.ts', '.js', '.json'],
   define: { 'process.env.NODE_ENV': '"development"', __DEV__: 'true', global: 'window' },
-  loader: { '.js': 'jsx' },
+  // 书封面图（书架界面引到了）内联进预览包，省得管资源路径（和 scripts/ui-preview 一样）
+  loader: { '.js': 'jsx', '.jpg': 'dataurl', '.jpeg': 'dataurl', '.png': 'dataurl' },
   absWorkingDir: root,
   // 外置依赖：先在那里找 react-native-web / react-dom，react 等仍用项目自己的（只能有一份 React）
   nodePaths: deps ? [deps, resolve(root, 'node_modules')] : [],

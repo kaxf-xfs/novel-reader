@@ -193,6 +193,17 @@ describe('正文排版', () => {
   it('数字数不算空白和符号', () => {
     expect(countChars('**你好**\n\n世 界')).toBe(4);
   });
+
+  it('字数按中文习惯只数汉字和字母数字：不算标点、空白、Markdown 符号和表情', () => {
+    expect(countChars('“你好，”他说。——123 abc ＡＢＣ１２')).toBe(15); // 你好他说 + 123 + abc + ＡＢＣ + １２
+    expect(countChars('**第一回 · 灯下旧信**\n\n雨是后半夜落下来的，起初只有檐角几声……')).toBe(24);
+    expect(countChars('《》「」、，。？！……——“”‘’（）—')).toBe(0);
+    expect(countChars('第2章 2026年12月26日 9:41')).toBe(17);
+    expect(countChars('Chapter 12：开端')).toBe(11);
+    expect(countChars('★☆😀 \t\n\r　')).toBe(0);
+    expect(countChars('')).toBe(0);
+    expect(countChars(undefined as unknown as string)).toBe(0);
+  });
 });
 
 describe('数字和时间的写法', () => {
