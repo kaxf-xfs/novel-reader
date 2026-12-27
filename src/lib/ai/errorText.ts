@@ -24,7 +24,11 @@ export function aiErrorText(e: unknown): string {
     case 'network':
       return '连不上 AI 服务，请检查网络后再试。';
     case 'bad-response':
-      return 'AI 服务返回的内容无法识别，请到「设置」里确认服务地址是 OpenAI 兼容接口。';
+      return 'AI 服务返回的内容无法识别。可以展开「详情」看它返回了什么，或到「设置」里点「测试连接」检查服务地址。';
+    case 'not-ai-endpoint':
+      return '这个服务地址返回的是网页，不是 AI 接口。请到「设置」里检查服务地址（例如 https://api.deepseek.com）。';
+    case 'empty-response':
+      return 'AI 这次没有给出回答（思考型模型可能把长度用完了）。再试一次；常遇到的话，到「设置」里换成不带思考的模型。';
     case 'http':
       if (e.status === 404) return '找不到这个模型或接口，请到「设置」里检查服务地址和模型名。';
       if (e.status === 400) return 'AI 服务没有接受这次请求，可能是模型名不对，或已读内容超出了模型的长度上限。';
@@ -38,6 +42,6 @@ export function aiErrorText(e: unknown): string {
 /** 这个错误是不是要用户去「设置」里才能解决（界面据此把按钮从「重试」换成「去设置」）。 */
 export function aiErrorNeedsSettings(e: unknown): boolean {
   if (!(e instanceof AiError)) return false;
-  if (e.kind === 'no-key' || e.kind === 'auth' || e.kind === 'bad-response') return true;
+  if (e.kind === 'no-key' || e.kind === 'auth' || e.kind === 'bad-response' || e.kind === 'not-ai-endpoint') return true;
   return e.kind === 'http' && e.status === 404;
 }

@@ -19,6 +19,8 @@ export type AiStage =
   | { kind: 'summarize'; done: number; total: number }
   /** 在已读内容里找依据。 */
   | { kind: 'search' }
+  /** 思考型模型正在思考（还没有正文）。 */
+  | { kind: 'think' }
   /** 模型正在组织回答（还没吐出第一个字）。 */
   | { kind: 'answer' };
 
@@ -180,6 +182,8 @@ export function useAiChat({ store, bookId, getChapterIdx, run }: UseAiChatOption
             status: 'error',
             errorText: aiErrorText(e),
             needsSettings: aiErrorNeedsSettings(e) || undefined,
+            // 脱敏诊断落进本地对话记录，界面上收在「详情」里。
+            errorDetail: e instanceof AiError && e.detail ? e.detail : undefined,
           });
         }
       } finally {
@@ -236,7 +240,7 @@ export function useAiChat({ store, bookId, getChapterIdx, run }: UseAiChatOption
       question = asked.text;
       if (last.kind === 'ask') history = historyForRequest(all, chapterIdx, asked.id);
     }
-    const { errorText: _e, needsSettings: _n, coverage: _c, missingChapters: _m, ...rest } = last;
+    const { errorText: _e, needsSettings: _n, errorDetail: _d, coverage: _c, missingChapters: _m, ...rest } = last;
     commit([...all.slice(0, -1), { ...rest, text: '', status: 'streaming', chapterIdx }]);
     void execute(last.id, last.kind, question, history);
     return true;

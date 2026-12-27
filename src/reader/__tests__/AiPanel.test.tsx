@@ -135,6 +135,8 @@ describe('AiPanel conversation', () => {
     expect(u.getByTestId('ai-stage')).toHaveTextContent('正在回忆最近的剧情 3/12');
     act(() => d.calls[0].onStage({ kind: 'search' }));
     expect(u.getByTestId('ai-stage')).toHaveTextContent('正在翻找读过的内容');
+    act(() => d.calls[0].onStage({ kind: 'think' }));
+    expect(u.getByTestId('ai-stage')).toHaveTextContent('正在思考');
 
     act(() => {
       d.calls[0].onDelta('他是七玄门');
@@ -210,6 +212,36 @@ describe('AiPanel conversation', () => {
     fireEvent.press(u.getByTestId('ai-retry'));
     expect((await u.findAllByTestId(/^ai-answer-/))[0]).toHaveTextContent('这次好了');
     expect(u.queryByTestId('ai-error')).toBeNull();
+  });
+
+  it('keeps the redacted diagnostic behind a collapsed 详情, persists it, and drops it on retry', async () => {
+    let n = 0;
+    const detail = 'HTTP 200 · 类型 text/html · 地址 https://x.example/chat/completions · 返回开头：<html>';
+    const run: Run = jest.fn(async () => {
+      n += 1;
+      if (n === 1) throw new AiError('not-ai-endpoint', 'page', 200, detail);
+      return { text: '好了' };
+    });
+    const store = new InMemoryChatStore();
+    const u = setup(run, {}, store);
+    await ask(u, '问题');
+    const err = await u.findByTestId('ai-error');
+    expect(err).toHaveTextContent('返回的是网页', { exact: false });
+    expect(u.queryByTestId('ai-error-detail')).toBeNull(); // 默认收起
+    expect(u.getByTestId('ai-error-settings')).toBeTruthy();
+    fireEvent.press(u.getByTestId('ai-error-detail-toggle'));
+    expect(u.getByTestId('ai-error-detail')).toHaveTextContent('text/html', { exact: false });
+    await waitFor(async () => {
+      const saved = await store.load('b1');
+      expect(saved[saved.length - 1].errorDetail).toBe(detail);
+    });
+    fireEvent.press(u.getByTestId('ai-retry'));
+    expect((await u.findAllByTestId(/^ai-answer-/))[0]).toHaveTextContent('好了');
+    expect(u.queryByTestId('ai-error-detail-toggle')).toBeNull();
+    await waitFor(async () => {
+      const saved = await store.load('b1');
+      expect(saved[saved.length - 1].errorDetail).toBeUndefined();
+    });
   });
 
   it('errors only fixable in settings offer 去设置', async () => {

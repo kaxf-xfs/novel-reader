@@ -29,6 +29,8 @@ export interface ChatTurn {
   errorText?: string;
   /** 这个错误要去「设置」才能解决。 */
   needsSettings?: boolean;
+  /** 出错时的脱敏诊断（状态码、content-type、返回开头），界面收在「详情」里。 */
+  errorDetail?: string;
   /** 回答依据是否完整：partial = 只参考了原文检索 + 最近几章的梗概。 */
   coverage?: 'full' | 'partial';
   /** partial 时还有多少章已读内容没整理。 */
@@ -68,6 +70,7 @@ export function sanitizeTurns(raw: unknown): ChatTurn[] {
     };
     if (typeof t.errorText === 'string' && t.errorText) turn.errorText = t.errorText;
     if (t.needsSettings === true) turn.needsSettings = true;
+    if (typeof t.errorDetail === 'string' && t.errorDetail) turn.errorDetail = t.errorDetail.slice(0, 1000);
     if (t.coverage === 'full' || t.coverage === 'partial') turn.coverage = t.coverage;
     if (typeof t.missingChapters === 'number' && Number.isFinite(t.missingChapters) && t.missingChapters > 0) {
       turn.missingChapters = Math.floor(t.missingChapters);
