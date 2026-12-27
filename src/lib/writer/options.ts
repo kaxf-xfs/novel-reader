@@ -144,8 +144,7 @@ export interface ChapterIntent {
   body: Omit<StartChapterBody, 'novelId' | 'sessionId'>;
 }
 
-/** 点一张行动卡。 */
-export function intentFromOption(opt: ActionOption, continuity?: SceneContinuity): ChapterIntent {
+function optionIntent(opt: ActionOption, continuity: SceneContinuity | undefined, miniPlan: unknown): ChapterIntent {
   const arcMeta = [
     opt.foreshadowing_hint ? `[伏笔提示：${opt.foreshadowing_hint}]` : '',
     opt.arc_character ? `[弧线角色：${opt.arc_character}]` : '',
@@ -169,14 +168,46 @@ export function intentFromOption(opt: ActionOption, continuity?: SceneContinuity
             foreshadowing_hint: opt.foreshadowing_hint,
             arc_character: opt.arc_character,
             scene_continuity: sc,
-            // 普通点卡只传方向，不传逐章细化计划（和网页端 softenGeneratedActionSelection 一致）
-            mini_plan: null,
+            mini_plan: miniPlan,
           }
         : null,
       pov_character: opt.pov_character,
       scene_continuity: sc,
     },
   };
+}
+
+/** 点一张行动卡。 */
+export function intentFromOption(opt: ActionOption, continuity?: SceneContinuity): ChapterIntent {
+  // 普通点卡只传方向，不传逐章细化计划（和网页端 softenGeneratedActionSelection 一致）
+  return optionIntent(opt, continuity, null);
+}
+
+/**
+ * 读者改过再提交的卡（和网页端 ActionOptions.submitEdited 一致）：
+ * 请求和点卡是同一套，只是不走 softenGeneratedActionSelection——卡上带 mini_plan 就原样带上，没有就 null。
+ */
+export function intentFromEditedOption(opt: ActionOption, continuity?: SceneContinuity): ChapterIntent {
+  return optionIntent(opt, continuity, opt.mini_plan ?? null);
+}
+
+/** 打开「修改」时预填的文字：标题 + 空行 + 描述（和网页端 ActionOptions.openEdit 一致）。 */
+export function editTextFromOption(opt: Pick<ActionOption, 'title' | 'description'>): string {
+  return `${opt.title}\n\n${opt.description}`;
+}
+
+/**
+ * 把读者改过的文字合回原卡（和网页端 ActionOptions.submitEdited 一致）：
+ * 第一行是新标题，其余是新描述；只写了一行时整段当标题，描述也用整段。
+ * 全是空白就不提交（返回 null）。其余字段（场景类型、视角、伏笔、mini_plan 等）原样保留。
+ */
+export function applyOptionEdit(opt: ActionOption, text: string): ActionOption | null {
+  const raw = text.trim();
+  if (!raw) return null;
+  const nl = raw.indexOf('\n');
+  const newTitle = nl >= 0 ? raw.slice(0, nl).trim() : raw;
+  const newDesc = nl >= 0 ? raw.slice(nl + 1).trimStart() : '';
+  return { ...opt, title: newTitle || opt.title, description: newDesc || raw };
 }
 
 /** 自己写一句接下来做什么。 */

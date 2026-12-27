@@ -9,12 +9,12 @@ import { Animated, Easing, LayoutAnimation, Platform, StyleSheet, Text, UIManage
 import type { ReaderStyles } from '../../lib/settings/styles';
 import { formatCharCount, formatElapsed } from '../../lib/writer/format';
 import { chapterContent, countChars, parseBlocks, type Block, type InlineSpan } from '../../lib/writer/markdown';
-import { SCENE_TYPE_LABELS, continuityFromToggle, isSceneType, type ChapterIntent } from '../../lib/writer/options';
+import { SCENE_TYPE_LABELS, applyOptionEdit, continuityFromToggle, editTextFromOption, isSceneType, type ChapterIntent } from '../../lib/writer/options';
 import { STAGES, stageIndex, type Banner, type Draft, type Link, type StageId } from '../../lib/writer/story';
 import type { ActionOption, ActionPreset, AwaitingApproval, Chapter, SceneContinuity, SceneType } from '../../lib/writer/types';
 import { Icon } from '../icons';
 import { HIT, radius, sceneDotColor, space, type } from '../theme';
-import { Button, Chip, Field, NATIVE_DRIVER, Notice, PulseDot, Skeleton, Tap, ToggleRow, usePalette, useTicker } from '../ui';
+import { Button, Chip, Field, NATIVE_DRIVER, Notice, PulseDot, Sheet, Skeleton, Tap, ToggleRow, usePalette, useTicker } from '../ui';
 
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
   UIManager.setLayoutAnimationEnabledExperimental(true);
@@ -307,7 +307,7 @@ function continuityLabel(sc: SceneContinuity | undefined): string {
 interface ActionCardsProps {
   options: ActionOption[];
   disabled?: boolean;
-  onStart: (option: ActionOption, continuity: SceneContinuity | undefined) => void;
+  onStart: (option: ActionOption, continuity: SceneContinuity | undefined, edited?: boolean) => void;
   fontFamily?: string;
 }
 
@@ -315,11 +315,47 @@ export function ActionCards({ options, disabled, onStart, fontFamily }: ActionCa
   const p = usePalette();
   const [selected, setSelected] = useState<number | null>(null);
   const [allowEnd, setAllowEnd] = useState<Record<number, boolean>>({});
+  // 改到一半还没提交的草稿：按卡片 id 存，收起不丢，同一批卡里下次打开还在
+  const [drafts, setDrafts] = useState<Record<number, string>>({});
+  const [editing, setEditing] = useState<number | null>(null);
   // 换了一批：选中状态和开关都清掉（每批的 id 都是 1..6）
   useEffect(() => {
     setSelected(null);
     setAllowEnd({});
   }, [options]);
+  // 对账刷新会把同一批卡重新取回来（新数组、内容一样）：这一批的草稿得留着；真换了一批才清掉
+  const batchKey = options.map((o) => `${o.id}\u0001${o.title}\u0001${o.description}`).join('\u0002');
+  const batch = useRef(batchKey);
+  useEffect(() => {
+    if (batch.current === batchKey) return;
+    batch.current = batchKey;
+    setEditing(null);
+    setDrafts({});
+  }, [batchKey]);
+
+  const editingOption = editing === null ? null : options[editing] ?? null;
+  const editText = editingOption ? drafts[editingOption.id] ?? editTextFromOption(editingOption) : '';
+  const openEdit = (i: number) => {
+    const opt = options[i];
+    if (!opt) return;
+    setEditing(i);
+    setDrafts((prev) => (prev[opt.id] === undefined ? { ...prev, [opt.id]: editTextFromOption(opt) } : prev));
+  };
+  const changeEdit = (text: string) => {
+    if (!editingOption) return;
+    setDrafts((prev) => ({ ...prev, [editingOption.id]: text }));
+  };
+  const closeEdit = () => setEditing(null);
+  const submitEdit = () => {
+    if (!editingOption || editing === null) return;
+    const edited = applyOptionEdit(editingOption, drafts[editingOption.id] ?? editTextFromOption(editingOption));
+    if (!edited) return;
+    // 和在卡上点「写这一章」一样：读者在卡上拨过的「可以收尾」优先于卡片的默认走向
+    const allowed = allowEnd[editing] ?? editingOption.scene_continuity === 'complete';
+    const sc = allowEnd[editing] === undefined ? editingOption.scene_continuity : continuityFromToggle(allowed, editingOption.scene_continuity);
+    setEditing(null);
+    onStart(edited, sc, true);
+  };
 
   return (
     <View style={styles.cards}>
@@ -355,6 +391,19 @@ export function ActionCards({ options, disabled, onStart, fontFamily }: ActionCa
                 {meta || '走向'}
               </Text>
               <Text style={[styles.cardIndex, { color: p.faint }]}>{String(i + 1).padStart(2, '0')}</Text>
+              <Tap
+                testID={`card-edit-${i}`}
+                onPress={() => openEdit(i)}
+                disabled={disabled}
+                disabledOpacity={0.4}
+                scale={0.94}
+                hitSlop={8}
+                accessibilityLabel={`修改选项：${opt.title}`}
+                style={[styles.cardEdit, { borderColor: p.outline }]}
+              >
+                <Icon name="pen" size={12} color={p.muted} strokeWidth={1.8} />
+                <Text style={[styles.cardEditText, { color: p.muted }]}>修改</Text>
+              </Tap>
             </View>
             <Text style={[styles.cardTitle, { color: p.heading, fontFamily }]}>{opt.title}</Text>
             {!!opt.description && (
@@ -377,7 +426,60 @@ export function ActionCards({ options, disabled, onStart, fontFamily }: ActionCa
           </Tap>
         );
       })}
+      <CardEditSheet
+        visible={editingOption !== null}
+        text={editText}
+        disabled={disabled}
+        onChangeText={changeEdit}
+        onSubmit={submitEdit}
+        onClose={closeEdit}
+      />
     </View>
+  );
+}
+
+interface CardEditSheetProps {
+  visible: boolean;
+  /** 要编辑的文字：标题 + 空行 + 描述。 */
+  text: string;
+  /** 正在和电脑核对（卡片还不能用来开写）：提交先按住。 */
+  disabled?: boolean;
+  onChangeText: (text: string) => void;
+  onSubmit: () => void;
+  onClose: () => void;
+}
+
+/**
+ * 卡片上「修改」弹出来的编辑框：第一行当标题，空一行写描述，改好直接用它写下一章
+ * （和网页端的「编辑此选项」一样）。取消 / 点遮罩 / 下拉只是收起，草稿留着。
+ */
+function CardEditSheet({ visible, text, disabled, onChangeText, onSubmit, onClose }: CardEditSheetProps) {
+  const p = usePalette();
+  // 收起动画期间还要显示内容：记住关掉前最后看到的文字
+  const last = useRef(text);
+  if (visible) last.current = text;
+  const value = visible ? text : last.current;
+  const canSubmit = !disabled && value.trim().length > 0;
+  return (
+    <Sheet visible={visible} onClose={onClose} title="修改这个选项" testID="card-edit-sheet">
+      <Text style={[styles.editLead, { color: p.muted }]}>第一行是标题，空一行，下面写这一章会发生什么。改好就用它写下一章。</Text>
+      <Field
+        value={value}
+        onChangeText={onChangeText}
+        multiline
+        minLines={5}
+        autoFocus
+        placeholder={'第一行写标题\n空一行再写发生了什么'}
+        onKeyPress={(e) => {
+          // 外接键盘按 Esc 取消（和网页端一样）
+          if (e.nativeEvent.key === 'Escape') onClose();
+        }}
+        style={styles.editField}
+        testID="card-edit-input"
+      />
+      <Button label="用修改后的写下一章" icon="pen" onPress={onSubmit} disabled={!canSubmit} style={styles.editSubmit} testID="card-edit-submit" />
+      <Button label="取消" kind="quiet" size="md" onPress={onClose} testID="card-edit-cancel" />
+    </Sheet>
   );
 }
 
@@ -771,6 +873,8 @@ const styles = StyleSheet.create({
   cardDot: { width: 6, height: 6, borderRadius: 3 },
   cardMeta: { fontSize: 12, lineHeight: 16, fontWeight: '600', letterSpacing: 0.6, flex: 1 },
   cardIndex: { fontSize: 12, fontVariant: ['tabular-nums'], letterSpacing: 1 },
+  cardEdit: { flexDirection: 'row', alignItems: 'center', gap: 4, height: 30, paddingHorizontal: 10, borderRadius: radius.pill, borderWidth: 1 },
+  cardEditText: { fontSize: 12.5, lineHeight: 16, fontWeight: '600' },
   cardTitle: { fontSize: 18, lineHeight: 26, fontWeight: '600', marginTop: 8 },
   cardDesc: { fontSize: 15, lineHeight: 25, marginTop: 6, opacity: 0.86 },
   cardConfirm: { marginTop: 14, paddingTop: 10, borderTopWidth: StyleSheet.hairlineWidth },
@@ -785,6 +889,10 @@ const styles = StyleSheet.create({
   panelTitle: { fontSize: 20, lineHeight: 28, fontWeight: '600' },
   panelHint: { ...type.callout, lineHeight: 21, marginTop: 4 },
   panelNotice: { marginBottom: 14 },
+  editLead: { ...type.callout, lineHeight: 21, marginBottom: space.lg },
+  // 描述很长时在框里自己滚，浮层不被键盘顶出屏幕
+  editField: { maxHeight: 220 },
+  editSubmit: { marginTop: space.lg, marginBottom: space.sm },
 
   issues: { borderRadius: radius.md, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 14, marginBottom: 14 },
   issuesHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: HIT },

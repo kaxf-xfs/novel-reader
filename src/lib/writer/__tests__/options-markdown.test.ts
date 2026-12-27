@@ -3,12 +3,15 @@ import { formatCharCount, formatElapsed, formatUsd, formatWhen, saveOrdinal } fr
 import { chapterContent, countChars, parseBlocks, parseInline } from '../markdown';
 import { WriterMemory } from '../memory';
 import {
+  applyOptionEdit,
   buildStartBody,
   continuityFromToggle,
+  editTextFromOption,
   extractJson,
   extractOptionsFromRun,
   intentFromCustom,
   intentFromDirectContinue,
+  intentFromEditedOption,
   intentFromOpening,
   intentFromOption,
   normalizeOptions,
@@ -143,6 +146,87 @@ describe('读者的意图 → 发给后端的请求', () => {
     expect(continuityFromToggle(false, 'complete')).toBe('continue');
     expect(continuityFromToggle(false, 'transition')).toBe('transition');
     expect(continuityFromToggle(false, undefined)).toBe('continue');
+  });
+});
+
+describe('修改行动卡后提交（和网页端提交编辑时发给服务器的内容一致）', () => {
+  const PLAN = { scene_continuity: 'continue', core_event: '原核心事件', 看点: '原看点', writing_suggestions: ['一条'], chapter_endpoint: '停在门外' };
+  const FULL: ActionOption = {
+    ...CARD,
+    tag: '试探',
+    foreshadowing_hint: '那封信',
+    arc_character: '沈策',
+    candidate_id: 'opus-3',
+    mini_plan: PLAN,
+  };
+
+  it('打开编辑时预填「标题 + 空行 + 描述」（网页端 openEdit）', () => {
+    expect(editTextFromOption(CARD)).toBe('夜探书房\n\n趁夜色摸进书房，找那封没烧完的信。');
+    expect(editTextFromOption({ title: '', description: '只有描述' })).toBe('\n\n只有描述');
+  });
+
+  it('第一行当新标题、其余当新描述；首尾空白和标题后的空行去掉', () => {
+    const edited = applyOptionEdit(CARD, '  新标题  \n\n新描述第一行\n新描述第二行  \n');
+    expect(edited?.title).toBe('新标题');
+    expect(edited?.description).toBe('新描述第一行\n新描述第二行');
+  });
+
+  it('只写了一行：整段当标题，描述也用整段（和网页端 newDesc || raw 一样）', () => {
+    const edited = applyOptionEdit(CARD, '只改了这一行');
+    expect(edited?.title).toBe('只改了这一行');
+    expect(edited?.description).toBe('只改了这一行');
+  });
+
+  it('全是空白就不提交', () => {
+    expect(applyOptionEdit(CARD, '')).toBeNull();
+    expect(applyOptionEdit(CARD, '  \n\n  ')).toBeNull();
+  });
+
+  it('原卡其余字段原样保留（场景类型、视角、伏笔、弧线角色、mini_plan、未知字段）', () => {
+    const edited = applyOptionEdit(FULL, '夜探书房·改\n\n摸进书房，先找抽屉背板。');
+    expect(edited).toEqual({
+      ...FULL,
+      title: '夜探书房·改',
+      description: '摸进书房，先找抽屉背板。',
+    });
+    // 不改原对象
+    expect(FULL.title).toBe('夜探书房');
+  });
+
+  it('提交编辑：发的字段和点同一张卡一样，但卡上带的 mini_plan 原样带上、不丢（网页端 submitEdited 不走 soften）', () => {
+    const edited = applyOptionEdit(FULL, '夜探书房·改\n\n摸进书房，先找抽屉背板。')!;
+    const intent = intentFromEditedOption(edited);
+    expect(intent.body.user_action_choice).toBe(
+      '3 【试探】 夜探书房·改\n摸进书房，先找抽屉背板。\n[伏笔提示：那封信] [弧线角色：沈策]',
+    );
+    expect(intent.body.selected_option).toEqual({
+      type: 'plot',
+      tag: '试探',
+      title: '夜探书房·改',
+      foreshadowing_hint: '那封信',
+      arc_character: '沈策',
+      scene_continuity: 'continue',
+      mini_plan: PLAN,
+    });
+    expect(intent.body.pov_character).toBe('林晚');
+    expect(intent.body.scene_continuity).toBe('continue');
+    expect(intent.body.initialSceneType).toBeUndefined();
+    expect(intent.label).toBe('夜探书房·改');
+    expect(intent.detail).toBe('摸进书房，先找抽屉背板。');
+  });
+
+  it('提交编辑时卡上没有 mini_plan：传 null，和普通点卡一致', () => {
+    const edited = applyOptionEdit(CARD, '夜探书房·改\n\n新描述')!;
+    const intent = intentFromEditedOption(edited);
+    expect(intent.body.selected_option?.mini_plan).toBeNull();
+    expect(intent.body.user_action_choice).toBe('3 夜探书房·改\n新描述');
+  });
+
+  it('提交编辑时读者在卡上拨过「可以收尾」：以读者的为准（两处都带 complete）', () => {
+    const edited = applyOptionEdit(FULL, '夜探书房·改\n\n新描述')!;
+    const intent = intentFromEditedOption(edited, 'complete');
+    expect(intent.body.scene_continuity).toBe('complete');
+    expect(intent.body.selected_option?.scene_continuity).toBe('complete');
   });
 });
 

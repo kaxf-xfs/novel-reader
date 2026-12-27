@@ -8,6 +8,7 @@ import { HOME_LAN_URL, sanitizeWriterConfig } from '../../lib/writer/config';
 import { memoryCacheFactory } from '../../lib/writer/cache';
 import { createFakeTransport } from '../../lib/writer/testing/fakeTransport';
 import { MockBackend } from '../../lib/writer/testing/mockBackend';
+import type { ActionOption } from '../../lib/writer/types';
 import { SettingsProvider } from '../../settings/SettingsContext';
 import { HomeTabs } from '../HomeTabs';
 import type { Route } from '../Stack';
@@ -310,6 +311,110 @@ describe('故事页的各种状态', () => {
   }, 20000);
 });
 
+describe('修改行动卡（2026-12-26：和网页端「编辑此选项」一样）', () => {
+  const PLAN = { scene_continuity: 'continue', core_event: '原核心事件', 看点: '原看点', writing_suggestions: ['一条'], chapter_endpoint: '停在门外' };
+  const CARD: ActionOption = {
+    id: 1,
+    type: 'plot',
+    tag: '试探',
+    title: '夜探书房',
+    description: '趁夜色摸进书房，找那封没烧完的信。',
+    foreshadowing_hint: '那封信',
+    arc_character: '沈策',
+    pov_character: '林晚',
+    scene_continuity: 'continue',
+    candidate_id: 'opus-1',
+    mini_plan: PLAN,
+  };
+  const withCard = () => {
+    const backend = new MockBackend({ stepMs: 0, chunkChars: 40, cards: () => [{ ...CARD }] });
+    backend.seedSession('n1', 's1', '存档 #2', 1, '2026-12-01T00:00:00Z');
+    return setup({ backend });
+  };
+
+  it('每张卡都有「修改」入口：点开预填「标题 + 空行 + 描述」；取消回到原卡，不选中也不开写', async () => {
+    const { backend, services } = setup();
+    renderRoute(services, STORY);
+    expect(await screen.findByTestId('card-edit-0', {}, LONG)).toBeTruthy();
+    expect(screen.getByTestId('card-edit-1')).toBeTruthy();
+    expect(screen.getByTestId('card-edit-2')).toBeTruthy();
+    fireEvent.press(screen.getByTestId('card-edit-0'));
+    const input = await screen.findByTestId('card-edit-input', {}, LONG);
+    expect(input.props.value).toBe('夜探书房\n\n第 1 章之后：趁夜色摸进书房，找那封没烧完的信。');
+    expect(screen.getByText('修改这个选项')).toBeTruthy();
+    fireEvent.changeText(input, '改过的标题\n\n改过的描述');
+    fireEvent.press(screen.getByTestId('card-edit-cancel'));
+    await waitFor(() => expect(screen.queryByTestId('card-edit-input')).toBeNull(), LONG);
+    // 原卡不动，没选中，也没发请求
+    expect(screen.getByText('夜探书房')).toBeTruthy();
+    expect(screen.getByTestId('card-0').props.accessibilityState).toMatchObject({ selected: false });
+    expect(backend.log.some((r) => r.path === '/api/workflow')).toBe(false);
+  }, 20000);
+
+  it('收起后再打开草稿还在；提交后按改过的标题 / 描述开写，其余字段原样带上（和网页端 submitEdited 发给服务器的一致）', async () => {
+    const { backend, services } = withCard();
+    renderRoute(services, STORY);
+    fireEvent.press(await screen.findByTestId('card-edit-0', {}, LONG));
+    fireEvent.changeText(await screen.findByTestId('card-edit-input', {}, LONG), '夜探书房·改\n\n摸进书房，先找抽屉背板。\n第二段补一句。');
+    fireEvent.press(screen.getByTestId('card-edit-cancel'));
+    await waitFor(() => expect(screen.queryByTestId('card-edit-input')).toBeNull(), LONG);
+    // 同一批卡里再打开：草稿还在
+    fireEvent.press(screen.getByTestId('card-edit-0'));
+    const again = await screen.findByTestId('card-edit-input', {}, LONG);
+    expect(again.props.value).toBe('夜探书房·改\n\n摸进书房，先找抽屉背板。\n第二段补一句。');
+    fireEvent.press(screen.getByTestId('card-edit-submit'));
+    await waitFor(() => expect(backend.log.some((r) => r.path === '/api/workflow')).toBe(true), LONG);
+    const sent = backend.log.find((r) => r.path === '/api/workflow')!.body as Record<string, unknown>;
+    expect(sent.user_action_choice).toBe(
+      '1 【试探】 夜探书房·改\n摸进书房，先找抽屉背板。\n第二段补一句。\n[伏笔提示：那封信] [弧线角色：沈策]',
+    );
+    expect(sent.selected_option).toEqual({
+      type: 'plot',
+      tag: '试探',
+      title: '夜探书房·改',
+      foreshadowing_hint: '那封信',
+      arc_character: '沈策',
+      scene_continuity: 'continue',
+      mini_plan: PLAN,
+    });
+    expect(sent.pov_character).toBe('林晚');
+    expect(sent.scene_continuity).toBe('continue');
+    expect(sent.initialSceneType).toBeUndefined();
+    // 和点一张卡一样：开始写下一章
+    expect(await screen.findByTestId('review-approve', {}, LONG)).toBeTruthy();
+  }, 20000);
+
+  it('先在卡上打开「可以收尾」再修改提交：走向用读者拨的 complete', async () => {
+    const { backend, services } = setup();
+    renderRoute(services, STORY);
+    fireEvent.press(await screen.findByTestId('card-0', {}, LONG));
+    fireEvent.press(screen.getByTestId('card-0-end'));
+    fireEvent.press(screen.getByTestId('card-edit-0'));
+    fireEvent.changeText(await screen.findByTestId('card-edit-input', {}, LONG), '夜探书房·改\n\n新描述');
+    fireEvent.press(screen.getByTestId('card-edit-submit'));
+    await waitFor(() => expect(backend.log.some((r) => r.path === '/api/workflow')).toBe(true), LONG);
+    const sent = backend.log.find((r) => r.path === '/api/workflow')!.body as Record<string, unknown>;
+    expect(sent.scene_continuity).toBe('complete');
+    expect(sent.selected_option).toMatchObject({ title: '夜探书房·改', scene_continuity: 'complete', mini_plan: null });
+    await screen.findByTestId('review-approve', {}, LONG);
+  }, 20000);
+
+  it('换了一批行动卡：上一批没提交的草稿不会带到新卡上', async () => {
+    const { backend, services } = setup();
+    renderRoute(services, STORY);
+    fireEvent.press(await screen.findByTestId('card-edit-0', {}, LONG));
+    fireEvent.changeText(await screen.findByTestId('card-edit-input', {}, LONG), '改过的草稿\n\n不该带到下一批');
+    fireEvent.press(screen.getByTestId('card-edit-cancel'));
+    await waitFor(() => expect(screen.queryByTestId('card-edit-input')).toBeNull(), LONG);
+    fireEvent.press(screen.getByTestId('regen'));
+    fireEvent.press(await screen.findByTestId('compose-submit', {}, LONG));
+    expect(await screen.findByText('夜探书房·新', {}, LONG)).toBeTruthy();
+    fireEvent.press(screen.getByTestId('card-edit-0'));
+    const input = await screen.findByTestId('card-edit-input', {}, LONG);
+    expect(input.props.value).toBe('夜探书房·新\n\n第 1 章之后：趁夜色摸进书房，找那封没烧完的信。');
+  }, 20000);
+});
+
 describe('旧版直写', () => {
   it('新开一档 → 自动发开局 → 写完出选项 → 选一个确认 → 写下一轮', async () => {
     const { backend, services } = setup();
@@ -370,6 +475,7 @@ describe('加载慢、连接不稳时（2026-12-25 真机反馈）', () => {
     expect(await screen.findByText('电脑没回应，先显示上次的内容', {}, LONG)).toBeTruthy();
     expect(screen.getByText(/手机网络是好的/)).toBeTruthy();
     expect(screen.getByTestId('card-0').props.accessibilityState).toMatchObject({ disabled: true });
+    expect(screen.getByTestId('card-edit-0').props.accessibilityState).toMatchObject({ disabled: true });
     expect(screen.queryByText('再试一次')).toBeTruthy();
 
     backend.offline = false;
