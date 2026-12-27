@@ -463,6 +463,13 @@ export function RoleplayScene({ scene, arg }: { scene: string; arg?: string }) {
       if (arg === 'custom') {
         return <NewScene mode="chat" preset={{ target: '柳照影', personaMode: 'custom', customName: '过路的书生', customNote: '进山避雨的外乡人，不会武功，和山门里的人都不相识，只听过听雨楼琴师的名声。' }} />;
       }
+      // 「整理一下」：语音输完还没整理 / 整理好了（出「撤销」）/ 正在整理。滚到设定框那里
+      if (arg === 'customtidy' || arg === 'customtidied' || arg === 'customtidying') {
+        const raw = '进山避雨的外乡人嗯 不会武功 和山门里的人都不相识 就是 只听过听雨楼琴师的名声';
+        const tidied = '进山避雨的外乡人，不会武功，和山门里的人都不相识，只听过听雨楼琴师的名声。';
+        const done = arg === 'customtidied';
+        return <NewScene mode="chat" scroll={340} preset={{ target: '柳照影', personaMode: 'custom', customName: '过路的书生', customNote: done ? tidied : raw, tidyBefore: done ? raw : undefined, tidyBusy: arg === 'customtidying' }} />;
+      }
       if (arg === 'blank') return <NewScene mode="chat" />;
       return <NewScene mode="chat" preset={{ target: '柳照影' }} />;
     case 'rpchat':

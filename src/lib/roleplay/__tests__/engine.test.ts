@@ -32,9 +32,21 @@ describe('resolveModel', () => {
     expect(cards.extraBody).toEqual({ thinking: { type: 'disabled' } });
   });
 
+  it('整理设定：不看文笔档，一律 Pro、不思考、低温度，长度放得下一整段设定', () => {
+    for (const q of ['fast', 'fine'] as const) {
+      const m = resolveModel(TEST_CONFIG, q, 'tidy');
+      expect(m.config.model).toBe(FINE_MODEL);
+      expect(m.extraBody).toEqual({ thinking: { type: 'disabled' } });
+      expect(m.thinking).toBe(false);
+      expect(m.temperature).toBeLessThanOrEqual(0.3);
+      expect(m.maxTokens).toBeGreaterThanOrEqual(2000);
+    }
+  });
+
   it('别家的服务：原样用读者配置的模型，不加任何额外参数', () => {
     const other = { ...TEST_CONFIG, baseUrl: 'https://api.example.com/v1', model: 'some-model' };
-    for (const task of ['chat', 'story', 'dossier', 'cards'] as const) {
+    expect(resolveModel(other, 'fine', 'tidy').temperature).toBeLessThanOrEqual(0.3);
+    for (const task of ['chat', 'story', 'dossier', 'cards', 'tidy'] as const) {
       const m = resolveModel(other, 'fine', task);
       expect(m.config.model).toBe('some-model');
       expect(m.extraBody).toEqual({});

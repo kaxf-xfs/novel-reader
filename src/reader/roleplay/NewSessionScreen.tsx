@@ -1,7 +1,8 @@
 /**
  * 入戏 · 新开一档：和谁、我是谁、玩法、文笔，一屏定完，底部一个「开始」。
  *
- * 这一页只做选择，不发请求——唯一的例外是读者自己点的「帮我想几个」（番外的由头灵感）。
+ * 这一页只做选择，不发请求——例外是读者自己点的两个：「帮我想几个」（番外的由头灵感）和
+ * 「自己设一个」设定框下的「整理一下」（语音输入的设定修错字、理顺）。
  * 「开始」之后才建存档；立传、写第一轮都在存档页里做，等待也在那里说清楚。
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -14,14 +15,14 @@ import { codexNameSet } from '../../lib/roleplay/codexNotes';
 import { newSession, roleplayErrorText } from '../../lib/roleplay/controller';
 import { pickDossier } from '../../lib/roleplay/dossier';
 import type { ReadPos } from '../../lib/roleplay/position';
-import { runPremiseIdeas, type RoleplayDeps } from '../../lib/roleplay/run';
+import { runPremiseIdeas, tidyPersonaNote, type RoleplayDeps } from '../../lib/roleplay/run';
 import type { RoleplayStore } from '../../lib/roleplay/store';
-import type { Persona, RoleplayMode, RoleplayPrefs, RoleplayQuality, RoleplaySession, RoleplayStage } from '../../lib/roleplay/types';
+import { RoleplayError, type Persona, type RoleplayMode, type RoleplayPrefs, type RoleplayQuality, type RoleplaySession, type RoleplayStage } from '../../lib/roleplay/types';
 import { animateLayout } from '../../writer/story/parts';
 import { GUTTER, insets, radius, space, type } from '../../writer/theme';
 import { Button, Field, NavBar, Notice, Skeleton, Tap, usePalette } from '../../writer/ui';
 import { PeoplePicker } from './PeoplePicker';
-import { FieldLabel, LiveCard, QualityPicker, ScopeLine, Segmented, TextAction } from './parts';
+import { FieldLabel, LiveCard, QualityPicker, QuietNote, ScopeLine, Segmented, TextAction } from './parts';
 import { bookPersona, orderedPeople, resolveTypedName, topPerson, type PersonOption } from './people';
 import { firstTimeNotice, stageLine } from './stageText';
 import { useKeyboardUp } from './useKeyboardUp';
@@ -39,6 +40,10 @@ export interface NewSessionPreset {
   personaMode?: PersonaMode;
   customName?: string;
   customNote?: string;
+  /** 设定刚整理过：这是整理前的原文（出「撤销」）。 */
+  tidyBefore?: string;
+  /** 设定正在整理。 */
+  tidyBusy?: boolean;
   scene?: string;
   premise?: string;
   ideas?: string[];
@@ -139,6 +144,18 @@ function Form(props: NewSessionProps & { prefs: RoleplayPrefs }) {
   const [customName, setCustomName] = useState(personaDraft.customName);
   const [customNote, setCustomNote] = useState(personaDraft.customNote);
 
+  // ── 整理设定（语音输入后修错字、理顺） ──────────────────────────────────
+  const [tidyBusy, setTidyBusy] = useState(!!preset?.tidyBusy);
+  /** 最近一次整理：整理前的原文和整理后的结果。设定还是那份结果时才给「撤销」。 */
+  const [tidyUndo, setTidyUndo] = useState<{ before: string; after: string } | null>(
+    preset?.tidyBefore !== undefined ? { before: preset.tidyBefore, after: personaDraft.customNote } : null,
+  );
+  const [tidyNotice, setTidyNotice] = useState<{ kind: 'error' | 'stale' | 'same'; text: string } | null>(null);
+  const tidyAbort = useRef<AbortController | null>(null);
+  // 结果回来时比的是设定框眼下的字（闭包里的是点按钮那一刻的）
+  const noteNow = useRef(customNote);
+  noteNow.current = customNote;
+
   const personaChoices = useMemo(() => people.filter((x) => x.name !== targetName), [people, targetName]);
   const personaObj = useMemo<Persona | null>(() => {
     if (personaMode === 'pick') return persona ? bookPersona(codex, persona) : null;
@@ -182,6 +199,7 @@ function Form(props: NewSessionProps & { prefs: RoleplayPrefs }) {
     () => () => {
       mounted.current = false;
       abortRef.current?.abort();
+      tidyAbort.current?.abort();
     },
     [],
   );
@@ -238,6 +256,47 @@ function Form(props: NewSessionProps & { prefs: RoleplayPrefs }) {
     setIdeasRun(null);
   };
 
+  const tidyNote = async () => {
+    const sent = customNote;
+    // 同一帧里连点两下时 tidyBusy 还没变：再看一眼有没有在途的请求
+    if (tidyBusy || tidyAbort.current || !sent.trim()) return;
+    const ctrl = new AbortController();
+    tidyAbort.current = ctrl;
+    setTidyNotice(null);
+    setTidyBusy(true);
+    try {
+      const out = await tidyPersonaNote(getDeps(), { note: sent, bookTitle: book.title, names: people.map((x) => x.name), signal: ctrl.signal });
+      if (!mounted.current || ctrl.signal.aborted) return;
+      // 等的时候读者自己动了设定框：读者的字为准，结果不要了
+      if (noteNow.current !== sent) {
+        setTidyNotice({ kind: 'stale', text: '整理的时候你改了设定，这次的结果没换上。要整理就再点一次。' });
+        return;
+      }
+      if (out === sent.trim()) {
+        setTidyNotice({ kind: 'same', text: '看过了，没有要改的地方。' });
+        return;
+      }
+      noteNow.current = out;
+      setCustomNote(out);
+      setTidyUndo({ before: sent, after: out });
+    } catch (e) {
+      if (!mounted.current || ctrl.signal.aborted || (e instanceof AiError && e.kind === 'cancelled')) return;
+      const why = e instanceof RoleplayError && e.kind === 'empty' ? '这次没整理出来，再点一次试试。' : roleplayErrorText(e);
+      setTidyNotice({ kind: 'error', text: `没整理成，原文没动。${why}` });
+    } finally {
+      if (tidyAbort.current === ctrl) tidyAbort.current = null;
+      if (mounted.current) setTidyBusy(false);
+    }
+  };
+  const undoTidy = () => {
+    if (!tidyUndo) return;
+    noteNow.current = tidyUndo.before;
+    setCustomNote(tidyUndo.before);
+    setTidyUndo(null);
+    setTidyNotice(null);
+  };
+  const canUndoTidy = !!tidyUndo && customNote === tidyUndo.after;
+
   // ── 第一次和这个人入戏要先立小传：提前说一声 ────────────────────────────
   const focusName = personaObj?.kind === 'book' ? personaObj.name : '';
   const [needsDossier, setNeedsDossier] = useState(false);
@@ -271,6 +330,7 @@ function Form(props: NewSessionProps & { prefs: RoleplayPrefs }) {
   const start = () => {
     if (blocker || !personaObj) return;
     abortRef.current?.abort();
+    tidyAbort.current?.abort();
     const session = newSession({
       bookId: book.id,
       mode,
@@ -397,6 +457,35 @@ function Form(props: NewSessionProps & { prefs: RoleplayPrefs }) {
                   style={styles.stacked}
                   testID="rp-custom-note"
                 />
+                {/* 语音输入完点一下：修错字、补标点，设定里的事不动。设定空着就不出，名字一填照样能开始。 */}
+                {!!customNote.trim() && (
+                  <View style={styles.tidyRow}>
+                    <TextAction
+                      label={tidyBusy ? '整理中…' : '整理一下'}
+                      icon="sparkle"
+                      tone="accent"
+                      disabled={tidyBusy}
+                      onPress={() => void tidyNote()}
+                      testID="rp-custom-tidy"
+                      style={styles.tidyAction}
+                    />
+                    {!tidyBusy && (
+                      <Text style={[styles.tidyCaption, { color: p.faint }]} numberOfLines={1}>
+                        {canUndoTidy ? '整理好了' : '修错字、补标点，不改你写的事'}
+                      </Text>
+                    )}
+                    <View style={styles.flex} />
+                    {canUndoTidy && !tidyBusy && <TextAction label="撤销" icon="undo" onPress={undoTidy} testID="rp-custom-undo" style={styles.undoAction} />}
+                  </View>
+                )}
+                {tidyNotice?.kind === 'error' && (
+                  <View testID="rp-custom-tidy-error" style={styles.tidyNotice}>
+                    <Notice tone="error" title={tidyNotice.text} onDismiss={() => setTidyNotice(null)} />
+                  </View>
+                )}
+                {!!tidyNotice && tidyNotice.kind !== 'error' && (
+                  <QuietNote text={tidyNotice.text} onDismiss={() => setTidyNotice(null)} testID={`rp-custom-tidy-${tidyNotice.kind}`} />
+                )}
               </View>
             )}
           </View>
@@ -511,6 +600,12 @@ const styles = StyleSheet.create({
   below: { marginTop: space.md },
   stacked: { marginTop: space.sm },
   note: { ...type.caption, lineHeight: 17, marginTop: space.sm },
+
+  tidyRow: { flexDirection: 'row', alignItems: 'center', gap: space.sm, marginTop: 2 },
+  tidyAction: { paddingRight: 0 },
+  tidyCaption: { ...type.caption, flexShrink: 1 },
+  undoAction: { paddingRight: 0 },
+  tidyNotice: { marginTop: space.xs },
 
   subLabel: { flexDirection: 'row', alignItems: 'center', gap: space.sm, minHeight: 44, marginTop: space.xs },
   subLabelText: { fontSize: 13, lineHeight: 18, fontWeight: '600' },

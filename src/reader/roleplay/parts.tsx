@@ -208,18 +208,20 @@ export function QuietNote({ text, onDismiss, testID, style }: { text: string; on
 }
 
 /** 不抢眼的文字动作（「换一个写法」「再试一次」）：字小，但点按区够 44。 */
-export function TextAction({ label, icon, onPress, testID, tone = 'muted', style }: {
+export function TextAction({ label, icon, onPress, testID, tone = 'muted', disabled, style }: {
   label: string;
   icon?: IconName;
   onPress: () => void;
   testID?: string;
   tone?: 'muted' | 'accent';
+  /** 正在做（「整理中…」）：点不动，字淡一点但还看得清。 */
+  disabled?: boolean;
   style?: StyleProp<ViewStyle>;
 }) {
   const p = usePalette();
   const fg = tone === 'accent' ? p.accent : p.muted;
   return (
-    <Tap onPress={onPress} testID={testID} accessibilityLabel={label} style={[styles.textAction, style]} scale={0.97}>
+    <Tap onPress={onPress} disabled={disabled} disabledOpacity={0.6} testID={testID} accessibilityLabel={label} style={[styles.textAction, style]} scale={0.97}>
       {icon && <Icon name={icon} size={14} color={fg} strokeWidth={1.8} />}
       <Text style={[styles.textActionLabel, { color: fg }]}>{label}</Text>
     </Tap>
