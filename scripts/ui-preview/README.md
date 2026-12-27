@@ -14,6 +14,7 @@ cd scripts/ui-preview
 npm install          # 只需一次，约 27 MB，装在本目录的 node_modules（已 gitignore）
 node build.mjs       # 打包 → out/bundle.js
 ./shot.sh reader-dark settings-dark atlas-dark   # → out/<场景>.png
+SIZE=375x667 ./shot.sh reader-dark-bar           # 换一台手机的尺寸 → out/reader-dark-bar@375x667.png
 ```
 
 无头浏览器不出声、不弹窗。默认用 `C:\Program Files\Google\Chrome`，换别的用
@@ -28,6 +29,9 @@ node build.mjs       # 打包 → out/bundle.js
 | `reader-<主题>` | 完整的阅读页（精排全开） |
 | `reader-<主题>-kai` | 同上，仓耳今楷 |
 | `reader-<主题>-vol` | 阅读页，从卷首开始（看卷标题的居中版式、没有章名的章） |
+| `reader-<主题>-bar` | 阅读页，点了一下正文：底部工具栏呼出的样子（在第一章，「上一章」置灰） |
+| `reader-<主题>-barlast` | 同上，在最后一章（「下一章」置灰） |
+| `reader-<主题>-barlong` | 同上，两千多章的长书（看工具栏中间「第几章 / 共几章」最长时会不会被截，配 `SIZE=320x568`） |
 | `readeroff-<主题>` | 阅读页，精排全关（做对比用） |
 | `settings-<主题>` | 排版面板 |
 | `jump-<主题>` | 进度面板（含「全书地图」入口） |
@@ -44,8 +48,9 @@ node build.mjs       # 打包 → out/bundle.js
 
 ## 几个坑
 
-- 用到原生模块的地方（电量、状态栏、文件系统、svg）在 `stubs/` 里有替身。新界面引了
+- 用到原生模块的地方（电量、状态栏、文件系统）在 `stubs/` 里有替身；`react-native-svg` 的替身直接画成浏览器自己的 `<svg>`，图标看得见。新界面引了
   别的原生模块时，照样子加一个替身，再到 `build.mjs` 的 `alias` 里登记。
+- 动画在预览里一步到位（无头浏览器帧走得慢，不然会截到「升起到一半」）；想看动画，浏览器里打开 `index.html?anim=1#reader-dark-bar`。
 - 预览窗口的可视高度比 844 小一截，「按屏幕高度决定要不要滚动」的逻辑在这里会比真机
   更容易触发。
 - 这个目录不在 `tsc` 的检查范围内（`tsconfig.json` 的 `exclude`），也不参与 App 打包。

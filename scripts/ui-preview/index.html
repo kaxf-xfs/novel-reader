@@ -12,5 +12,14 @@
   #root { display: flex; flex-direction: column; width: 390px; height: 844px; }
 </style>
 </head>
-<body><div id="root"></div><script src="./out/bundle.js"></script></body>
+<body><div id="root"></div>
+<script>
+  // ?w=375&h=667：换一台手机的尺寸（默认 390×844）。shot.sh 的 SIZE=375x667 会带上它。
+  (function () {
+    var q = new URLSearchParams(location.search), w = Number(q.get('w')), h = Number(q.get('h'));
+    if (!(w > 0 && h > 0)) return;
+    [document.body, document.getElementById('root')].forEach(function (el) { el.style.width = w + 'px'; el.style.height = h + 'px'; });
+  })();
+</script>
+<script src="./out/bundle.js"></script></body>
 </html>

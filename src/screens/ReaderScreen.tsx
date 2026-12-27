@@ -5,9 +5,10 @@
  *
  * T7 chrome: top + bottom bars are immersive overlays toggled by tapping the
  * center of the page. The top bar shows the chapter title + system clock &
- * battery; the bottom bar carries the thumb-reachable controls (目录 / 上一章 /
- * 进度 / 下一章 / 排版). A table-of-contents sheet (with search) jumps to any
- * chapter.
+ * battery; the bottom toolbar (reader/toolbar/ReadingToolbar, shared with the
+ * writer's chapter page) carries the thumb-reachable controls in two rows:
+ * 上一章 · 进度 · 下一章 on top, 目录 / 书签 / AI / 图鉴 / 排版 below. A
+ * table-of-contents sheet (with search) jumps to any chapter.
  *
  * Scrolling model: downward is seamless infinite scroll (onEndReached appends
  * the next chapter); upward uses a "加载上一章" header button with
@@ -48,6 +49,8 @@ import { ReaderSettingsSheet } from '../settings/ReaderSettingsSheet';
 import { AiSettingsModal } from '../settings/AiSettingsModal';
 import { TocSheet } from '../reader/TocSheet';
 import { ProgressJumpSheet } from '../reader/ProgressJumpSheet';
+import { ReadingToolbar, TOOLBAR_LIFT } from '../reader/toolbar/ReadingToolbar';
+import { paletteFromTheme } from '../writer/theme';
 import { BookmarksSheet } from '../reader/BookmarksSheet';
 import { AiPanel, type AiSuggestion } from '../reader/AiPanel';
 import { useAiChat, type AiChatRunParams, type AiChatRunResult } from '../reader/useAiChat';
@@ -799,6 +802,17 @@ export function ReaderScreen({ repo, fs, bookId, onBack, chatStore }: ReaderScre
     [chapters],
   );
 
+  // ── 底部工具栏 ────────────────────────────────────────────────────────
+  // 配色和创作区同一套推法（从阅读主题推出描边、浅底、次要文字）。
+  const palette = useMemo(() => paletteFromTheme(rs.theme), [rs.theme]);
+  const totalChapters = chapters?.length ?? 0;
+  /** 从工具栏点开二级面板：先把工具栏收起，面板关掉后回到干净的正文。 */
+  const fromBar = (open: () => void) => () => {
+    setChromeVisible(false);
+    open();
+  };
+  const hideChrome = useCallback(() => setChromeVisible(false), []);
+
   // 点回答里的出处 → 关面板、跳到那一章，并记住刚才读到哪（只记第一次：连着点几个出处，
   // 「回去」回的始终是真正在读的位置）。
   const openCitation = useCallback(
@@ -906,6 +920,8 @@ export function ReaderScreen({ repo, fs, bookId, onBack, chatStore }: ReaderScre
             onViewableItemsChanged={onViewableItemsChanged}
             viewabilityConfig={viewabilityConfig}
             onScroll={registerActivity}
+            // 读者开始滑了：工具栏收起（和创作区章节页一样），不挡着接下来要读的那几行
+            onScrollBeginDrag={hideChrome}
             scrollEventThrottle={250}
             onScrollToIndexFailed={(info) => {
               listRef.current?.scrollToOffset({
@@ -948,40 +964,45 @@ export function ReaderScreen({ repo, fs, bookId, onBack, chatStore }: ReaderScre
         </View>
       )}
 
-      {chromeVisible && !loading && error === null && (
-        <View
-          testID="reader-bottombar"
-          style={[styles.bottomBar, { backgroundColor: rs.theme.background, borderTopColor: rs.theme.border }]}
-        >
-          <BarButton label="目录" color={rs.theme.text} onPress={() => setShowToc(true)} />
-          <BarButton label="书签" color={rs.theme.text} onPress={openBookmarks} />
-          <BarButton
-            label="上一章"
-            color={rs.theme.text}
-            disabled={currentChapterIndex <= 0}
-            onPress={() => jumpToChapter(currentChapterIndex - 1)}
-          />
-          <Pressable testID="progress-jump-open" onPress={() => setShowJump(true)} hitSlop={8}>
-            <Text style={[styles.percentText, { color: rs.theme.subtle }]}>{bookPercent}%</Text>
-          </Pressable>
-          <BarButton
-            label="下一章"
-            color={rs.theme.text}
-            disabled={!!chapters && currentChapterIndex >= chapters.length - 1}
-            onPress={() => jumpToChapter(currentChapterIndex + 1)}
-          />
-          <BarButton label="排版" color={rs.theme.accent} onPress={() => setShowSettings(true)} />
-          <BarButton label="AI" color={rs.theme.accent} onPress={openAi} />
-          <BarButton label="图鉴" color={rs.theme.accent} onPress={openCodex} />
-        </View>
-      )}
+      {/* 点一下正文出来的工具栏（和创作区章节页同一个组件）：上面一行翻章，下面一行功能入口。
+          点开任何一个二级面板，工具栏就收起——面板关掉后回到干净的正文。 */}
+      <ReadingToolbar
+        testID="reader-bottombar"
+        visible={chromeVisible && !loading && error === null}
+        palette={palette}
+        prev={{
+          label: '上一章',
+          disabled: currentChapterIndex <= 0,
+          onPress: () => jumpToChapter(currentChapterIndex - 1),
+          testID: 'reader-bar-prev',
+        }}
+        position={{
+          label: `${currentChapterIndex + 1} / ${totalChapters} 章`,
+          accessibilityLabel: `进度：第 ${currentChapterIndex + 1} 章，共 ${totalChapters} 章，全书 ${bookPercent}%。点一下拖动跳转`,
+          onPress: fromBar(() => setShowJump(true)),
+          testID: 'progress-jump-open',
+        }}
+        next={{
+          label: '下一章',
+          disabled: currentChapterIndex >= totalChapters - 1,
+          onPress: () => jumpToChapter(currentChapterIndex + 1),
+          testID: 'reader-bar-next',
+        }}
+        actions={[
+          { key: 'toc', label: '目录', icon: 'list', onPress: fromBar(() => setShowToc(true)), testID: 'reader-bar-toc' },
+          { key: 'bookmarks', label: '书签', icon: 'bookmark', onPress: fromBar(openBookmarks), testID: 'reader-bar-bookmarks' },
+          { key: 'ai', label: 'AI', icon: 'sparkle', onPress: fromBar(openAi), testID: 'reader-bar-ai', accessibilityLabel: 'AI 问书' },
+          { key: 'codex', label: '图鉴', icon: 'people', onPress: fromBar(openCodex), testID: 'reader-bar-codex', accessibilityLabel: '人物图鉴' },
+          { key: 'typography', label: '排版', icon: 'type', onPress: fromBar(() => setShowSettings(true)), testID: 'reader-bar-typography' },
+        ]}
+      />
 
       {/* 点出处跳走之后的「回去」胶囊：反色实底，浮在正文上；底栏出现时往上让。 */}
       {returnPoint && !loading && error === null && (
         <View
           testID="reader-return-pill"
           pointerEvents="box-none"
-          style={[styles.returnWrap, { bottom: chromeVisible ? 96 : 40 }]}
+          style={[styles.returnWrap, { bottom: chromeVisible ? TOOLBAR_LIFT : 40 }]}
         >
           <View style={[styles.returnPill, { backgroundColor: rs.theme.heading }]}>
             <Pressable
@@ -1121,27 +1142,6 @@ export function ReaderScreen({ repo, fs, bookId, onBack, chatStore }: ReaderScre
   );
 }
 
-interface BarButtonProps {
-  label: string;
-  color: string;
-  onPress: () => void;
-  disabled?: boolean;
-}
-
-function BarButton({ label, color, onPress, disabled }: BarButtonProps) {
-  return (
-    <Pressable
-      onPress={onPress}
-      disabled={disabled}
-      style={({ pressed }) => [styles.barButton, pressed && styles.pressed]}
-    >
-      <Text style={[styles.barButtonText, { color }, disabled && styles.barButtonDisabled]}>
-        {label}
-      </Text>
-    </Pressable>
-  );
-}
-
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#15171c' },
   surface: { flex: 1 },
@@ -1169,22 +1169,6 @@ const styles = StyleSheet.create({
   slimSpacer: { flex: 1, minWidth: 8 },
   slimStatus: { flexDirection: 'row', gap: 6 },
   slimStatusText: { fontSize: 11.5, fontVariant: ['tabular-nums'] },
-  bottomBar: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 20,
-    paddingTop: 12,
-    paddingBottom: 34,
-    borderTopWidth: StyleSheet.hairlineWidth,
-  },
-  barButton: { paddingVertical: 6, paddingHorizontal: 6 },
-  barButtonText: { fontSize: 14, fontWeight: '500' },
-  barButtonDisabled: { opacity: 0.35 },
   returnWrap: { position: 'absolute', left: 0, right: 0, alignItems: 'center' },
   returnPill: { flexDirection: 'row', alignItems: 'center', height: 44, maxWidth: '88%', borderRadius: 22, paddingLeft: 18, paddingRight: 6 },
   returnMain: { flexShrink: 1, height: 44, justifyContent: 'center', paddingRight: 14 },
@@ -1193,7 +1177,6 @@ const styles = StyleSheet.create({
   returnDivider: { width: StyleSheet.hairlineWidth, height: 18, opacity: 0.35 },
   returnClose: { height: 44, justifyContent: 'center', paddingHorizontal: 12 },
   returnCloseText: { fontSize: 13.5, opacity: 0.75 },
-  percentText: { fontSize: 13, minWidth: 44, textAlign: 'center' },
   centerSpinner: { flex: 1 },
   centerMessage: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
   errorText: { color: '#e0a0a0', fontSize: 15, textAlign: 'center' },

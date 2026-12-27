@@ -199,7 +199,7 @@ describe('多章存档切章（追加 3）', () => {
     expect(screen.queryByTestId('chapter-bar')).toBeNull();
     fireEvent.press(screen.getByTestId('story-block-c3-0'));
     expect(screen.getByTestId('chapter-bar')).toBeTruthy();
-    expect(screen.getByTestId('bar-position').props.children).toEqual(expect.arrayContaining([3, 3]));
+    expect(screen.getByTestId('bar-position')).toHaveTextContent('第 3 / 3 章');
     // 上一章：列表从第 2 章的开头排起
     fireEvent.press(screen.getByTestId('bar-prev'));
     await waitFor(() => expect(listKeys()[0]).toBe('c2-head'));
@@ -207,6 +207,53 @@ describe('多章存档切章（追加 3）', () => {
     expect(screen.getByTestId('chapter-bar')).toBeTruthy();
     fireEvent.press(screen.getByTestId('bar-next'));
     await waitFor(() => expect(listKeys()[0]).toBe('c3-head'));
+  });
+
+  it('工具栏下面一行：目录、排版各开各的面板，点开后工具栏收起；读者一滑也收起', async () => {
+    const settle = () =>
+      act(async () => {
+        await new Promise((r) => setTimeout(r, 300));
+      });
+    const { services } = setup(3);
+    renderStory(services);
+    await screen.findByTestId('card-0', {}, LONG);
+
+    fireEvent.press(screen.getByTestId('story-block-c3-0'));
+    expect(screen.getByTestId('chapter-bar').props.accessibilityRole).toBe('toolbar');
+    // 在最新一章：右边是「到章末」；功能行是图标 + 两字
+    expect(screen.getByTestId('bar-next')).toHaveTextContent('到章末');
+    expect(screen.getByTestId('bar-toc')).toHaveTextContent('目录');
+    expect(screen.getByTestId('bar-typography')).toHaveTextContent('排版');
+
+    fireEvent.press(screen.getByTestId('bar-toc'));
+    expect(await screen.findByTestId('toc-sheet')).toBeTruthy();
+    await settle();
+    expect(screen.queryByTestId('chapter-bar')).toBeNull();
+    fireEvent.press(screen.getByTestId('sheet-scrim'));
+    await settle();
+
+    fireEvent.press(screen.getByTestId('story-block-c3-0'));
+    fireEvent.press(screen.getByTestId('bar-typography'));
+    expect(await screen.findByText('字号')).toBeTruthy();
+    await settle();
+    expect(screen.queryByTestId('chapter-bar')).toBeNull();
+  });
+
+  it('读者一滑，工具栏收起；不在最新一章时右边是「下一章」', async () => {
+    const { services } = setup(3);
+    renderStory(services);
+    await screen.findByTestId('card-0', {}, LONG);
+    fireEvent.press(screen.getByTestId('story-block-c3-0'));
+    fireEvent.press(screen.getByTestId('bar-prev'));
+    await waitFor(() => expect(listKeys()[0]).toBe('c2-head'));
+    expect(screen.getByTestId('bar-next')).toHaveTextContent('下一章');
+    expect(screen.getByTestId('bar-position')).toHaveTextContent('第 2 / 3 章');
+
+    fireEvent(screen.getByTestId('story-list'), 'scrollBeginDrag');
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 300));
+    });
+    expect(screen.queryByTestId('chapter-bar')).toBeNull();
   });
 
   it('点了「回到最新」马上又点「上一章」：列表照样露出来，不会一直藏着（评审第 1 条）', async () => {
@@ -245,7 +292,7 @@ describe('多章存档切章（追加 3）', () => {
     const draftHead = data.find((d) => d.key === 'c3-head')!;
     act(() => node!.props.onViewableItemsChanged({ viewableItems: [{ item: draftHead, key: draftHead.key, index: data.indexOf(draftHead), isViewable: true }], changed: [] }));
     fireEvent.press(screen.getByTestId('story-block-c3-head'));
-    expect(screen.getByTestId('bar-position').props.children).toEqual(expect.arrayContaining([3, 3]));
+    expect(screen.getByTestId('bar-position')).toHaveTextContent('第 3 / 3 章');
     fireEvent.press(screen.getByTestId('bar-prev'));
     await waitFor(() => expect(listKeys()[0]).toBe('c2-head'));
   });
