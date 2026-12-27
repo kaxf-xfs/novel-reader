@@ -58,7 +58,7 @@ writeFileSync(
   resolve(out, 'index.html'),
   `<!doctype html>
 <html><head><meta charset="utf-8" /><style>html,body{margin:0;background:#111;overflow:hidden}iframe{display:block;border:0;width:390px;height:844px}</style></head>
-<body><iframe id="phone"></iframe><script>document.getElementById('phone').src = 'frame.html' + location.search;</script></body>
+<body><iframe id="phone"></iframe><script>var f = document.getElementById('phone'), q = new URLSearchParams(location.search); if (q.get('w')) f.style.width = q.get('w') + 'px'; if (q.get('h')) f.style.height = q.get('h') + 'px'; f.src = 'frame.html' + location.search;</script></body>
 </html>
 `,
 );

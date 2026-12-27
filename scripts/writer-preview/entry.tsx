@@ -263,6 +263,8 @@ async function runActions(backend: MockBackend): Promise<void> {
     const [verb, arg = ''] = step.split(':');
     if (verb === 'end') await scrollEnd(arg || 'story-list');
     else if (verb === 'click') (await waitFor(arg))?.click();
+    // tap：点屏幕正中（或 tap:<y 像素>）的那块，像读者点正文出底栏（不用知道那里排的是第几段）
+    else if (verb === 'tap') (document.elementFromPoint(window.innerWidth / 2, Number(arg) || window.innerHeight / 2) as HTMLElement | null)?.click();
     else if (verb === 'wait') await wait(Number(arg) || 300);
     else if (verb === 'hold') backend.holdBefore(arg);
     else if (verb === 'top') {
@@ -321,7 +323,10 @@ function Preview() {
     void g.write(JSON.stringify({ ...DEFAULT_SETTINGS, themeId, fontId }));
     return g;
   }, []);
-  const route = ROUTES[scene] ?? 'tabs';
+  const baseRoute = ROUTES[scene] ?? 'tabs';
+  // sname=：换一个存档名（看名字很长时顶栏副标题怎么截）
+  const sname = params.get('sname');
+  const route = sname && baseRoute !== 'tabs' && baseRoute.name === 'story' ? { ...baseRoute, sessionName: sname } : baseRoute;
   const inReader = route !== 'tabs' && (route.name === 'story' || route.name === 'direct');
   const darkChrome = inReader && (themeId === 'dark' || themeId === 'black');
 

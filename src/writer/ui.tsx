@@ -173,15 +173,17 @@ interface NavBarProps {
   subtitle?: string;
   onBack?: () => void;
   right?: ReactNode;
-  /** 标题、副标题下面再加一行窄条（例如章节页的本章字数 / 阅读进度）。 */
-  meta?: ReactNode;
+  /** 自己画副标题那一行（例如章节页的「存档 · 第几章 · 字数 · 百分比」）；给了就不用 subtitle。 */
+  subtitleContent?: ReactNode;
+  /** 贴在导航栏底边上的一层（例如细进度条），绝对定位，不占高度。 */
+  edge?: ReactNode;
   /** 标题用衬线体（书名）。 */
   serif?: boolean;
   /** 内容滚到导航栏下面时显示底部发丝线。 */
   bordered?: boolean;
 }
 
-export function NavBar({ title, subtitle, onBack, right, meta, serif, bordered }: NavBarProps) {
+export function NavBar({ title, subtitle, subtitleContent, onBack, right, edge, serif, bordered }: NavBarProps) {
   const p = usePalette();
   return (
     <View style={[styles.nav, { backgroundColor: p.bg, borderBottomColor: bordered ? p.hair : 'transparent' }]}>
@@ -193,15 +195,16 @@ export function NavBar({ title, subtitle, onBack, right, meta, serif, bordered }
               {title}
             </Text>
           )}
-          {!!subtitle && (
-            <Text style={[styles.navSubtitle, { color: p.muted }]} numberOfLines={1}>
-              {subtitle}
-            </Text>
-          )}
+          {subtitleContent ??
+            (!!subtitle && (
+              <Text style={[styles.navSubtitle, { color: p.muted }]} numberOfLines={1}>
+                {subtitle}
+              </Text>
+            ))}
         </View>
         <View style={[styles.navSide, styles.navRight]}>{right}</View>
       </View>
-      {meta}
+      {edge}
     </View>
   );
 }
@@ -563,7 +566,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
   },
-  navSide: { width: 96, flexDirection: 'row', alignItems: 'center' },
+  // 两侧各留两个图标按钮宽（右边最多「目录 + 更多」两个）；中间标题 / 副标题按它居中
+  navSide: { width: HIT * 2, flexDirection: 'row', alignItems: 'center' },
   navRight: { justifyContent: 'flex-end' },
   navCenter: { flex: 1, alignItems: 'center', justifyContent: 'center', minWidth: 0 },
   navTitle: { ...type.headline },

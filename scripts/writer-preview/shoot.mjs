@@ -82,6 +82,16 @@ const SHOTS = {
   '60-story-header-top': ['scene=story-choose&theme=dark&long=1&do=top', 4500],
   '61-story-header-mid': ['scene=story-choose&theme=dark&long=1&do=pos:2200,wait:500', 6000],
   '62-story-header-bottom': ['scene=story-choose&theme=dark&long=1&do=end', 4500],
+  // 2026-12-26 晚：顶栏并成一行（常规宽 / SE 宽 / 存档名很长）、底栏章内菜单、跳转后「回到刚才」、到本章末尾
+  // 小屏用 w= / h= 把手机画面限小（画面外是空白），窗口仍是 390×844
+  '70-nav-header': ['scene=story-choose&theme=dark&long=1&do=pos:2200,wait:500', 6000],
+  '71-nav-header-se': ['scene=story-choose&theme=dark&long=1&w=375&h=667&do=pos:2200,wait:500', 6000],
+  '72-nav-header-se-longname': ['scene=story-choose&theme=paper&long=1&sname=雪夜渡口那一档（重开第三次）&w=375&h=667&do=pos:2200,wait:500', 6000],
+  '73-nav-position-menu': ['scene=story-choose&theme=dark&long=1&do=pos:2200,wait:500,tap,wait:400,click:bar-position-button,wait:400', 7000],
+  '74-nav-jump-back-bar': ['scene=story-choose&theme=dark&long=1&do=pos:2200,wait:500,tap,wait:400,click:bar-prev,wait:1200', 7500],
+  '75-nav-jump-back-toc': ['scene=story-choose&theme=paper&long=1&do=pos:2200,wait:500,click:open-toc,wait:900,click:toc-0,wait:1200', 8000],
+  '76-nav-chapter-end': ['scene=story-choose&theme=dark&long=1&do=click:open-toc,wait:900,click:toc-0,wait:1200,tap,wait:400,click:bar-position-button,wait:400,click:menu-chapter-end,wait:2000', 9000],
+  '77-nav-jump-back-se': ['scene=story-choose&theme=dark&long=1&do=pos:2200,wait:500,tap,wait:400,click:bar-prev,wait:1200&w=375&h=667', 7500],
 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
