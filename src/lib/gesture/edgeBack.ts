@@ -65,3 +65,63 @@ export function clampEdgeBackDx(dx: number, width: number): number {
   if (Number.isFinite(width) && width > 0) return Math.min(dx, width);
   return dx;
 }
+
+// ── 右边缘左滑（右手拇指）────────────────────────────────────────────────
+// 左手拇指顺手的是左边缘往右划；右手拿手机时拇指在右边，往左划才顺。两边是同一套阈值，镜像判定。
+
+export type EdgeSide = 'left' | 'right';
+/** 'left'：只认左边缘（原来的行为）；'both'：左右边缘都认。 */
+export type EdgeSides = 'left' | 'both';
+
+/** 起手点在哪一侧的边缘；都不是返回 null。不知道屏宽时只认左边。 */
+export function edgeBackSideOf(
+  startX: number,
+  width: number,
+  edgeWidth: number = EDGE_BACK.edgeWidth,
+): EdgeSide | null {
+  if (isEdgeBackStart(startX, edgeWidth)) return 'left';
+  if (!Number.isFinite(startX) || !Number.isFinite(width) || width <= 0) return null;
+  return startX <= width && startX >= width - edgeWidth ? 'right' : null;
+}
+
+/** 朝「返回」方向的位移 / 速度：左边缘往右为正，右边缘往左为正。 */
+export function towardBack(side: EdgeSide, d: number): number {
+  return side === 'left' ? d : -d;
+}
+
+/** 要不要接管、从哪一侧接管：边缘起手，而且明确地朝屏幕中间横拖。 */
+export function claimEdgeBackSide(
+  startX: number,
+  dx: number,
+  dy: number,
+  width: number,
+  sides: EdgeSides = 'both',
+  options: EdgeBackOptions = EDGE_BACK,
+): EdgeSide | null {
+  const side = edgeBackSideOf(startX, width, options.edgeWidth);
+  if (side === null || (side === 'right' && sides === 'left')) return null;
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return null;
+  const d = towardBack(side, dx);
+  return d > options.claimSlop && d > Math.abs(dy) * options.horizontalRatio ? side : null;
+}
+
+/** 跟手的 translateX：左边缘往右跟（0～屏宽），右边缘往左跟（-屏宽～0）。 */
+export function edgeBackTranslate(side: EdgeSide, dx: number, width: number): number {
+  const d = clampEdgeBackDx(towardBack(side, dx), width);
+  return side === 'left' ? d : d === 0 ? 0 : -d;
+}
+
+/**
+ * 阅读页自己的边缘划（松手才判定、不跟手，阈值是阅读页原来就有的）：
+ * 左边缘 x<40 往右划过 60，或右边缘 x>屏宽-40 往左划过 60，横向至少是纵向的 2 倍。
+ */
+export const READER_EDGE_SWIPE = { edgeWidth: 40, minDistance: 60, horizontalRatio: 2 } as const;
+
+export function isReaderEdgeSwipeBack(startX: number, dx: number, dy: number, width: number): boolean {
+  if (![startX, dx, dy].every(Number.isFinite)) return false;
+  const { edgeWidth, minDistance, horizontalRatio } = READER_EDGE_SWIPE;
+  const passes = (d: number) => d > minDistance && d > Math.abs(dy) * horizontalRatio;
+  if (startX < edgeWidth) return passes(dx);
+  if (Number.isFinite(width) && width > 0 && startX > width - edgeWidth && startX <= width) return passes(-dx);
+  return false;
+}

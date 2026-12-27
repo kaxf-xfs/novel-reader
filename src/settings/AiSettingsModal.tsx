@@ -1,6 +1,8 @@
 /** 增量 5: AI 配置弹窗——baseUrl / key（保密）/ model / 启用 / 测试连接，本地保存 + 同意说明。 */
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Animated, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { useSheetDrag } from '../components/useSheetDrag';
+import { hexToRgba } from '../lib/reader/search';
 
 import { DEFAULT_AI_CONFIG, sanitizeAiConfig, type AiConfig } from '../lib/ai/config';
 import { testAiConnection, type ConnectionTestResult } from '../lib/ai/connectionTest';
@@ -24,6 +26,7 @@ export function AiSettingsModal({
   const { settings } = useSettings();
   const theme = resolveTheme(settings.themeId);
   const { aiConfig, update } = useAiConfig();
+  const drag = useSheetDrag({ visible, onDismiss: onClose });
 
   const [baseUrl, setBaseUrl] = useState(aiConfig.baseUrl);
   const [apiKey, setApiKey] = useState(aiConfig.apiKey);
@@ -88,10 +91,20 @@ export function AiSettingsModal({
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <KeyboardAvoidingView style={styles.fill} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <Pressable style={styles.backdrop} onPress={onClose} />
-        <View testID="ai-settings" style={[styles.sheet, { backgroundColor: theme.background, borderTopColor: theme.border }]}>
-          <Text style={[styles.title, { color: theme.heading }]}>AI 设置</Text>
-          <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.scroll}>
+        <Animated.View style={[styles.backdrop, drag.backdropStyle]}>
+          <Pressable testID="ai-settings-backdrop" accessibilityLabel="关闭" style={StyleSheet.absoluteFill} onPress={onClose} />
+        </Animated.View>
+        <Animated.View
+          testID="ai-settings"
+          onLayout={drag.onSheetLayout}
+          style={[styles.sheet, { backgroundColor: theme.background, borderTopColor: theme.border }, drag.sheetStyle]}
+        >
+          {/* 把手 + 标题：往下拖关掉（和点遮罩一样，不保存）。 */}
+          <View testID="ai-settings-drag-handle" style={styles.handleArea} {...drag.handlers}>
+            <View style={[styles.grabber, { backgroundColor: hexToRgba(theme.subtle, 0.4) }]} />
+            <Text style={[styles.title, { color: theme.heading }]}>AI 设置</Text>
+          </View>
+          <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.scroll} {...drag.scrollProps()}>
             <Text style={[styles.label, { color: theme.subtle }]}>服务地址（OpenAI 兼容）</Text>
             <TextInput testID="ai-base-url" style={input} value={baseUrl} onChangeText={setBaseUrl}
               placeholder={DEFAULT_AI_CONFIG.baseUrl} placeholderTextColor={theme.subtle} autoCapitalize="none" autoCorrect={false} />
@@ -156,7 +169,7 @@ export function AiSettingsModal({
               <Text style={styles.saveText}>保存</Text>
             </Pressable>
           </ScrollView>
-        </View>
+        </Animated.View>
       </KeyboardAvoidingView>
     </Modal>
   );
@@ -168,7 +181,9 @@ const styles = StyleSheet.create({
   // Bottom sheet as the flex-end child of a KeyboardAvoidingView (not absolutely
   // positioned) so it lifts above the on-screen keyboard; a maxHeight + inner
   // ScrollView keep every field (incl. 保存) reachable on short screens.
-  sheet: { maxHeight: '88%', borderTopLeftRadius: 18, borderTopRightRadius: 18, borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 22, paddingTop: 22 },
+  sheet: { maxHeight: '88%', borderTopLeftRadius: 18, borderTopRightRadius: 18, borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 22, paddingTop: 8 },
+  handleArea: { marginHorizontal: -22, paddingHorizontal: 22 },
+  grabber: { alignSelf: 'center', width: 36, height: 4, borderRadius: 2, marginBottom: 10 },
   scroll: { paddingBottom: 40 },
   title: { fontSize: 18, fontWeight: '700', marginBottom: 16 },
   label: { fontSize: 12.5, fontWeight: '600', marginBottom: 6, marginTop: 12 },

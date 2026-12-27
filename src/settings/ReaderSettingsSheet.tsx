@@ -17,6 +17,7 @@ import {
 import { FONT_OPTIONS, THEME_OPTIONS, stepValue } from '../lib/settings/options';
 import { resolveTheme } from '../lib/settings/styles';
 import { useSettings } from './SettingsContext';
+import { useSheetDrag } from '../components/useSheetDrag';
 
 interface ReaderSettingsSheetProps {
   visible: boolean;
@@ -46,11 +47,20 @@ export function ReaderSettingsSheet({ visible, onClose, inline }: ReaderSettings
     settings.themeId === 'sepia' ||
     settings.themeId === 'green';
   const accent = isLight ? '#2b2b2b' : '#f5f3ee';
+  // 面板里没有滚动，整张都能往下拖关掉（里面的按钮照常点）：右手拇指不用去够顶上的遮罩。
+  const drag = useSheetDrag({ visible, onDismiss: onClose });
 
   return (
     <Layer inline={inline} visible={visible} onClose={onClose}>
-      <Pressable style={styles.backdrop} onPress={onClose} />
-      <View style={[styles.sheet, { backgroundColor: sheetBg, borderTopColor: theme.border }]}>
+      <Animated.View style={[styles.backdrop, drag.backdropStyle]}>
+        <Pressable testID="reader-settings-backdrop" accessibilityLabel="关闭" style={StyleSheet.absoluteFill} onPress={onClose} />
+      </Animated.View>
+      <Animated.View
+        testID="reader-settings-sheet"
+        onLayout={drag.onSheetLayout}
+        style={[styles.sheet, { backgroundColor: sheetBg, borderTopColor: theme.border }, drag.sheetStyle]}
+        {...drag.handlers}
+      >
         <View style={styles.grabberWrap}>
           <View style={[styles.grabber, { backgroundColor: theme.subtle }]} />
         </View>
@@ -186,7 +196,7 @@ export function ReaderSettingsSheet({ visible, onClose, inline }: ReaderSettings
           accent={accent}
           sheetBg={sheetBg}
         />
-      </View>
+      </Animated.View>
     </Layer>
   );
 }

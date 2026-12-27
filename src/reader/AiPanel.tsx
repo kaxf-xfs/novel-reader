@@ -6,6 +6,10 @@
  *
  * 版式：近全屏的底部卡片（顶上露一截书页，点一下就回去读）；回答是阅读体正文而不是气泡，
  * 读者的问题才是气泡；输入栏贴底，键盘弹起时整张卡片跟着缩短（flex，而不是百分比高度）。
+ *
+ * 单手关：右手拇指够不着右上角「完成」，所以往下拖就能关（useSheetDrag）——
+ * 顶部（把手 / 标题行）往下拖跟手关；对话滚到最早那条、或者还没开聊时，在列表里继续下拉也关；
+ * 在底部输入栏往下划：键盘弹着先收键盘，键盘收着就关面板。输入框里起手的拖动不算（移光标、滚字）。
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -14,6 +18,7 @@ import {
 } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 
+import { useSheetDrag } from '../components/useSheetDrag';
 import type { ChatTurn } from '../lib/ai/chatThread';
 import { ASK_BACKFILL_LIMIT } from '../lib/ai/companion';
 import { hexToRgba } from '../lib/reader/search';
@@ -83,6 +88,9 @@ export function AiPanel(props: AiPanelProps) {
   const [input, setInput] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
   const [keyboardUp, setKeyboardUp] = useState(false);
+  // 这次触摸是不是从输入框里起手的（输入栏的下划手势要让开）。
+  const touchInInput = useRef(false);
+  const drag = useSheetDrag({ visible, onDismiss: onClose, isSoftBlocked: () => touchInInput.current });
 
   useEffect(() => {
     const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
@@ -133,7 +141,7 @@ export function AiPanel(props: AiPanelProps) {
   );
 
   const gate = (testID: string, title: string, body: string, cta: string, ctaId: string, onPress: () => void) => (
-    <View testID={testID} style={styles.gate}>
+    <View testID={testID} style={styles.gate} {...drag.handlers}>
       <Text style={[styles.gateTitle, { color: theme.heading }]}>{title}</Text>
       <Text style={[styles.gateBody, { color: theme.subtle }]}>{body}</Text>
       <Pressable
@@ -174,6 +182,7 @@ export function AiPanel(props: AiPanelProps) {
           {!chat.loaded ? null : chat.turns.length === 0 ? (
             <ScrollView
               testID="ai-empty"
+              {...drag.scrollProps()}
               contentContainerStyle={styles.emptyContent}
               keyboardShouldPersistTaps="handled"
               keyboardDismissMode="interactive"
@@ -208,6 +217,7 @@ export function AiPanel(props: AiPanelProps) {
             <FlatList
               testID="ai-thread"
               inverted
+              {...drag.scrollProps(true)}
               data={reversed}
               keyExtractor={(t) => t.id}
               renderItem={renderTurn}
@@ -249,7 +259,17 @@ export function AiPanel(props: AiPanelProps) {
         </View>
 
         {/* 输入区：快捷问题属于「接着问」，和输入框在同一块里，用一条细线和对话隔开。 */}
-        <View style={[styles.composerArea, { borderTopColor: theme.border }]}>
+        <View
+          testID="ai-composer-area"
+          style={[styles.composerArea, { borderTopColor: theme.border }]}
+          {...drag.softHandlers}
+          onTouchEnd={() => {
+            touchInInput.current = false;
+          }}
+          onTouchCancel={() => {
+            touchInInput.current = false;
+          }}
+        >
           {chat.turns.length > 0 && !chat.busy && suggestions.length > 0 && (
             <ScrollView
               horizontal
@@ -280,6 +300,13 @@ export function AiPanel(props: AiPanelProps) {
           )}
 
           <View style={[styles.composer, { paddingBottom: keyboardUp ? 8 : 28 }]}>
+            <View
+              testID="ai-input-wrap"
+              style={styles.inputWrap}
+              onTouchStart={() => {
+                touchInInput.current = true;
+              }}
+            >
             <TextInput
               testID="ai-ask-input"
               style={[styles.input, { color: theme.text, backgroundColor: hexToRgba(theme.subtle, 0.12) }]}
@@ -296,6 +323,7 @@ export function AiPanel(props: AiPanelProps) {
               onSubmitEditing={submit}
               maxLength={500}
             />
+            </View>
             {chat.busy ? (
               <Pressable
                 testID="ai-cancel"
@@ -347,8 +375,16 @@ export function AiPanel(props: AiPanelProps) {
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <Pressable testID="ai-backdrop" accessibilityLabel="关闭" style={styles.backdrop} onPress={onClose} />
-        <View testID="ai-panel" style={[styles.sheet, { backgroundColor: theme.background }]}>
+        <Animated.View style={[styles.backdrop, drag.backdropStyle]}>
+          <Pressable testID="ai-backdrop" accessibilityLabel="关闭" style={StyleSheet.absoluteFill} onPress={onClose} />
+        </Animated.View>
+        <Animated.View
+          testID="ai-panel"
+          onLayout={drag.onSheetLayout}
+          style={[styles.sheet, { backgroundColor: theme.background }, drag.sheetStyle]}
+        >
+          {/* 把手 + 标题行 + 范围说明：整块都能往下拖（里面的按钮照常点）。 */}
+          <View testID="ai-drag-handle" {...drag.handlers}>
           <View style={[styles.grabber, { backgroundColor: hexToRgba(theme.subtle, 0.4) }]} />
           <View style={styles.header}>
             <Text style={[styles.title, { color: theme.heading }]}>AI 伴读</Text>
@@ -383,8 +419,9 @@ export function AiPanel(props: AiPanelProps) {
               只参考读过的内容 · 读到 {scopeLabel}
             </Text>
           )}
+          </View>
           {body()}
-        </View>
+        </Animated.View>
       </KeyboardAvoidingView>
     </Modal>
   );
@@ -685,8 +722,9 @@ const styles = StyleSheet.create({
   quickText: { fontSize: 13.5 },
   composerArea: { borderTopWidth: StyleSheet.hairlineWidth },
   composer: { flexDirection: 'row', alignItems: 'flex-end', gap: 10, paddingHorizontal: 16, paddingTop: 10 },
+  inputWrap: { flex: 1 },
+  // 宽度由外面的 inputWrap（flex:1）给，这里不再 flex，高度跟着内容长（40～116）。
   input: {
-    flex: 1,
     minHeight: 40,
     maxHeight: 116,
     borderRadius: 20,
