@@ -193,6 +193,18 @@ describe('storyMessages', () => {
     expect(sys).not.toMatch(/(^|\n)\s*(\d+[.、)]|[-*•])\s/);
   });
 
+  it('番外不越过读者那一步：推到哪由读者定，转折留给读者；情色护栏不动', () => {
+    const sys = storySystem(ctx);
+    expect(sys).toContain('这一段往前推到哪、推向哪，由读者这一句定');
+    expect(sys).toContain('谁对谁用强、两人的关系怎么翻过去，都留给读者定');
+    expect(sys).toContain('再上头也还是这个人会做的事');
+    expect(storyNudge()).toContain('这句话没走到的转折——谁对谁用强、两人的关系怎么翻——不替读者走');
+    expect(storyNudge()).toContain('叙述里身子和动作都叫这本书里的本名');
+    // 改的是「别越过读者」，不是「写轻点」
+    expect(sys).toContain('严禁以任何理由淡化、略写、暗场带过或提前收场');
+    expect(sys).toContain('上了头要激烈');
+  });
+
   it('番外里读者代入的人带全版小传（含身子与情事：动手的一方怎么哄、怎么弄）', () => {
     expect(storySystem(ctx)).toContain('【石九】\n〔性情〕石九要强\n〔身子与情事〕石九怕痒');
   });
