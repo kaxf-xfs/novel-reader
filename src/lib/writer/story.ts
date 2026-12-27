@@ -19,6 +19,7 @@ import type {
   Chapter,
   DataContext,
   LiveRun,
+  LiveText,
   PendingSnapshot,
   WorkflowRun,
   WorkflowStep,
@@ -257,7 +258,9 @@ export function reconcile(input: ReconcileInput): ReconcileResult {
     }
     // 正在按意见润色：旧的待审记录要等新稿出来才换掉
     if (memo?.kind === 'revising' && memo.runId === approval.runId) {
-      const running = liveFresh && live.runId === approval.runId;
+      // 润色那条路要到正文写完才第一次写 live_run.json；这之前新版电脑端只回正在写的正文（liveText），
+      // 它的 runId 对得上就是这一轮还在写（每一轮结束时电脑端会把它删掉）
+      const running = (liveFresh && live.runId === approval.runId) || live?.liveText?.runId === approval.runId;
       const waited = now - memo.startedAt;
       if (running || waited < START_GRACE_MS) {
         return {
@@ -377,6 +380,41 @@ export function pickRunForOptionRecovery(runs: WorkflowRun[], chapters: Chapter[
 }
 
 /** 草稿那一章是不是已经进了章节列表（进了就不用再单独显示草稿）。 */
+/** 续接时带给电脑端核对位置的「末尾几个字」有多长。 */
+const LIVE_TAIL_CHARS = 8;
+
+/**
+ * 问 live 接口时带上的位置：手上已经有多少字、末尾几个字（电脑端拿它核对，对得上才只回新写的）。
+ * 只有正在写时手上的草稿才是这一轮的；别的时候从头要。
+ */
+export function liveTextCursor(draft: Draft | null, writing: boolean): { from: number; tail: string } {
+  const text = writing ? (draft?.text ?? '') : '';
+  if (!text) return { from: 0, tail: '' };
+  // 草稿停在一个四字节字符（emoji 等）的前半个：手上的已经不完整，整段重要（半个字符在网址里也编不了码）
+  const last = text.charCodeAt(text.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) return { from: 0, tail: '' };
+  let tail = text.slice(-LIVE_TAIL_CHARS);
+  // 不从后半个开始切
+  const first = tail.charCodeAt(0);
+  if (first >= 0xdc00 && first <= 0xdfff) tail = tail.slice(1);
+  return { from: text.length, tail };
+}
+
+/**
+ * 把电脑端回的正在写的正文并进手上的草稿：from = 0 是整段（整段换，写完时电脑端清理过正文也走这里），
+ * 否则接在手上的后面。位置对不上返回 null（不动，下次电脑端会整段给）。没有新东西就原样返回同一个对象。
+ */
+export function mergeLiveText(draft: Draft | null, lt: LiveText): Draft | null {
+  const base: Draft = draft ?? { text: '', thinkingChars: 0 };
+  let text: string;
+  if (lt.from === 0) text = lt.text;
+  else if (lt.from === base.text.length) text = base.text + lt.text;
+  else return null;
+  const thinkingChars = Math.max(base.thinkingChars, lt.thinkingChars ?? 0);
+  if (draft && text === base.text && thinkingChars === base.thinkingChars) return draft;
+  return { ...base, text, thinkingChars };
+}
+
 export function draftAlreadySaved(draft: Draft | null, chapters: Chapter[]): boolean {
   if (!draft || typeof draft.number !== 'number') return false;
   return chapters.some((c) => c.number === draft.number);
@@ -412,6 +450,11 @@ export interface StoryState {
   unreachable: boolean;
   /** 连不上的原因（手机没网 / 电脑没回应），unreachable 时给提示用。 */
   linkError: unknown | null;
+  /**
+   * 电脑端能不能在流断了之后接着给正在写的正文（新版 ai-writer 的 live 接口带 liveText）。
+   * null = 还没问过；false = 旧版，流断了之后要等整章写完才看得到（提示文案按这个说）。
+   */
+  liveTextSupported: boolean | null;
 }
 
 export function initialStoryState(ctx: DataContext): StoryState {
@@ -430,5 +473,6 @@ export function initialStoryState(ctx: DataContext): StoryState {
     busy: false,
     unreachable: false,
     linkError: null,
+    liveTextSupported: null,
   };
 }

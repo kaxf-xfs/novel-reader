@@ -209,10 +209,12 @@ interface TrackerProps {
   offline?: boolean;
   /** 问不到的原因，一句话（「手机没连上网」「电脑没回应」）。 */
   offlineReason?: string;
+  /** 电脑端能不能在流断了之后接着给正在写的正文（StoryState.liveTextSupported）。 */
+  liveText?: boolean | null;
   testID?: string;
 }
 
-export function Tracker({ stages, current, link, startedAt, draft, revising, offline, offlineReason, testID }: TrackerProps) {
+export function Tracker({ stages, current, link, startedAt, draft, revising, offline, offlineReason, liveText = null, testID }: TrackerProps) {
   const p = usePalette();
   useTicker(true);
   const curIdx = stageIndex(current);
@@ -262,7 +264,7 @@ export function Tracker({ stages, current, link, startedAt, draft, revising, off
         {startedAt !== null && <Text style={[styles.trackTime, { color: p.muted }]}>{formatElapsed(Date.now() - startedAt)}</Text>}
       </View>
       <Text style={[styles.trackHint, { color: offline ? p.warn : p.muted }]}>
-        {trackerHint(link, !!offline, offlineReason, current === 'write')}
+        {trackerHint(link, !!offline, offlineReason, current === 'write', liveText)}
       </Text>
     </View>
   );
@@ -270,16 +272,18 @@ export function Tracker({ stages, current, link, startedAt, draft, revising, off
 
 /**
  * 进度卡底下那句话。
- * 切去别的 App 再回来，实时流多半已经被系统掐了（后台没有「从中间接上」的接口），之后改成
- * 隔几秒问一次进度——这是正常情况，不是出错，不用警示色、不说「断了」。只有连着几次都问不到
- * 电脑才用警示色，并说清楚是手机没网还是电脑没回应。
+ * 切去别的 App 再回来，实时流多半已经被系统掐了，之后改成隔几秒问一次进度——这是正常情况，
+ * 不是出错，不用警示色、不说「断了」。新版电脑端会在问进度时顺带给已经写出来的正文（liveText），
+ * 正文接着往下长；旧版不给，只能等整章写完。只有连着几次都问不到电脑才用警示色，并说清楚是
+ * 手机没网还是电脑没回应。
  */
-export function trackerHint(link: Link, offline: boolean, offlineReason: string | undefined, writing: boolean): string {
+export function trackerHint(link: Link, offline: boolean, offlineReason: string | undefined, writing: boolean, liveText: boolean | null = null): string {
   if (offline) {
     return `${offlineReason ? `${offlineReason.replace(/[。.]$/, '')}。` : '现在连不上电脑。'}电脑那边多半还在写，连上之后会自动接着显示；也可以在右上角「更多」里放弃这次生成。`;
   }
   if (link === 'polling') {
-    return writing ? '电脑那边照常在写。这一章写完会整章显示出来，可以先去做别的。' : '电脑那边照常在做，好了会自动显示。';
+    if (!writing) return '电脑那边照常在做，好了会自动显示。';
+    return liveText ? '电脑那边照常在写，写出来的会隔几秒补上来。' : '电脑那边照常在写。这一章写完会整章显示出来，可以先去做别的。';
   }
   return '可以锁屏或者切去别处，写完会自动存好，回来就能看到。';
 }

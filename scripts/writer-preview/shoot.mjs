@@ -75,6 +75,9 @@ const SHOTS = {
   '55-story-toc-jump': ['scene=story-choose&theme=dark&do=click:open-toc,wait:900,click:toc-0,wait:1200', 5500],
   '56-story-back-to-latest': ['scene=story-choose&theme=dark&long=1&do=click:open-toc,wait:900,click:toc-0,wait:1200,click:back-to-latest,wait:2000', 8000],
   '57-story-bar-latest': ['scene=story-choose&theme=paper&do=end,wait:300,click:story-block-c2-3,wait:500', 4500],
+  // 2026-12-26：流断了之后（锁屏、切 App）正文接着往下长；旧版电脑端对照
+  '60-story-polling-livetext': ['scene=story-writing-polling&theme=dark&long=1&do=hold:writer-chunk-90,end,click:card-0,wait:300,click:card-0-go,wait:6000,end', 12000],
+  '61-story-polling-old': ['scene=story-writing-polling-old&theme=dark&long=1&do=hold:writer-chunk-90,end,click:card-0,wait:300,click:card-0-go,wait:6000,end', 12000],
 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

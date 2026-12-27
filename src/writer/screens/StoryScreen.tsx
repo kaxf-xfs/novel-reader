@@ -10,6 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, AppState, Easing, FlatList, Pressable, StyleSheet, Text, View, type NativeScrollEvent, type NativeSyntheticEvent, type ViewToken } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 
+import { setKeepAwake } from '../../lib/keepAwake';
 import { computeReaderStyles } from '../../lib/settings/styles';
 import { describeError } from '../../lib/writer/errors';
 import { formatCharCount } from '../../lib/writer/format';
@@ -63,6 +64,10 @@ const END_LEAD_PX = 150;
 const LAND_SETTLE_MS = 120;
 /** 读者点了「写」之后多久内状态变成「在写」才算是他点的（按计划写这类要先等一个请求）。 */
 const FOLLOW_WINDOW_MS = 8_000;
+/** 正文往下长时，读者离底部不到这么远就算「停在最底下」，跟着往下走。 */
+const FOLLOW_EDGE_PX = 100;
+/** 写正文时不让屏幕自动锁（setKeepAwake 的标记）。 */
+const KEEP_AWAKE_TAG = 'writer-story-live';
 /** 底栏的高度（含底部安全区）：浮在底部的胶囊要让开它。 */
 const BAR_H = 8 + 44 + insets.bottom - 4;
 
@@ -209,6 +214,11 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
   const topIndexRef = useRef(0);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [nearEnd, setNearEnd] = useState(true);
+  // 边写边长时跟不跟：读者是不是停在最底下、手指是不是还在屏幕上（拖动 / 惯性滑动中）
+  const viewH = useRef(0);
+  const atBottom = useRef(false);
+  const touching = useRef(false);
+  const gliding = useRef(false);
   const [scrolled, setScrolled] = useState(false);
   const [topChapter, setTopChapter] = useState<number | null>(null);
 
@@ -224,7 +234,10 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
       const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
       yRef.current = contentOffset.y;
-      const near = contentSize.height - (contentOffset.y + layoutMeasurement.height) < NEAR_END_PX;
+      viewH.current = layoutMeasurement.height;
+      const gap = contentSize.height - (contentOffset.y + layoutMeasurement.height);
+      atBottom.current = gap < FOLLOW_EDGE_PX;
+      const near = gap < NEAR_END_PX;
       setNearEnd((prev) => (prev === near ? prev : near));
       const sc = contentOffset.y > 4;
       setScrolled((prev) => (prev === sc ? prev : sc));
@@ -344,6 +357,15 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase.kind, scrollToEnd]);
+
+  // 写正文的时候不让屏幕自动锁：一锁屏 iOS 就掐实时流，正文就不往下长了。写完、离开这一页、
+  // 连着几次都问不到电脑（那时亮着也看不到新字）就恢复
+  const keepAwake = focused && phase.kind === 'writing' && !state.unreachable;
+  useEffect(() => {
+    if (!keepAwake) return;
+    setKeepAwake(KEEP_AWAKE_TAG, true);
+    return () => setKeepAwake(KEEP_AWAKE_TAG, false);
+  }, [keepAwake]);
 
   // ── 浮层 ────────────────────────────────────────────────────────────────
   const [sheet, setSheet] = useState<SheetName>(null);
@@ -494,6 +516,7 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
           revising={phase.revising}
           offline={state.unreachable}
           offlineReason={offlineReason}
+          liveText={state.liveTextSupported}
           testID="story-tracker"
         />
       )}
@@ -651,11 +674,22 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
             ListFooterComponent={footer}
             onScroll={onScroll}
             onScrollBeginDrag={() => {
+              touching.current = true;
               // 读者自己动手了：排着的「回到上次位置」「落到末尾」都作废，底栏收起
               restore.current = null;
               endJump.current = false;
               setRestoring(false);
               setBar(false);
+            }}
+            onScrollEndDrag={() => {
+              touching.current = false;
+            }}
+            onMomentumScrollBegin={() => {
+              gliding.current = true;
+            }}
+            onMomentumScrollEnd={() => {
+              gliding.current = false;
+              touching.current = false; // 万一松手的事件没来（来电打断拖动等），别让跟随一直失效
             }}
             scrollEventThrottle={64}
             onViewableItemsChanged={onViewable}
@@ -666,7 +700,12 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
             maxToRenderPerBatch={12}
             windowSize={9}
             onContentSizeChange={(_, h) => {
+              const grew = h > contentH.current;
               contentH.current = h;
+              // 正文往下长：读者停在最底下就跟着走（只在写的时候；往上翻了、手指在屏幕上都不跟）
+              if (grew && phase.kind === 'writing' && atBottom.current && !touching.current && !gliding.current && !restore.current && !endJump.current && viewH.current > 0) {
+                listRef.current?.scrollToOffset({ offset: Math.max(0, h - viewH.current), animated: false });
+              }
               if (restore.current && h >= restore.current.offset + 200) tryRestore();
               landSoon();
             }}

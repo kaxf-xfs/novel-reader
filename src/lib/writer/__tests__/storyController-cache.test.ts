@@ -212,4 +212,13 @@ describe('切去别的 App 再回来', () => {
     expect(trackerHint('polling', true, '电脑没回应。', false)).toMatch(/^电脑没回应。电脑那边/);
     expect(trackerHint('polling', true, undefined, true)).toMatch(/^现在连不上电脑。/);
   });
+
+  it('进度卡的提示（12-26）：电脑端能续接正文时，说写出来的会接着补上；旧版才说要等整章', () => {
+    const fresh = trackerHint('polling', false, undefined, true, true);
+    expect(fresh).toContain('照常在写');
+    expect(fresh).toContain('隔几秒');
+    expect(fresh).not.toContain('整章');
+    expect(trackerHint('polling', false, undefined, true, false)).toContain('整章');
+    expect(trackerHint('polling', false, undefined, true, null)).toContain('整章');
+  });
 });

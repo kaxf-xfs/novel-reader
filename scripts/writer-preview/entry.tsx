@@ -130,7 +130,8 @@ function makeBackend(): MockBackend {
     };
   }
   if (scene === 'story-failed') backend.failWriterWith = '写正文的模型今天的会员额度用完了，过一会儿再试，或者到电脑上换一个模型。';
-  if (scene === 'story-writing-polling') backend.dropNextStreamAfter = 30;
+  if (scene === 'story-writing-polling' || scene === 'story-writing-polling-old') backend.dropNextStreamAfter = 30;
+  if (scene === 'story-writing-polling-old') backend.liveTextSupported = false; // 旧版电脑端：不续接正文
   if (scene === 'offline' || scene === 'story-offline' || scene === 'saves-offline' || scene === 'story-cached-offline' || scene === 'saves-cached-offline') {
     backend.offline = true;
   }
@@ -225,6 +226,7 @@ const ROUTES: Record<string, Route | 'tabs'> = {
   'story-choose': { name: 'story', ctx: { novelId: 'n1', sessionId: 's1' }, novelName: '灯下旧信', sessionName: '存档 #24' },
   'story-writing': { name: 'story', ctx: { novelId: 'n1', sessionId: 's1' }, novelName: '灯下旧信', sessionName: '存档 #24' },
   'story-writing-polling': { name: 'story', ctx: { novelId: 'n1', sessionId: 's1' }, novelName: '灯下旧信', sessionName: '存档 #24' },
+  'story-writing-polling-old': { name: 'story', ctx: { novelId: 'n1', sessionId: 's1' }, novelName: '灯下旧信', sessionName: '存档 #24' },
   'story-failed': { name: 'story', ctx: { novelId: 'n1', sessionId: 's1' }, novelName: '灯下旧信', sessionName: '存档 #24' },
   'story-offline': { name: 'story', ctx: { novelId: 'n1', sessionId: 's1' }, novelName: '灯下旧信', sessionName: '存档 #24' },
   'story-opening': { name: 'story', ctx: { novelId: 'n1', sessionId: 'empty' }, novelName: '灯下旧信', sessionName: '存档 #25' },

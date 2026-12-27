@@ -61,6 +61,8 @@ interface SessionData {
   chapters: Chapter[];
   pending: AwaitingApproval | null;
   live: LiveRun | null;
+  /** 正在写的正文（和 ai-writer `src/lib/live-text.ts` 一样：只认写正文这一步，这一轮结束清掉）。 */
+  liveText: { runId: string; text: string; thinkingChars: number; writerDone: boolean } | null;
   runs: WorkflowRun[]; // 新的在前
   continuing: boolean;
 }
@@ -105,6 +107,8 @@ export class MockBackend {
   dropNextStreamAfter: number | null = null;
   /** 下一次流式请求在送达之前就断（后台没收到）。 */
   loseNextStreamRequest = false;
+  /** false = 旧版电脑端：live 接口不认 textFrom，不带正在写的正文。 */
+  liveTextSupported = true;
   /** /api/mobile/endpoints 报的隧道地址。 */
   tunnelUrl: string | null = null;
   /** 不为空时 /api/mobile/endpoints 回这个状态码（404 / 500 …；0 = 连不上）。 */
@@ -152,7 +156,7 @@ export class MockBackend {
     const key = `${novelId}/${sessionId}`;
     let s = this.sessions.get(key);
     if (!s) {
-      s = { chapters: [], pending: null, live: null, runs: [], continuing: false };
+      s = { chapters: [], pending: null, live: null, liveText: null, runs: [], continuing: false };
       this.sessions.set(key, s);
     }
     return s;
@@ -228,7 +232,7 @@ export class MockBackend {
       for (const s of this.sessions.values()) if (s.pending?.runId === body.runId) s.pending = null;
       return { json: { ok: true } };
     }
-    if (path === '/api/workflow-logs/live') return { json: ctxOf(query).live };
+    if (path === '/api/workflow-logs/live') return { json: this.liveReply(ctxOf(query), query) };
     if (path === '/api/workflow-logs') {
       const s = ctxOf(query);
       if (query.latest === '1') return { json: s.runs[0] ?? null };
@@ -244,6 +248,7 @@ export class MockBackend {
       const s = ctxOf(body);
       s.pending = null;
       s.live = null;
+      s.liveText = null;
       const last = s.runs.find((r) => r.status === 'completed');
       return { json: { ok: true, recoveredOptions: last ? JSON.parse(last.steps![0].fullOutput!).options : [], suggestedTrigger: null } };
     }
@@ -287,6 +292,37 @@ export class MockBackend {
     return { status: 404, text: '<html>404</html>' };
   };
 
+  /** 照 ai-writer 的 /api/workflow-logs/live：带 textFrom 时顺带回正在写的正文。 */
+  private liveReply(s: SessionData, query: Record<string, string>): unknown {
+    if (!this.liveTextSupported || query.textFrom === undefined) return s.live;
+    const e = s.liveText && (!s.live || s.liveText.runId === s.live.runId) ? s.liveText : null;
+    let liveText = null;
+    if (e) {
+      const from = Number(query.textFrom);
+      const tail = query.textTail ?? '';
+      const ok = Number.isInteger(from) && from > 0 && from <= e.text.length && (!tail || e.text.slice(from - tail.length, from) === tail);
+      const start = ok ? from : 0;
+      liveText = { runId: e.runId, from: start, text: e.text.slice(start), total: e.text.length, thinkingChars: e.thinkingChars, writerDone: e.writerDone };
+    }
+    if (s.live) return { ...s.live, liveText };
+    return liveText ? { liveText } : null;
+  }
+
+  /** 照 ai-writer 的 noteLiveText：工作流每发一条进度就记一笔。 */
+  private noteText(s: SessionData, runId: string, step: string, status: string, extra: Record<string, unknown>): void {
+    if (step !== 'writer') return;
+    if (status === 'running' || !s.liveText || s.liveText.runId !== runId) {
+      s.liveText = { runId, text: '', thinkingChars: 0, writerDone: false };
+    }
+    const e = s.liveText;
+    if (status === 'streaming' && typeof extra.delta === 'string') e.text += extra.delta;
+    else if (status === 'thinking_delta' && typeof extra.delta === 'string') e.thinkingChars += extra.delta.length;
+    else if (status === 'done') {
+      if (typeof extra.fullOutput === 'string' && extra.fullOutput) e.text = extra.fullOutput;
+      e.writerDone = true;
+    }
+  }
+
   private streamReply(start: () => Channel | FakeReply): FakeReply {
     if (this.loseNextStreamRequest) {
       this.loseNextStreamRequest = false;
@@ -308,8 +344,10 @@ export class MockBackend {
     const steps: WorkflowStep[] = [];
     const n = s.chapters.reduce((mx, c) => Math.max(mx, c.number), 0) + 1;
     const trigger = String(body.user_action_choice ?? '');
-    const progress = (step: string, status: string, extra: Record<string, unknown> = {}) =>
+    const progress = (step: string, status: string, extra: Record<string, unknown> = {}) => {
+      this.noteText(s, runId, step, status, extra);
       ch.push({ event: 'progress', data: { step, status, runId, ...extra } });
+    };
     const stepDone = (stepId: string, label: string, extra: Record<string, unknown> = {}) => {
       steps.push({ stepId, label, status: 'done', finishedAt: new Date().toISOString() });
       s.live = { runId, startedAt, trigger, steps: [...steps] };
@@ -353,10 +391,12 @@ export class MockBackend {
           chapter_truncated: false,
         };
         s.live = null;
+        s.liveText = null;
         ch.push({ event: 'awaiting_approval', data: { ...s.pending } });
         ch.push({ event: 'done', data: { runId, phase: 'awaiting_approval' } });
       } catch (e) {
         s.live = null;
+        s.liveText = null;
         s.runs.unshift({ id: runId, status: 'failed', startedAt, trigger, steps, error: String(e) });
         ch.push({ event: 'error', data: { message: String(e), runId } });
       } finally {
@@ -380,8 +420,10 @@ export class MockBackend {
       s.continuing = true;
       const startedAt = new Date().toISOString();
       const steps: WorkflowStep[] = [];
-      const progress = (step: string, status: string, extra: Record<string, unknown> = {}) =>
+      const progress = (step: string, status: string, extra: Record<string, unknown> = {}) => {
+        this.noteText(s, runId, step, status, extra);
         ch.push({ event: 'progress', data: { step, status, runId, ...extra } });
+      };
       const stepDone = (stepId: string, label: string) => {
         steps.push({ stepId, label, status: 'done', finishedAt: new Date().toISOString() });
         s.live = { runId, startedAt, steps: [...steps] };
@@ -394,13 +436,19 @@ export class MockBackend {
             await this.pass('writer');
             progress('writer', 'running', { label: '润色' });
             const text = `${pending.chapter_text}\n\n（按意见改过：${String(body.revision_instructions ?? '')}）`;
-            progress('writer', 'streaming', { delta: text });
+            // 和真后端一样逐段写；live_run 要到写完（stepDone）才有，这之前 live 接口只回正在写的正文
+            for (let i = 0, k = 0; i < text.length; i += this.o.chunkChars, k += 1) {
+              await this.pass('revise-chunk');
+              if (this.gate?.step === `revise-chunk-${k}`) await this.gate.promise;
+              progress('writer', 'streaming', { delta: text.slice(i, i + this.o.chunkChars) });
+            }
             stepDone('writer', '润色');
             await this.pass('critic');
             stepDone('critic', '质量审查');
             const newRunId = `run-${++this.seq}`;
             s.pending = { ...pending, runId: newRunId, chapter_text: text };
             s.live = null;
+            s.liveText = null;
             ch.push({ event: 'awaiting_approval', data: { runId: newRunId, chapter_text: text, critic_result: pending.critic_result, chapter_number: pending.chapter_number, chapter_title: pending.chapter_title } });
             ch.push({ event: 'done', data: { runId, phase: 'awaiting_approval' } });
             return;
@@ -426,9 +474,11 @@ export class MockBackend {
           s.runs.unshift(this.completedRun(runId, pending.chapter_number!));
           s.pending = null;
           s.live = null;
+          s.liveText = null;
           ch.push({ event: 'done', data: { runId, chapter_text: pending.chapter_text, options, current_scene_type: 'plot', current_pov: '林晚' } });
         } catch (e) {
           s.live = null;
+          s.liveText = null;
           ch.push({ event: 'error', data: { message: String(e), runId } });
         } finally {
           s.continuing = false;

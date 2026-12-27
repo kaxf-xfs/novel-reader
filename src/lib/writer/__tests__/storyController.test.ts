@@ -7,7 +7,7 @@ import { intentFromOpening, intentFromOption } from '../options';
 import type { StoryPhase, StoryState } from '../story';
 import { StoryController } from '../storyController';
 import { createFakeTransport } from '../testing/fakeTransport';
-import { MockBackend } from '../testing/mockBackend';
+import { DEFAULT_CHAPTER, MockBackend } from '../testing/mockBackend';
 
 const ctx = { novelId: 'n1', sessionId: 's1' };
 
@@ -436,5 +436,141 @@ describe('StoryController：评审后补的几条', () => {
     const failed = await until(controller, phaseIs('failed'));
     expect(failed.phase.kind === 'failed' && failed.phase.reason).toBe('后台没说原因（后台原话：fetch failed: 429 Too Many Requests）');
     controller.dispose();
+  });
+});
+
+describe('StoryController：断线后接着看正在写的正文（2026-12-26）', () => {
+  /** 正文一次吐 5 个字，方便卡在中间。 */
+  const make = (over: { supported?: boolean } = {}) => {
+    const backend = new MockBackend({ stepMs: 0, chunkChars: 5 });
+    backend.seedSession('n1', 's1', '存档 #1', 1);
+    if (over.supported === false) backend.liveTextSupported = false;
+    return setup({ backend });
+  };
+  const full = DEFAULT_CHAPTER(2);
+  const liveQueries = (backend: MockBackend) => backend.log.filter((r) => r.path === '/api/workflow-logs/live').map((r) => r.query);
+
+  it('写到一半流断了：轮询把已经写出来的接上、接着往下长；写完换成整章，一个字不重复', async () => {
+    const { controller, backend } = make();
+    const texts: string[] = [];
+    controller.subscribe((s) => {
+      const t = s.draft?.text ?? '';
+      if (t && texts[texts.length - 1] !== t) texts.push(t);
+    });
+    await controller.open();
+    // 前 8 个事件：世界观 ×2、角色、开始写、思考、正文 3 段（15 字）
+    backend.dropNextStreamAfter = 8;
+    const holdMid = backend.holdBefore('writer-chunk-10');
+    controller.start(intentFromOpening('接着写', undefined, 'continue'));
+    await until(controller, (s) => s.phase.kind === 'writing' && s.phase.link === 'polling');
+    const mid = await until(controller, (s) => (s.draft?.text.length ?? 0) === 50);
+    expect(mid.draft?.text).toBe(full.slice(0, 50));
+    expect(mid.liveTextSupported).toBe(true);
+    // 问进度时带着手上已有的字数，电脑端只回后面新写的
+    const q = liveQueries(backend);
+    expect(q.some((x) => Number(x.textFrom) === 15 && x.textTail === full.slice(7, 15))).toBe(true);
+
+    // 假后端同一时间只卡一个关口：先放行，紧接着（同步地）卡在审读前
+    holdMid();
+    const holdCritic = backend.holdBefore('critic');
+    const done = await until(controller, (s) => s.phase.kind === 'writing' && s.draft?.text === full);
+    expect(done.phase.kind).toBe('writing');
+    holdCritic();
+    const review = await until(controller, phaseIs('review'));
+    expect(review.draft?.text).toBe(full);
+    // 每一次显示的都是整章的开头一段：没有重复、没有错位
+    for (const t of texts) expect(full.startsWith(t)).toBe(true);
+    expect(texts.length).toBeGreaterThan(2);
+    controller.dispose();
+  });
+
+  it('写的时候离开页面再回来（换一个控制器）：一打开就看到已经写出来的，接着往下长', async () => {
+    const gateway = new InMemorySettingsGateway();
+    const backend = new MockBackend({ stepMs: 0, chunkChars: 5 });
+    backend.seedSession('n1', 's1', '存档 #1', 1);
+    const a = setup({ backend, gateway });
+    await a.controller.open();
+    const holdMid = backend.holdBefore('writer-chunk-6');
+    a.controller.start(intentFromOpening('接着写', undefined, 'continue'));
+    await until(a.controller, (s) => (s.draft?.text.length ?? 0) === 30);
+    a.controller.dispose();
+    await a.memory.flush();
+
+    const b = setup({ backend, gateway });
+    await b.controller.open();
+    expect(b.controller.getState().phase).toMatchObject({ kind: 'writing', link: 'polling' });
+    expect(b.controller.getState().draft?.text).toBe(full.slice(0, 30));
+    // 假后端同一时间只卡一个关口：先放行，紧接着（同步地）卡在审读前
+    holdMid();
+    const holdCritic = backend.holdBefore('critic');
+    const w = await until(b.controller, (s) => s.draft?.text === full);
+    expect(w.phase.kind).toBe('writing'); // 写完、还在审读时就已经是整章
+    holdCritic();
+    const s = await until(b.controller, phaseIs('review'));
+    expect(s.draft?.text).toBe(full);
+    b.controller.dispose();
+  });
+
+  it('旧版电脑端（不带正文）：和原来一样等整章，不报错；状态里记着不支持（提示文案用）', async () => {
+    const { controller, backend } = make({ supported: false });
+    await controller.open();
+    backend.dropNextStreamAfter = 8;
+    const holdCritic = backend.holdBefore('critic');
+    controller.start(intentFromOpening('接着写', undefined, 'continue'));
+    await until(controller, (s) => s.phase.kind === 'writing' && s.phase.link === 'polling');
+    const polling = await until(controller, (s) => s.liveTextSupported === false);
+    expect(polling.draft?.text).toBe(full.slice(0, 15)); // 流里收到的留着，不往下长
+    holdCritic();
+    const review = await until(controller, phaseIs('review'));
+    expect(review.draft?.text).toBe(full);
+    controller.dispose();
+  });
+
+  it('按意见重写时流断了：接上的是新稿，不会把旧稿当成新稿；章号标题留着', async () => {
+    const { controller, backend } = make();
+    await controller.open();
+    controller.start(intentFromOpening('接着写', undefined, 'continue'));
+    await until(controller, phaseIs('review'));
+    backend.dropNextStreamAfter = 1; // 只收到「开始重写」
+    const holdCritic = backend.holdBefore('critic');
+    controller.revise('节奏再慢一点');
+    const s = await until(controller, (x) => x.phase.kind === 'writing' && (x.draft?.text ?? '').includes('按意见改过'));
+    expect(s.phase).toMatchObject({ kind: 'writing', revising: true });
+    expect(s.draft).toMatchObject({ number: 2, title: '第2回' });
+    expect(s.draft?.text.startsWith(full)).toBe(true);
+    holdCritic();
+    const review = await until(controller, (x) => x.phase.kind === 'review' && (x.draft?.text ?? '').includes('按意见改过'));
+    expect(review.draft?.text).toBe(s.draft?.text);
+    controller.dispose();
+  });
+  it('按意见重写写到一半、流断了超过 45 秒：照样接着长新稿，不退回旧稿（评审第 1 条）', async () => {
+    const { controller, backend } = make();
+    let now = Date.now();
+    const fast = new StoryController({
+      api: (controller as unknown as { api: WriterApi }).api,
+      memory: (controller as unknown as { memory: WriterMemory }).memory,
+      ctx,
+      pollMs: 15,
+      now: () => now,
+    });
+    controller.dispose();
+    await fast.open();
+    fast.start(intentFromOpening('接着写', undefined, 'continue'));
+    await until(fast, phaseIs('review'));
+    backend.dropNextStreamAfter = 1; // 只收到「开始重写」
+    const hold = backend.holdBefore('revise-chunk-3');
+    fast.revise('节奏再慢一点');
+    await until(fast, (x) => x.phase.kind === 'writing' && x.draft?.text.length === 15);
+    expect(backend.session('n1', 's1').live).toBeNull(); // 和真后端一样：润色写完之前没有 live_run
+    now += 60_000; // 过了 45 秒宽限期
+    await new Promise((r) => setTimeout(r, 120)); // 让它多问几次
+    const mid = fast.getState();
+    expect(mid.phase).toMatchObject({ kind: 'writing', revising: true });
+    expect(mid.draft).toMatchObject({ number: 2, title: '第2回' });
+    expect(mid.draft?.text).toBe(full.slice(0, 15));
+    hold();
+    const review = await until(fast, (x) => x.phase.kind === 'review' && (x.draft?.text ?? '').includes('按意见改过'));
+    expect(review.draft?.text.startsWith(full)).toBe(true);
+    fast.dispose();
   });
 });

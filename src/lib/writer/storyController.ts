@@ -19,6 +19,8 @@ import {
   draftAlreadySaved,
   draftFromApproval,
   initialStoryState,
+  liveTextCursor,
+  mergeLiveText,
   pickRunForOptionRecovery,
   reconcile,
   stageFromSteps,
@@ -39,6 +41,7 @@ import type {
   AwaitingDirectorApproval,
   Chapter,
   DataContext,
+  LiveRun,
   ProgressEvent,
   WorkflowStep,
 } from './types';
@@ -56,6 +59,8 @@ export interface StoryControllerDeps {
 }
 
 const DEFAULT_POLL_MS = 4_000;
+/** 流断了、正文还在往下长时，隔这么久问一次（每次只取新写的几十上百字）。 */
+const LIVE_TEXT_POLL_MS = 2_000;
 const FLUSH_MS = 120;
 /** 流断了之后，最多自动重新接上「出卡」这么多次。 */
 const MAX_REATTACH = 3;
@@ -227,7 +232,7 @@ export class StoryController {
       const [chapters, pending, live] = await Promise.all([
         this.api.listChapters(this.ctx),
         this.api.getPending(this.ctx),
-        this.api.getLive(this.ctx),
+        this.api.getLive(this.ctx, this.liveCursor()),
       ]);
       if (stale()) return;
       this.pollFailures = 0;
@@ -270,7 +275,8 @@ export class StoryController {
             banner: { tone: 'error', title: '行动卡迟迟没出来', hint: '可以再试一次。' },
           });
         } else {
-          this.applyReconciled(r.phase, r.draft, chapters, clearBanner ? { banner: null } : {});
+          const lr = this.withLiveText(r.phase, r.draft, live);
+          this.applyReconciled(lr.phase, lr.draft, chapters, clearBanner ? { banner: null } : {}, lr.grew ? this.livePollMs : undefined);
         }
       }
 
@@ -305,7 +311,42 @@ export class StoryController {
     }
   }
 
-  private applyReconciled(phase: StoryPhase, draft: Draft | null, chapters: Chapter[], extra: Partial<StoryState> = {}): void {
+  /** 问 live 时带上的位置（手上这一轮已经有的正文）。 */
+  private liveCursor(): { from: number; tail: string } {
+    return liveTextCursor(this.state.draft, this.state.phase.kind === 'writing');
+  }
+
+  /** 正文在长的时候问得勤一点（隔 2 秒），读者看到的是一段一段往下长，而不是隔 4 秒跳一大截。 */
+  private get livePollMs(): number {
+    return Math.min(this.pollMs, LIVE_TEXT_POLL_MS);
+  }
+
+  /**
+   * 流断了以后，把电脑端回的正在写的正文并进草稿（见 story.ts 的 mergeLiveText）。
+   * 顺手记下电脑端支不支持（旧版没有 liveText 这个键）。grew = 这次有新字。
+   */
+  private withLiveText(phase: StoryPhase, reconciled: Draft | null, live: LiveRun | null): { phase: StoryPhase; draft: Draft | null; grew: boolean } {
+    if (live && typeof live === 'object') {
+      const supported = 'liveText' in live;
+      if (this.state.liveTextSupported !== supported) this.set({ liveTextSupported: supported });
+    }
+    const lt = live?.liveText;
+    if (phase.kind !== 'writing' || !lt) return { phase, draft: reconciled, grew: false };
+    // 润色时只认这一轮的（电脑端在没有 live_run 时也会回正文，用 runId 再核对一次）
+    if (phase.revising && this.memo?.kind === 'revising' && this.memo.runId && lt.runId !== this.memo.runId) return { phase, draft: reconciled, grew: false };
+    // 手上已经在显示这一轮的正文就接着它；不然从后台给的起点（润色时带着章号、标题）开始
+    const current = this.state.phase.kind === 'writing' && this.state.draft?.text ? this.state.draft : null;
+    const base = current ?? reconciled;
+    const merged = mergeLiveText(base, lt);
+    if (!merged) return { phase, draft: base, grew: false };
+    const grew = merged.text !== (base?.text ?? '');
+    let stage = phase.stage;
+    if (merged.text && stage === 'prepare') stage = 'write';
+    if (lt.writerDone && stage === 'write') stage = 'check';
+    return { phase: stage === phase.stage ? phase : { ...phase, stage }, draft: merged, grew };
+  }
+
+  private applyReconciled(phase: StoryPhase, draft: Draft | null, chapters: Chapter[], extra: Partial<StoryState> = {}, pollDelay?: number): void {
     let nextDraft = draft;
     // 流里已经收到的正文，比轮询能给的（没有）更完整：保留
     if (phase.kind === 'writing' && !phase.revising && !draft?.text && this.state.draft?.text) nextDraft = this.state.draft;
@@ -320,7 +361,7 @@ export class StoryController {
       ...extra,
     });
     this.rememberHints();
-    if (phase.kind === 'writing' || phase.kind === 'advancing') this.schedulePoll(this.pollMs);
+    if (phase.kind === 'writing' || phase.kind === 'advancing') this.schedulePoll(pollDelay ?? this.pollMs);
     else this.stopPolling();
   }
 
@@ -391,7 +432,7 @@ export class StoryController {
     const stale = () => this.disposed || seq !== this.syncSeq || this.streaming;
     let stillWriting = false;
     try {
-      const [pending, live] = await Promise.all([this.api.getPending(this.ctx), this.api.getLive(this.ctx)]);
+      const [pending, live] = await Promise.all([this.api.getPending(this.ctx), this.api.getLive(this.ctx, this.liveCursor())]);
       if (stale()) return;
       this.pollFailures = 0;
       if (this.state.unreachable) this.set({ unreachable: false, linkError: null });
@@ -407,8 +448,16 @@ export class StoryController {
       if (stillWriting) {
         const clearBanner = this.bannerFromSync;
         this.bannerFromSync = false;
+        // 流断了以后正文靠这里接着往下长（新版电脑端的 live 接口带正在写的正文）
+        const lr = this.withLiveText(r.phase, r.draft, live);
         // 它顶掉了一次手动刷新时，「正在刷新」要由这里复位（和 sync 的 finally 一样）
-        this.applyReconciled(r.phase, r.draft, this.state.chapters, { ...(clearBanner ? { banner: null } : {}), ...(this.state.syncing ? { syncing: false } : {}) });
+        this.applyReconciled(
+          lr.phase,
+          lr.draft,
+          this.state.chapters,
+          { ...(clearBanner ? { banner: null } : {}), ...(this.state.syncing ? { syncing: false } : {}) },
+          lr.grew ? this.livePollMs : undefined,
+        );
         return;
       }
     } catch (e) {

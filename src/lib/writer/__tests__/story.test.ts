@@ -3,6 +3,8 @@ import {
   START_GRACE_MS,
   describeRunFailure,
   draftAlreadySaved,
+  liveTextCursor,
+  mergeLiveText,
   pickRunForOptionRecovery,
   reconcile,
   stageFromSteps,
@@ -10,7 +12,7 @@ import {
   type RunMemo,
   type ServerSnapshot,
 } from '../story';
-import type { AwaitingApproval, Chapter, LiveRun, PendingSnapshot, WorkflowRun } from '../types';
+import type { AwaitingApproval, Chapter, LiveRun, LiveText, PendingSnapshot, WorkflowRun } from '../types';
 
 const ctx = { novelId: 'n1', sessionId: 's1' };
 const NOW = Date.parse('2026-12-24T12:00:00Z');
@@ -251,5 +253,65 @@ describe('reconcile：评审后补的几条', () => {
     const live = { runId: 'x', startedAt: 'not-a-date', steps: [] } as LiveRun;
     expect(run({ live, latestRun: completedRun('run-1', 1) }).phase.kind).toBe('choose');
     expect(run({ live: { runId: 'y' } as LiveRun, latestRun: completedRun('run-1', 1) }).phase.kind).toBe('choose');
+  });
+});
+
+describe('续接正在写的正文（2026-12-26）', () => {
+  const lt = (from: number, text: string, extra: Partial<LiveText> = {}): LiveText => ({ runId: 'r1', from, text, total: from + text.length, ...extra });
+
+  it('电脑端只回了新写的部分：接在手上的后面', () => {
+    const d = mergeLiveText({ text: '雨是后半夜', number: 3, title: '灯下', thinkingChars: 2 }, lt(5, '落下来的。'));
+    expect(d).toEqual({ text: '雨是后半夜落下来的。', number: 3, title: '灯下', thinkingChars: 2 });
+  });
+
+  it('电脑端回的是整段（from = 0）：整段换掉，章号、标题留着', () => {
+    expect(mergeLiveText({ text: '旧的', number: 3, thinkingChars: 0 }, lt(0, '终稿', { writerDone: true }))).toEqual({ text: '终稿', number: 3, thinkingChars: 0 });
+    expect(mergeLiveText(null, lt(0, '开头'))).toEqual({ text: '开头', thinkingChars: 0 });
+  });
+
+  it('位置对不上：不动，返回 null（下次从头要）', () => {
+    expect(mergeLiveText({ text: '一二三', thinkingChars: 0 }, lt(5, '六七'))).toBeNull();
+  });
+
+  it('没有新字：原样返回同一个对象（不触发界面刷新）；思考字数取大的', () => {
+    const d = { text: '一二三', thinkingChars: 4 };
+    expect(mergeLiveText(d, lt(3, ''))).toBe(d);
+    expect(mergeLiveText(d, lt(3, '', { thinkingChars: 9 }))).toEqual({ text: '一二三', thinkingChars: 9 });
+  });
+
+  it('问的时候带上手上已有的字数和末尾几个字；不在写或者没字时从头要', () => {
+    expect(liveTextCursor({ text: '雨是后半夜落下来的，灯还亮着', thinkingChars: 0 }, true)).toEqual({ from: 14, tail: '落下来的，灯还亮着'.slice(-8) });
+    expect(liveTextCursor({ text: '雨', thinkingChars: 0 }, false)).toEqual({ from: 0, tail: '' });
+    expect(liveTextCursor(null, true)).toEqual({ from: 0, tail: '' });
+  });
+
+  it('润色写到一半（电脑端还没写 live_run，只回 liveText）：过了 45 秒宽限期也认它在跑，不退回旧稿（评审第 1 条）', () => {
+    const memo: RunMemo = { kind: 'revising', runId: 'run-2', startedAt: NOW - 120_000 };
+    // 只有正文、没有步骤和 runId 的回复（ai-writer live 接口在没有 live_run.json 时这样回）
+    const live = { liveText: { runId: 'run-2', from: 0, text: '改到一半', total: 4 } } as unknown as LiveRun;
+    const r = run({ pending: { ...NO_PENDING, awaitingApproval: approval() }, live }, memo);
+    expect(r.phase).toMatchObject({ kind: 'writing', revising: true, link: 'polling' });
+    expect(r.clearMemo).toBe(false);
+  });
+
+  it('只回了 liveText 但是别的一轮的：不认，过了宽限期照旧回到原稿', () => {
+    const memo: RunMemo = { kind: 'revising', runId: 'run-2', startedAt: NOW - 120_000 };
+    const live = { liveText: { runId: 'run-9', from: 0, text: '别的', total: 2 } } as unknown as LiveRun;
+    const r = run({ pending: { ...NO_PENDING, awaitingApproval: approval() }, live }, memo);
+    expect(r.phase).toMatchObject({ kind: 'review' });
+  });
+
+  it('草稿停在四字节字符的前半个：整段重要（半个字符网址编码会出错，评审第 5 条）', () => {
+    const text = `${'字'.repeat(10)}${String.fromCharCode(0xd83d)}`; // 草稿恰好停在 emoji 中间
+    const c = liveTextCursor({ text, thinkingChars: 0 }, true);
+    expect(c).toEqual({ from: 0, tail: '' }); // 手上的不完整：整段重要
+    expect(() => encodeURIComponent(c.tail)).not.toThrow();
+  });
+
+  it('末尾几个字不从一个四字节字符（emoji 等）的后半个开始', () => {
+    // 字字字😀字字字字字字字：末尾 8 个 UTF-16 单元正好从 😀 的后半个开始
+    const c = liveTextCursor({ text: `${'字'.repeat(3)}😀${'字'.repeat(7)}`, thinkingChars: 0 }, true);
+    expect(c.from).toBe(12);
+    expect(c.tail).toBe('字'.repeat(7));
   });
 });
