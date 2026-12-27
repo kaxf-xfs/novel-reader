@@ -42,6 +42,7 @@ import { searchBook } from '../lib/reader/searchBook';
 import { useReaderStatus } from '../lib/reader/useReaderStatus';
 import { computeReaderStyles } from '../lib/settings/styles';
 import { useSettings } from '../settings/SettingsContext';
+import { useTextGrid } from '../settings/useTextGrid';
 import { useAiConfig } from '../settings/AiConfigContext';
 import { ReaderSettingsSheet } from '../settings/ReaderSettingsSheet';
 import { AiSettingsModal } from '../settings/AiSettingsModal';
@@ -125,7 +126,8 @@ async function loadChapterBlocks(
 
 export function ReaderScreen({ repo, fs, bookId, onBack, chatStore }: ReaderScreenProps) {
   const { settings } = useSettings();
-  const rs = useMemo(() => computeReaderStyles(settings), [settings]);
+  const textGrid = useTextGrid();
+  const rs = useMemo(() => computeReaderStyles(settings, textGrid), [settings, textGrid]);
   const status = useReaderStatus();
   const { registerActivity } = useReadingSession({
     bookId,

@@ -21,6 +21,7 @@ import { StoryController } from '../../lib/writer/storyController';
 import type { ActionOption, ActionPreset, DataContext, SceneContinuity, SceneType } from '../../lib/writer/types';
 import { ReaderSettingsSheet } from '../../settings/ReaderSettingsSheet';
 import { useSettings } from '../../settings/SettingsContext';
+import { useTextGrid } from '../../settings/useTextGrid';
 import { ConnectionSheet } from '../ConnectionSheet';
 import { Icon } from '../icons';
 import { useIsFocused, useNav } from '../Stack';
@@ -128,7 +129,8 @@ function estimateBodyHeight(items: StoryItem[], geom: Map<string, { y: number; h
 
 export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
   const { settings } = useSettings();
-  const rs = useMemo(() => computeReaderStyles(settings), [settings]);
+  const textGrid = useTextGrid();
+  const rs = useMemo(() => computeReaderStyles(settings, textGrid), [settings, textGrid]);
   const palette = useMemo(() => paletteFromTheme(rs.theme), [rs.theme]);
   const { api, memory, cache, noteResult } = useWriter();
   const nav = useNav();
