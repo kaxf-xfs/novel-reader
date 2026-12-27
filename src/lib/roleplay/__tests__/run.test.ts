@@ -1,7 +1,7 @@
 import { AiError } from '../../ai/client';
 import { RoleplayController, newSession, type ControllerState } from '../controller';
 import { resetStreamState } from '../engine';
-import { cleanOutput, ensureDossier, prepareContext, readRecentTail, runCards, runPremiseIdeas, runTurn, type RoleplayDeps } from '../run';
+import { cleanOutput, ensureDossier, prepareContext, readRecentTail, resetRunCaches, runCards, runPremiseIdeas, runTurn, type RoleplayDeps } from '../run';
 import { createMemoryRoleplayStore } from '../store';
 import { RoleplayError, type RoleplayTurn } from '../types';
 import { TEST_CONFIG, dossierReply, fakeFetch, kindOf, requestText, seedBook, type FakeRequest } from '../testing/fixtures';
@@ -28,6 +28,7 @@ const POS = { chapterIdx: 1, blockIdx: 3 };
 
 function setup(reply?: (req: FakeRequest) => string | { status: number } | { sse: string } | Error) {
   resetStreamState();
+  resetRunCaches();
   const b = seedBook(BOOK);
   const store = createMemoryRoleplayStore();
   const { fetch, requests } = fakeFetch(
@@ -117,9 +118,28 @@ describe('ensureDossier', () => {
     expect(res.fresh.length).toBeGreaterThan(0);
   });
 
+  it('同一个位置重立刚失败过：接下来不再每一轮都去试（不白等、不白花钱）', async () => {
+    let fail = false;
+    const { deps, scope, requests } = setup((req) => (kindOf(req) === 'dossier' ? (fail ? '立不住' : dossierReply('阿岚')) : 'x'));
+    await ensureDossier(deps, { ...scope, pos: { chapterIdx: 0, blockIdx: 2 }, who: { name: '阿岚' }, focus: null });
+    fail = true;
+    const later = { chapterIdx: 2, blockIdx: 2 };
+    for (let i = 0; i < 3; i++) await ensureDossier(deps, { ...scope, pos: later, who: { name: '阿岚' }, focus: null });
+    expect(requests.filter((r) => kindOf(r) === 'dossier')).toHaveLength(2);
+  });
+
+  it('小传没过期时，「之后新读到的」同一个位置只扫一次原文', async () => {
+    const { deps, scope, b } = setup();
+    await ensureDossier(deps, { ...scope, who: { name: '阿岚' }, focus: null });
+    await ensureDossier(deps, { ...scope, who: { name: '阿岚' }, focus: null });
+    b.readChapters.length = 0;
+    await ensureDossier(deps, { ...scope, who: { name: '阿岚' }, focus: null });
+    expect(b.readChapters).toEqual([]);
+  });
+
   it('模型写出来的东西立不住：没有旧的可用就报错', async () => {
     const { deps, scope } = setup(() => '我不能写这个。');
-    await expect(ensureDossier(deps, { ...scope, who: { name: '阿岚' }, focus: null })).rejects.toMatchObject({ kind: 'bad-response' });
+    await expect(ensureDossier(deps, { ...scope, who: { name: '阿岚' }, focus: null })).rejects.toMatchObject({ kind: 'dossier-failed' });
   });
 });
 
@@ -191,9 +211,11 @@ describe('一整轮（端到端防剧透）', () => {
     expect(await runCards(two.deps, { ctx: ctx2, turns: [] })).toEqual({ cards: [], summary: '' });
   });
 
-  it('模型什么都没写：报错，不存一轮空的', async () => {
+  it('模型什么都没写：报「没写出东西」（让人再试一次，而不是去设置）', async () => {
     const { deps, scope } = setup((req) => (kindOf(req) === 'dossier' ? dossierReply('阿岚') : '   '));
-    await expect(runTurn(deps, { ...scope, session: { mode: 'chat', quality: 'fast' }, turns: [userTurn('在吗')], onDelta: () => undefined })).rejects.toBeInstanceOf(AiError);
+    const run = runTurn(deps, { ...scope, session: { mode: 'chat', quality: 'fast' }, turns: [userTurn('在吗')], onDelta: () => undefined });
+    await expect(run).rejects.toBeInstanceOf(RoleplayError);
+    await expect(run).rejects.toMatchObject({ kind: 'empty' });
   });
 
   it('cleanOutput：去掉开头自加的标题和末尾的「未完待续」', () => {
@@ -311,19 +333,88 @@ describe('RoleplayController', () => {
   });
 
   it('停止：这一轮标成停下了，可以重试', async () => {
-    let release: (() => void) | null = null;
-    const { c, states } = controller('chat', (req) => {
+    let release: (v: Error) => void = () => undefined;
+    const { c, states, idle } = controller('chat', ((req: FakeRequest) => {
       if (kindOf(req) === 'dossier') return dossierReply('阿岚');
-      return new Error('aborted');
-    });
+      return new Promise<Error>((resolve) => (release = resolve));
+    }) as never);
     c.send('在吗');
-    for (let i = 0; i < 100 && !states.some((s) => s.stage?.kind === 'thinking'); i++) await new Promise((r) => setTimeout(r, 5));
+    for (let i = 0; i < 200 && !states.some((s) => s.stage?.kind === 'thinking'); i++) await new Promise((r) => setTimeout(r, 5));
+    expect(c.getState().busy).toBe(true);
     c.stop();
-    for (let i = 0; i < 100 && c.getState().busy; i++) await new Promise((r) => setTimeout(r, 5));
-    void release;
-    const last = c.getState().session.turns[1];
-    expect(['stopped', 'error']).toContain(last.status);
+    release(new Error('aborted'));
+    await idle();
+    expect(c.getState().session.turns[1].status).toBe('stopped');
     expect(c.retry()).toBe(true);
+    release(new Error('aborted'));
+  });
+
+  it('换一个写法没换成：原来写成的那一轮还在，并告诉读者为什么', async () => {
+    let fail = false;
+    const { c, idle, store } = controller('chat', (req) => (kindOf(req) === 'dossier' ? dossierReply('阿岚') : fail ? { status: 402 } : '第一版'));
+    c.send('在吗');
+    await idle();
+    fail = true;
+    expect(c.regenerate()).toBe(true);
+    await idle();
+    const last = c.getState().session.turns[1];
+    expect(last).toMatchObject({ text: '第一版', status: 'done' });
+    expect(c.getState().notice).toContain('余额不足');
+    expect((await store.loadSession('book-1', c.getState().session.id))?.turns[1].text).toBe('第一版');
+  });
+
+  it('只剩读者那句话（还没出字就被杀掉）：重试是补写这一轮，不再追加一句，由头还是由头', async () => {
+    const s = setup();
+    const session = newSession({ bookId: 'book-1', mode: 'story', target: { name: '阿岚' }, persona: { kind: 'book', name: '石九' }, quality: 'fast' });
+    session.turns = [userTurn('夜里，帐中', 'premise')];
+    const c = new RoleplayController({ getDeps: () => s.deps, book: s.b.book, chapters: s.b.chapters, getPos: () => POS, flushMs: 0 }, session);
+    expect(c.retry()).toBe(true);
+    for (let i = 0; i < 300 && (c.getState().busy || c.getState().cardsBusy || c.getState().session.turns.length < 2); i++) await new Promise((r) => setTimeout(r, 5));
+    const turns = c.getState().session.turns;
+    expect(turns.map((t) => t.kind)).toEqual(['premise', 'prose']);
+    const write = s.requests.find((r) => kindOf(r) === 'write') as FakeRequest;
+    expect(requestText(write)).toContain('由头：夜里，帐中');
+  });
+
+  it('出卡的时候点了重写：旧的出卡作废，不会把上一版的卡贴到新写的正文上', async () => {
+    let releaseCards: (v: string) => void = () => undefined;
+    let n = 0;
+    let cardCalls = 0;
+    const { c, states } = controller('story', ((req: FakeRequest) => {
+      const k = kindOf(req);
+      if (k === 'dossier') return dossierReply('阿岚');
+      if (k === 'cards') {
+        cardCalls += 1;
+        if (cardCalls === 1) return new Promise<string>((resolve) => (releaseCards = resolve));
+        return '{"cards":[{"title":"新卡","desc":"新"}],"summary":"新梗概"}';
+      }
+      return `第${(n += 1)}版正文`;
+    }) as never);
+    c.send('夜里');
+    for (let i = 0; i < 300 && !c.getState().cardsBusy; i++) await new Promise((r) => setTimeout(r, 5));
+    expect(c.getState().cardsBusy).toBe(true);
+    expect(c.regenerate()).toBe(true);
+    releaseCards('{"cards":[{"title":"旧卡","desc":"旧"}],"summary":"旧梗概"}');
+    for (let i = 0; i < 300 && (c.getState().busy || c.getState().cardsBusy || !c.getState().session.turns[1].cards); i++) await new Promise((r) => setTimeout(r, 5));
+    const last = c.getState().session.turns[1];
+    expect(last.text).toBe('第2版正文');
+    expect(last.cards?.map((x) => x.title)).toEqual(['新卡']);
+    expect(last.summary).toBe('新梗概');
+    expect(states[states.length - 1]).toMatchObject({ busy: false, cardsBusy: false, stage: null });
+  });
+
+  it('出卡的时候点了停止：卡记成没出成，可以重出', async () => {
+    const { c } = controller('story', ((req: FakeRequest) => {
+      const k = kindOf(req);
+      if (k === 'dossier') return dossierReply('阿岚');
+      if (k === 'cards') return new Promise<string>(() => undefined);
+      return '正文';
+    }) as never);
+    c.send('夜里');
+    for (let i = 0; i < 300 && !c.getState().cardsBusy; i++) await new Promise((r) => setTimeout(r, 5));
+    c.stop();
+    expect(c.getState()).toMatchObject({ cardsBusy: false, stage: null });
+    expect(c.getState().session.turns[1]).toMatchObject({ status: 'done', cardsFailed: true });
   });
 
   it('行动卡没出成：标记下来，可以单独重出', async () => {

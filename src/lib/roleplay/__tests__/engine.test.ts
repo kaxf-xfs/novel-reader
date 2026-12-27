@@ -1,4 +1,3 @@
-import { AiError } from '../../ai/client';
 import { FINE_MODEL, complete, generate, isStreamBroken, resetStreamState, resolveModel, withExtraBody } from '../engine';
 import { TEST_CONFIG, fakeFetch } from '../testing/fixtures';
 
@@ -97,12 +96,32 @@ describe('generate（流式不通就退回整段）', () => {
     expect(requests).toHaveLength(2);
   });
 
-  it('流走完了却没有正文：退回整段再要', async () => {
+  it('流是通的、只是模型没写出正文：不重发（重发要再花一遍钱），也不记成「流式不通」', async () => {
     const empty = 'data: {"choices":[{"delta":{"content":null,"reasoning_content":"想"}}]}\n\ndata: [DONE]\n';
     const { fetch, requests } = fakeFetch((req) => (req.body.stream ? { sse: empty } : '好'));
     const res = await generate({ model, messages, fetchStream: fetch, fetchPlain: fetch, onDelta: () => undefined });
-    expect(res).toMatchObject({ content: '好', streamed: false });
-    expect(requests).toHaveLength(2);
+    expect(res).toMatchObject({ content: '', streamed: true });
+    expect(requests).toHaveLength(1);
+    expect(isStreamBroken()).toBe(false);
+  });
+
+  it('断网（流式和整段都失败）不记成「流式不通」：网好了照常走流式', async () => {
+    let online = false;
+    const { fetch, requests } = fakeFetch(() => (online ? '好了' : new Error('offline')));
+    await expect(generate({ model, messages, fetchStream: fetch, fetchPlain: fetch, onDelta: () => undefined })).rejects.toMatchObject({ kind: 'network' });
+    expect(isStreamBroken()).toBe(false);
+    online = true;
+    const res = await generate({ model, messages, fetchStream: fetch, fetchPlain: fetch, onDelta: () => undefined });
+    expect(res.streamed).toBe(true);
+    expect(requests.map((r) => r.body.stream)).toEqual([true, false, true]);
+  });
+
+  it('「流式不通」的记号只认当时那个服务地址，过一阵自动失效', async () => {
+    const { fetch } = fakeFetch((req) => (req.body.stream ? { sse: '<html>' } : '整段'));
+    await generate({ model, messages, fetchStream: fetch, fetchPlain: fetch, onDelta: () => undefined });
+    expect(isStreamBroken(TEST_CONFIG.baseUrl)).toBe(true);
+    expect(isStreamBroken('https://other.example.com')).toBe(false);
+    expect(isStreamBroken(TEST_CONFIG.baseUrl, Date.now() + 11 * 60_000)).toBe(false);
   });
 
   it('Key 不对、余额不足这类不重试，原样报', async () => {
@@ -118,7 +137,7 @@ describe('generate（流式不通就退回整段）', () => {
       ctrl.abort();
       return new Error('aborted');
     });
-    await expect(generate({ model, messages, fetchStream: fetch, fetchPlain: fetch, signal: ctrl.signal, onDelta: () => undefined })).rejects.toBeInstanceOf(AiError);
+    await expect(generate({ model, messages, fetchStream: fetch, fetchPlain: fetch, signal: ctrl.signal, onDelta: () => undefined })).rejects.toMatchObject({ kind: 'cancelled' });
     expect(requests).toHaveLength(1);
   });
 

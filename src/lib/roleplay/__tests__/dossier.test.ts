@@ -55,6 +55,11 @@ describe('verifyQuotes（原话逐句核对）', () => {
     expect(verifyQuotes('“你来做什么？”\n- 「别碰我。」\n“这句话书里没有。”\n“你来做什么？”\n啊', src)).toEqual(['你来做什么？', '别碰我。']);
     expect(verifyQuotes(undefined, src)).toEqual([]);
   });
+
+  it('一段一段地比，不跨段拼；太短的不算', () => {
+    const src = '他转身走了。\n“你来做什么？”她问。\n“嗯。”';
+    expect(verifyQuotes('走了。“你来做什么？\n嗯。\n你来做什么？', src)).toEqual(['你来做什么？']);
+  });
 });
 
 describe('assembleDossier', () => {
@@ -101,6 +106,14 @@ describe('isDossierStale / upsertDossier', () => {
     expect(isDossierStale(d, { chapterIdx: 1, blockIdx: 9 }, [small])).toBe(false);
     expect(isDossierStale(d, { chapterIdx: 3, blockIdx: 0 }, [small])).toBe(true);
     expect(isDossierStale(d, { chapterIdx: 1, blockIdx: 9 }, [{ ...runs[0], text: '长'.repeat(2400) }])).toBe(true);
+  });
+
+  it('读者回翻：新立的那一版比旧版都早，也一定留得下来（不然每一轮都要重立）', () => {
+    let list: Dossier[] = [];
+    for (const c of [4, 7, 10]) list = upsertDossier(list, make({ chapterIdx: c, blockIdx: 0 }));
+    list = upsertDossier(list, make({ chapterIdx: 2, blockIdx: 0 }));
+    expect(list.map((d) => d.at.chapterIdx)).toEqual([2, 7, 10]);
+    expect(pickDossier(list, '阿岚', '石九', { chapterIdx: 2, blockIdx: 0 })?.at.chapterIdx).toBe(2);
   });
 
   it('同一个人同一侧重最多留最近三版；同一位置的旧版被替换；别人的不动', () => {

@@ -105,6 +105,33 @@ describe('存档的存取', () => {
     expect(await store.loadSession('b1', 's0')).toBeNull();
   });
 
+  it('列表这次没读成（磁盘出错）：不拿空列表去覆盖，别的存档还列得出来', async () => {
+    const files = new Map<string, string>();
+    let failIndexRead = false;
+    const store = createGatewayRoleplayStore((fileName) => ({
+      async read() {
+        if (failIndexRead && fileName.startsWith('rp-index-')) throw new Error('disk');
+        if (failIndexRead && fileName.startsWith('rp-dossier-')) throw new Error('disk');
+        return files.get(fileName) ?? null;
+      },
+      async write(json: string) {
+        files.set(fileName, json);
+      },
+    }));
+    await store.saveSession(session('s1', { updatedAt: 1 }));
+    await store.saveSession(session('s2', { updatedAt: 2 }));
+    await store.putDossier('b1', dossier('阿岚', 1));
+    failIndexRead = true;
+    await store.saveSession(session('s3', { updatedAt: 3 }));
+    await store.putDossier('b1', dossier('石九', 1));
+    failIndexRead = false;
+    expect((await store.listSessions('b1')).map((m) => m.id).sort()).toEqual(['s1', 's2']);
+    expect((await store.loadSession('b1', 's3'))?.id).toBe('s3'); // 这一档本身存下了
+    expect((await store.loadDossiers('b1')).map((d) => d.name)).toEqual(['阿岚']);
+    await store.saveSession(session('s3', { updatedAt: 4 }));
+    expect((await store.listSessions('b1')).map((m) => m.id)).toEqual(['s3', 's2', 's1']);
+  });
+
   it('文件名只留安全字符；读写出错不抛', async () => {
     expect(indexFileName('a/b:c')).toBe('rp-index-a_b_c.json');
     expect(sessionFileName('b 1', 's#1')).toBe('rp-s-b_1-s_1.json');

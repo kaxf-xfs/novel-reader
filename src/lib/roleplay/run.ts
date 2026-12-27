@@ -44,7 +44,7 @@ export const DOSSIER_QUALITY: RoleplayQuality = 'fine';
 
 /** 「读到这里」带多少字的原文。 */
 const RECENT_TAIL_CHARS = 2400;
-const FRESH_BUDGET_CHARS = 3000;
+const FRESH_BUDGET_CHARS = 3600;
 
 export interface EnsureDossierParams extends BookScope {
   who: NameSet;
@@ -72,14 +72,27 @@ export interface EnsuredDossier {
 export async function ensureDossier(deps: RoleplayDeps, p: EnsureDossierParams): Promise<EnsuredDossier> {
   const { book, chapters, pos, who, signal } = p;
   const focusName = p.focus?.name ?? '';
+  const now = deps.now ?? Date.now;
   const list = await deps.store.loadDossiers(book.id);
   const current = pickDossier(list, who.name, focusName, pos);
+  const posKey = `${book.id}|${who.name}|${focusName}|${pos.chapterIdx}:${pos.blockIdx}`;
   let fresh: PassageRun[] = [];
   if (current) {
-    fresh = (
-      await scanCharacterRuns(deps, { book, chapters, pos, target: who, focus: p.focus, after: current.at, budgetMs: p.scanBudgetMs, signal })
-    ).runs;
+    // 「立传之后新读到的」同一个位置只扫一次：不然每说一句话都要把中间的章节重读一遍。
+    const freshKey = `${posKey}|${current.at.chapterIdx}:${current.at.blockIdx}`;
+    const cached = freshCache.get(freshKey);
+    if (cached) {
+      fresh = cached;
+    } else {
+      fresh = (
+        await scanCharacterRuns(deps, { book, chapters, pos, target: who, focus: p.focus, after: current.at, budgetMs: p.scanBudgetMs, signal })
+      ).runs;
+      if (!signal?.aborted) remember(freshCache, freshKey, fresh);
+    }
     if (!isDossierStale(current, pos, fresh)) return { dossier: current, fresh, built: false };
+    // 这个位置刚重立失败过：先用旧的，隔一阵再试，不让每一轮都白等一分钟、白花一次钱。
+    const failedAt = rebuildFailed.get(posKey);
+    if (failedAt !== undefined && now() - failedAt < REBUILD_RETRY_MS) return { dossier: current, fresh, built: false };
   }
 
   p.onStage?.({ kind: 'dossier', who: who.name, step: 'scan' });
@@ -89,7 +102,12 @@ export async function ensureDossier(deps: RoleplayDeps, p: EnsureDossierParams):
     if (current) return { dossier: current, fresh, built: false };
     throw new RoleplayError('not-found', `读过的部分里还没有写到${who.name}`);
   }
-  const runs = chooseExcerpts(scan.runs, DOSSIER_SOURCE_BUDGET);
+  let runs = chooseExcerpts(scan.runs, DOSSIER_SOURCE_BUDGET);
+  if (runs.length === 0) {
+    // 唯一的一段比预算还长（极少见的超长段落）：截开头一截，总比空着手去立传强。
+    const first = scan.runs[0];
+    runs = [{ ...first, text: first.text.slice(0, DOSSIER_SOURCE_BUDGET) }];
+  }
 
   p.onStage?.({ kind: 'dossier', who: who.name, step: 'write' });
   const model = resolveModel(deps.config, DOSSIER_QUALITY, 'dossier');
@@ -114,16 +132,42 @@ export async function ensureDossier(deps: RoleplayDeps, p: EnsureDossierParams):
       runs,
       partial: scan.truncated,
       model: model.config.model,
-      now: (deps.now ?? Date.now)(),
+      now: now(),
     });
-    if (!built) throw new AiError('bad-response', '人物小传没有写成');
+    if (!built) throw new RoleplayError('dossier-failed', `${who.name}的小传没有立成`);
     await deps.store.putDossier(book.id, built);
+    rebuildFailed.delete(posKey);
     return { dossier: built, fresh: [], built: true };
   } catch (e) {
     const cancelled = signal?.aborted || (e instanceof AiError && e.kind === 'cancelled');
-    if (current && !cancelled) return { dossier: current, fresh, built: false };
+    if (current && !cancelled) {
+      remember(rebuildFailed, posKey, now());
+      return { dossier: current, fresh, built: false };
+    }
     throw e;
   }
+}
+
+/** 重立失败后隔多久再试。 */
+const REBUILD_RETRY_MS = 10 * 60_000;
+const CACHE_MAX = 24;
+const freshCache = new Map<string, PassageRun[]>();
+const rebuildFailed = new Map<string, number>();
+
+function remember<V>(map: Map<string, V>, key: string, value: V): void {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > CACHE_MAX) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+/** 清掉进程内的小缓存（测试用）。 */
+export function resetRunCaches(): void {
+  freshCache.clear();
+  rebuildFailed.clear();
 }
 
 /** 读者眼下正读着的地方：当前章读过的最后一截原文。 */
@@ -166,7 +210,6 @@ export async function prepareContext(deps: RoleplayDeps, p: PrepareParams): Prom
       }).catch((e: unknown) => {
         // 他的小传立不成不挡路（对方的小传里本来就写了两人的关系）；但取消、Key 不对这类要照常报。
         if (e instanceof RoleplayError) return null;
-        if (e instanceof AiError && e.kind === 'bad-response') return null;
         throw e;
       })
     : Promise.resolve(null);
@@ -232,7 +275,7 @@ export async function runTurn(deps: RoleplayDeps, p: RunTurnParams): Promise<Run
     },
   });
   const text = cleanOutput(res.content);
-  if (!text) throw new AiError('bad-response', '这一轮没有写出内容');
+  if (!text) throw new RoleplayError('empty', '这一轮没有写出内容');
   return { text, cutOff: res.finishReason === 'length', whole: !res.streamed, ctx };
 }
 

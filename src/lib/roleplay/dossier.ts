@@ -153,16 +153,18 @@ function cleanQuoteLine(line: string): string {
  * 「原话」逐句核对：这句话（去掉空白后）必须在原文里原样出现过，否则丢掉。
  * 返回核对通过的句子（去重，保持顺序）。纯函数。
  */
-export function verifyQuotes(section: string | undefined, sourceText: string): string[] {
+export function verifyQuotes(section: string | undefined, sourceText: string | string[]): string[] {
   if (!section) return [];
-  const source = squash(sourceText);
+  // 一小段一小段地比，不跨段：前一段的末尾接后一段的开头拼出来的句子不算数。
+  const sources = (Array.isArray(sourceText) ? sourceText : [sourceText]).flatMap((s) => s.split(/\r?\n/)).map(squash);
   const out: string[] = [];
   const seen = new Set<string>();
   for (const line of section.split(/\r?\n/)) {
     const q = cleanQuoteLine(line);
     const key = squash(q);
-    if (key.length < 2 || seen.has(key)) continue;
-    if (!source.includes(key)) continue;
+    // 太短的（「嗯。」）到处都是，核对不出什么。
+    if (key.length < 4 || seen.has(key)) continue;
+    if (!sources.some((s) => s.includes(key))) continue;
     seen.add(key);
     out.push(q);
   }
@@ -231,7 +233,10 @@ const KEEP_VERSIONS = 3;
 export function upsertDossier(list: Dossier[], d: Dossier): Dossier[] {
   const same = list.filter((x) => x.name === d.name && x.focus === d.focus && comparePos(x.at, d.at) !== 0);
   const others = list.filter((x) => !(x.name === d.name && x.focus === d.focus));
-  const kept = [...same, d].sort((a, b) => comparePos(a.at, b.at)).slice(-KEEP_VERSIONS);
+  // 刚立的这一版一定留下（读者回翻时它比旧版都早，按位置裁会把它当场裁掉，然后每一轮都重立）；
+  // 其余的留位置最靠后的几版。
+  const older = same.sort((a, b) => comparePos(a.at, b.at)).slice(-(KEEP_VERSIONS - 1));
+  const kept = [...older, d].sort((a, b) => comparePos(a.at, b.at));
   return [...others, ...kept];
 }
 

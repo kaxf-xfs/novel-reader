@@ -124,11 +124,34 @@ describe('storyMessages', () => {
     ];
     const msgs = storyMessages(ctx, turns);
     expect(msgs.map((m) => m.role)).toEqual(['system', 'user', 'assistant', 'user', 'system']);
-    expect(msgs[1].content).toContain('【这篇番外前面的经过】\n由头：夜里，帐中\n写成的那一段：第一段的梗概');
-    expect(msgs[1].content).toContain('下一步：换到河边');
+    expect(msgs[1].content).toBe('【这篇番外前面的经过】\n由头：夜里，帐中\n写成的那一段：第一段的梗概\n\n下一步：换到河边');
     expect(msgs[1].content).not.toContain('第一段正文');
     expect(msgs[2].content).toBe('第二段正文');
     expect(msgs[3].content).toBe('下一步：天亮了');
+  });
+
+  it('第二段：由头只出现一次（它是上一段的那句话，不再算进「前面的经过」）', () => {
+    const msgs = storyMessages(ctx, [
+      turn('user', '夜里，帐中', { kind: 'premise' }),
+      turn('assistant', '第一段正文', { kind: 'prose', summary: '梗概' }),
+      turn('user', '换到河边', { kind: 'card' }),
+    ]);
+    expect(msgs[1].content).toBe('由头：夜里，帐中');
+    expect(msgs[2].content).toBe('第一段正文');
+  });
+
+  it('上一段没写成（被停下）：不带那半截，接着更早的那一段写', () => {
+    const msgs = storyMessages(ctx, [
+      turn('user', '夜里，帐中', { kind: 'premise' }),
+      turn('assistant', '第一段正文', { kind: 'prose' }),
+      turn('user', '换到河边', { kind: 'card' }),
+      turn('assistant', '半截', { kind: 'prose', status: 'stopped' }),
+      turn('user', '还是回帐里', { kind: 'custom' }),
+    ]);
+    expect(msgs.map((m) => m.role)).toEqual(['system', 'user', 'assistant', 'user', 'system']);
+    expect(msgs[2].content).toBe('第一段正文');
+    expect(msgs.map((m) => m.content).join('\n')).not.toContain('半截');
+    expect(msgs[3].content).toBe('下一步：还是回帐里');
   });
 
   it('storySystem：两条硬线 + 不替读者收场', () => {

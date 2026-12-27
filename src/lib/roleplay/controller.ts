@@ -6,13 +6,16 @@
  *（番外）出行动卡。出错、被停下的那一轮留着已经写出来的字，可以重来。
  *
  * 每一轮在发出时记下读者读到的位置（pos）；这一轮里立传、取原文都以它为界。
+ *
+ * 写正文和出卡是两件各自能取消的事：出卡的时候读者又发了一轮 / 点了重写，先把出卡停掉；
+ * 晚回来的出卡结果要核对「还是不是给这一段出的」才落下，不然会把旧卡贴到新写的正文上。
  */
 
 import { AiError } from '../ai/client';
 import { aiErrorNeedsSettings, aiErrorText } from '../ai/errorText';
 import type { BookRecord, ChapterRecord } from '../import/repository';
 import type { NameSet } from './passages';
-import type { ReadPos } from './position';
+import { clampPos, type ReadPos } from './position';
 import { cardToStep, type PromptContext } from './prompts';
 import { prepareContext, runCards, runTurn, type RoleplayDeps } from './run';
 import { newRoleplayId } from './store';
@@ -41,13 +44,26 @@ export interface ControllerState {
   cardsBusy: boolean;
   /** 这一轮收不到逐字输出，正在等整段。 */
   waitingWhole: boolean;
+  /**
+   * 「换一个写法」没成、原来那一轮已经放回去了：给读者看的一句话（为什么没成）。
+   * 下一次发出任何一轮时清掉。
+   */
+  notice: string | null;
 }
 
 /** 入戏自己的出错文案；模型侧的错误仍然只走 errorText.ts。 */
 export function roleplayErrorText(e: unknown): string {
   if (e instanceof RoleplayError) {
-    if (e.kind === 'not-found') return `${e.message}。往后读到这个人出场，再来找 TA。`;
-    return '还没有读到正文，先读一点再来。';
+    switch (e.kind) {
+      case 'not-found':
+        return `${e.message}。往后读到这个人出场，再来找 TA。`;
+      case 'empty':
+        return '这一轮没有写出东西，再试一次看看。';
+      case 'dossier-failed':
+        return `${e.message}，再试一次看看。`;
+      default:
+        return '还没有读到正文，先读一点再来。';
+    }
   }
   return aiErrorText(e);
 }
@@ -55,7 +71,12 @@ export function roleplayErrorText(e: unknown): string {
 export class RoleplayController {
   private state: ControllerState;
   private listeners = new Set<(s: ControllerState) => void>();
-  private abort: AbortController | null = null;
+  private turnAbort: AbortController | null = null;
+  private cardsAbort: AbortController | null = null;
+  /** 出卡的世代号：每开一次出卡、每发出一轮都加一；晚回来的结果对不上号就作废。 */
+  private cardsGen = 0;
+  /** 正在给哪一轮出卡。 */
+  private cardsFor: string | null = null;
   private running = false;
   private disposed = false;
   /** 最近一轮备好的底子：出卡时接着用，不用再备一次。 */
@@ -65,7 +86,7 @@ export class RoleplayController {
     private readonly env: ControllerEnv,
     session: RoleplaySession,
   ) {
-    this.state = { session, busy: false, stage: null, cardsBusy: false, waitingWhole: false };
+    this.state = { session, busy: false, stage: null, cardsBusy: false, waitingWhole: false, notice: null };
   }
 
   getState(): ControllerState {
@@ -82,14 +103,20 @@ export class RoleplayController {
   /** 离开这个存档：停掉在途的请求，之后不再通知。 */
   dispose(): void {
     this.disposed = true;
-    this.abort?.abort();
+    this.stop();
     this.listeners.clear();
   }
 
   private set(patch: Partial<ControllerState>): void {
     this.state = { ...this.state, ...patch };
     if (this.disposed) return;
-    for (const fn of this.listeners) fn(this.state);
+    for (const fn of [...this.listeners]) {
+      try {
+        fn(this.state);
+      } catch {
+        // 界面那头抛了也不能把状态机卡死。
+      }
+    }
   }
 
   private get turns(): RoleplayTurn[] {
@@ -105,11 +132,28 @@ export class RoleplayController {
   }
 
   private persist(): void {
-    void this.env.getDeps().store.saveSession(this.state.session);
+    try {
+      void this.env.getDeps().store.saveSession(this.state.session);
+    } catch {
+      // 存不了不挡路。
+    }
   }
 
   private get target(): NameSet {
     return { name: this.state.session.target, aliases: this.state.session.targetAliases };
+  }
+
+  private pos(): ReadPos {
+    return clampPos(this.env.getPos(), this.env.chapters.length);
+  }
+
+  /** 读者又动了：在途的出卡作废。 */
+  private cancelCards(): void {
+    this.cardsGen += 1;
+    this.cardsAbort?.abort();
+    this.cardsAbort = null;
+    this.cardsFor = null;
+    if (this.state.cardsBusy) this.set({ cardsBusy: false, ...(this.state.stage?.kind === 'cards' ? { stage: null } : {}) });
   }
 
   // ── 读者的动作 ──────────────────────────────────────────────────────────
@@ -137,42 +181,65 @@ export class RoleplayController {
     return this.push(edited?.trim() ? 'custom' : 'card', text);
   }
 
-  private push(kind: TurnKind, text: string): boolean {
-    const now = (this.env.now ?? Date.now)();
-    const pos = this.env.getPos();
-    const mode = this.state.session.mode;
-    const user: RoleplayTurn = { id: newRoleplayId('u', now), role: 'user', kind, text, status: 'done', createdAt: now, pos };
-    const answer: RoleplayTurn = {
-      id: newRoleplayId('a', now), role: 'assistant', kind: mode === 'chat' ? 'reply' : 'prose', text: '', status: 'streaming', createdAt: now, pos,
+  private answerTurn(pos: ReadPos, now: number): RoleplayTurn {
+    return {
+      id: newRoleplayId('a', now),
+      role: 'assistant',
+      kind: this.state.session.mode === 'chat' ? 'reply' : 'prose',
+      text: '',
+      status: 'streaming',
+      createdAt: now,
+      pos,
     };
+  }
+
+  private push(kind: TurnKind, text: string): boolean {
+    this.cancelCards();
+    const now = (this.env.now ?? Date.now)();
+    const pos = this.pos();
+    const user: RoleplayTurn = { id: newRoleplayId('u', now), role: 'user', kind, text, status: 'done', createdAt: now, pos };
+    const answer = this.answerTurn(pos, now);
     this.setTurns([...this.turns, user, answer]);
     this.persist(); // 读者的话先落盘：中途被杀，重开也知道说过什么
-    void this.execute(answer.id);
+    void this.execute(answer.id, null);
     return true;
   }
 
-  /** 最后一轮没写成（出错 / 被停下）：用同一句话再写一次。 */
+  /**
+   * 最后一轮没写成：用同一句话再写一次。
+   * 没写成有三种样子：出错、被停下、或者干脆只剩读者那句话（还没出字就被停下 / App 被杀，
+   * 空的占位没有存下来）——第三种在这里补一个占位接着写，不再追加一句读者的话。
+   */
   retry(): boolean {
     const last = this.turns[this.turns.length - 1];
-    if (this.running || !last || last.role !== 'assistant' || (last.status !== 'error' && last.status !== 'stopped')) return false;
-    return this.rewriteLast();
+    if (this.running || !last) return false;
+    if (last.role === 'user') {
+      this.cancelCards();
+      const now = (this.env.now ?? Date.now)();
+      const answer = this.answerTurn(this.pos(), now);
+      this.setTurns([...this.turns, answer]);
+      void this.execute(answer.id, null);
+      return true;
+    }
+    if (last.status !== 'error' && last.status !== 'stopped') return false;
+    return this.rewriteLast(false);
   }
 
-  /** 最后一轮写成了但不满意：丢掉，用同一句话换一个写法。 */
+  /** 最后一轮写成了但不满意：用同一句话换一个写法。没换成的话，原来那一轮还在。 */
   regenerate(): boolean {
     const last = this.turns[this.turns.length - 1];
     if (this.running || !last || last.role !== 'assistant' || last.status !== 'done') return false;
-    return this.rewriteLast();
+    return this.rewriteLast(true);
   }
 
-  private rewriteLast(): boolean {
+  private rewriteLast(keepOld: boolean): boolean {
     const last = this.turns[this.turns.length - 1];
     const before = this.turns[this.turns.length - 2];
     if (!before || before.role !== 'user') return false;
-    const pos = this.env.getPos();
+    this.cancelCards();
     const { errorText: _e, needsSettings: _n, summary: _s, cards: _c, cardsFailed: _f, cutOff: _o, whole: _w, ...rest } = last;
-    this.setTurns([...this.turns.slice(0, -1), { ...rest, text: '', status: 'streaming', pos }]);
-    void this.execute(last.id);
+    this.setTurns([...this.turns.slice(0, -1), { ...rest, text: '', status: 'streaming', pos: this.pos() }]);
+    void this.execute(last.id, keepOld ? last : null);
     return true;
   }
 
@@ -185,14 +252,26 @@ export class RoleplayController {
     return true;
   }
 
+  /** 停下：正在写的一轮和正在出的卡都停。 */
   stop(): void {
-    this.abort?.abort();
+    this.turnAbort?.abort();
+    const pending = this.cardsFor;
+    this.cancelCards();
+    // 出卡被读者停下：记成「没出成」，界面才有地方让他重出。
+    if (pending && !this.disposed && this.turns.some((t) => t.id === pending && !t.cards?.length)) {
+      this.patchTurn(pending, { cardsFailed: true });
+      this.persist();
+    }
   }
 
   setQuality(quality: RoleplayQuality): void {
     if (this.state.session.quality === quality) return;
     this.set({ session: { ...this.state.session, quality } });
     if (this.turns.length > 0) this.persist();
+  }
+
+  dismissNotice(): void {
+    if (this.state.notice) this.set({ notice: null });
   }
 
   // ── 生成 ────────────────────────────────────────────────────────────────
@@ -208,28 +287,41 @@ export class RoleplayController {
     };
   }
 
-  private async execute(answerId: string): Promise<void> {
+  /** @param backup 「换一个写法」时原来写成的那一轮：新的没写出一个字就失败 / 被停下，就把它放回去。 */
+  private async execute(answerId: string, backup: RoleplayTurn | null): Promise<void> {
     this.running = true;
     const ctrl = new AbortController();
-    this.abort = ctrl;
-    this.set({ busy: true, stage: null, cardsBusy: false, waitingWhole: false });
-
-    const idx = this.turns.findIndex((t) => t.id === answerId);
-    const answer = this.turns[idx];
-    const request = this.turns.slice(0, idx);
-    const session = this.state.session;
-
+    this.turnAbort = ctrl;
+    let ok = false;
     let buffered = '';
     let shown = '';
     let timer: ReturnType<typeof setTimeout> | null = null;
-    const flush = () => {
-      timer = null;
-      if (buffered === shown) return;
-      shown = buffered;
-      this.patchTurn(answerId, { text: shown });
+    const session = this.state.session;
+    /** 没写成时的收尾：有旧稿且新稿一个字没有 → 放回旧稿并说明；否则把这一轮标成停下 / 出错。 */
+    const fail = (status: 'stopped' | 'error', e?: unknown) => {
+      if (backup && !buffered.trim()) {
+        this.setTurns(this.turns.map((t) => (t.id === answerId ? backup : t)));
+        this.set({ notice: status === 'error' ? `没换成：${roleplayErrorText(e)}原来那一版还在。` : null });
+        return;
+      }
+      const change: Partial<RoleplayTurn> = { text: buffered, status };
+      if (status === 'error') {
+        change.errorText = roleplayErrorText(e);
+        change.needsSettings = aiErrorNeedsSettings(e) || undefined;
+      }
+      this.patchTurn(answerId, change);
     };
-    let ok = false;
     try {
+      this.set({ busy: true, stage: null, waitingWhole: false, notice: null });
+      const idx = this.turns.findIndex((t) => t.id === answerId);
+      const answer = this.turns[idx];
+      const request = this.turns.slice(0, idx);
+      const flush = () => {
+        timer = null;
+        if (buffered === shown) return;
+        shown = buffered;
+        this.patchTurn(answerId, { text: shown });
+      };
       const res = await runTurn(this.env.getDeps(), {
         ...this.scope(answer.pos),
         session: { mode: session.mode, scene: session.scene, quality: session.quality },
@@ -249,7 +341,7 @@ export class RoleplayController {
       });
       if (timer) clearTimeout(timer);
       if (ctrl.signal.aborted) {
-        this.patchTurn(answerId, { text: buffered, status: 'stopped' });
+        fail('stopped');
       } else {
         this.lastCtx = res.ctx;
         const change: Partial<RoleplayTurn> = { text: res.text, status: 'done' };
@@ -261,20 +353,11 @@ export class RoleplayController {
     } catch (e) {
       if (timer) clearTimeout(timer);
       const cancelled = ctrl.signal.aborted || (e instanceof AiError && e.kind === 'cancelled');
-      if (cancelled) {
-        this.patchTurn(answerId, { text: buffered, status: 'stopped' });
-      } else {
-        // 已经写出来的半截留着，读者不至于眼看着字消失。
-        this.patchTurn(answerId, {
-          text: buffered,
-          status: 'error',
-          errorText: roleplayErrorText(e),
-          needsSettings: aiErrorNeedsSettings(e) || undefined,
-        });
-      }
+      // 已经写出来的半截留着，读者不至于眼看着字消失。
+      fail(cancelled ? 'stopped' : 'error', e);
     } finally {
       this.running = false;
-      if (this.abort === ctrl) this.abort = null;
+      if (this.turnAbort === ctrl) this.turnAbort = null;
       this.set({ busy: false, stage: null, waitingWhole: false });
       this.persist();
     }
@@ -282,26 +365,40 @@ export class RoleplayController {
   }
 
   private async makeCards(answerId: string): Promise<void> {
-    const idx = this.turns.findIndex((t) => t.id === answerId);
-    if (idx < 0) return;
+    const turn = this.turns.find((t) => t.id === answerId);
+    if (!turn) return;
+    const gen = (this.cardsGen += 1);
     const ctrl = new AbortController();
-    this.abort = ctrl;
+    this.cardsAbort = ctrl;
+    this.cardsFor = answerId;
+    const text = turn.text;
+    /** 还是不是给这一段出的：没被作废、这一轮还在、正文没变。 */
+    const current = () => {
+      if (gen !== this.cardsGen || ctrl.signal.aborted) return false;
+      const now = this.turns.find((t) => t.id === answerId);
+      return !!now && now.status === 'done' && now.text === text;
+    };
     this.set({ cardsBusy: true, stage: { kind: 'cards' } });
     try {
       const deps = this.env.getDeps();
-      const ctx = this.lastCtx ?? (await prepareContext(deps, { ...this.scope(this.turns[idx].pos), signal: ctrl.signal }));
+      const ctx = this.lastCtx ?? (await prepareContext(deps, { ...this.scope(turn.pos), signal: ctrl.signal }));
       this.lastCtx = ctx;
+      const idx = this.turns.findIndex((t) => t.id === answerId);
       const res = await runCards(deps, { ctx, turns: this.turns.slice(0, idx + 1), signal: ctrl.signal });
-      if (ctrl.signal.aborted) return;
+      if (!current()) return;
       const change: Partial<RoleplayTurn> = res.cards.length ? { cards: res.cards, cardsFailed: undefined } : { cardsFailed: true };
       if (res.summary) change.summary = res.summary;
       this.patchTurn(answerId, change);
     } catch {
-      if (!ctrl.signal.aborted) this.patchTurn(answerId, { cardsFailed: true });
+      if (current()) this.patchTurn(answerId, { cardsFailed: true });
     } finally {
-      if (this.abort === ctrl) this.abort = null;
-      this.set({ cardsBusy: false, stage: null });
-      this.persist();
+      // 只收自己的尾：已经被新的一轮作废了，就别去动人家的进度。
+      if (gen === this.cardsGen) {
+        if (this.cardsAbort === ctrl) this.cardsAbort = null;
+        this.cardsFor = null;
+        this.set({ cardsBusy: false, ...(this.running ? {} : { stage: null }) });
+        this.persist();
+      }
     }
   }
 }
@@ -322,8 +419,8 @@ export function newSession(p: {
     bookId: p.bookId,
     mode: p.mode,
     target: p.target.name.trim(),
-    targetAliases: (p.target.aliases ?? []).filter((a) => a.trim().length > 0),
-    persona: p.persona,
+    targetAliases: (p.target.aliases ?? []).map((a) => a.trim()).filter((a) => a.length > 0),
+    persona: { ...p.persona, name: p.persona.name.trim() },
     quality: p.quality,
     createdAt: now,
     updatedAt: now,

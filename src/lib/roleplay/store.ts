@@ -208,14 +208,27 @@ export interface RoleplayStore {
   savePrefs(prefs: RoleplayPrefs): Promise<void>;
 }
 
-async function readJson(gateway: SettingsGateway): Promise<unknown> {
+/** 这次没读成（磁盘出错）。和「文件不存在 / 内容坏了」不是一回事：没读成就不能拿空的去覆盖。 */
+const READ_FAILED = Symbol('read-failed');
+
+async function readJsonStrict(gateway: SettingsGateway): Promise<unknown> {
+  let raw: string | null;
   try {
-    const raw = await gateway.read();
-    if (!raw) return null;
+    raw = await gateway.read();
+  } catch {
+    return READ_FAILED;
+  }
+  if (!raw) return null;
+  try {
     return JSON.parse(raw) as unknown;
   } catch {
-    return null;
+    return null; // 内容坏了：救不回来，当作没有。
   }
+}
+
+async function readJson(gateway: SettingsGateway): Promise<unknown> {
+  const v = await readJsonStrict(gateway);
+  return v === READ_FAILED ? null : v;
 }
 
 async function writeJson(gateway: SettingsGateway, value: unknown): Promise<void> {
@@ -248,7 +261,10 @@ export function createGatewayRoleplayStore(gatewayFor: (fileName: string) => Set
         const turns = sanitizeTurns(session.turns).filter((t) => !(t.role === 'assistant' && !t.text && t.status !== 'error'));
         const clean: RoleplaySession = { ...session, turns };
         await writeJson(gatewayFor(sessionFileName(session.bookId, session.id)), clean);
-        const index = (await readIndex(session.bookId)).filter((m) => m.id !== session.id);
+        // 列表这次没读成：不动它（拿空列表覆盖会让别的存档再也列不出来），下次保存再补。
+        const rawIndex = await readJsonStrict(gatewayFor(indexFileName(session.bookId)));
+        if (rawIndex === READ_FAILED) return;
+        const index = sanitizeIndex(rawIndex).filter((m) => m.id !== session.id);
         const next = [metaOf(clean), ...index].sort((a, b) => b.updatedAt - a.updatedAt);
         for (const dropped of next.slice(MAX_SESSIONS)) {
           await writeJson(gatewayFor(sessionFileName(session.bookId, dropped.id)), null);
@@ -258,9 +274,10 @@ export function createGatewayRoleplayStore(gatewayFor: (fileName: string) => Set
     },
     deleteSession(bookId, sessionId) {
       return enqueue(bookId, async () => {
-        const index = (await readIndex(bookId)).filter((m) => m.id !== sessionId);
-        await writeJson(gatewayFor(indexFileName(bookId)), index);
         await writeJson(gatewayFor(sessionFileName(bookId, sessionId)), null);
+        const rawIndex = await readJsonStrict(gatewayFor(indexFileName(bookId)));
+        if (rawIndex === READ_FAILED) return;
+        await writeJson(gatewayFor(indexFileName(bookId)), sanitizeIndex(rawIndex).filter((m) => m.id !== sessionId));
       });
     },
     async loadDossiers(bookId) {
@@ -268,8 +285,10 @@ export function createGatewayRoleplayStore(gatewayFor: (fileName: string) => Set
     },
     putDossier(bookId, dossier) {
       return enqueue(`dossier:${bookId}`, async () => {
-        const list = sanitizeDossiers(await readJson(gatewayFor(dossierFileName(bookId))));
-        await writeJson(gatewayFor(dossierFileName(bookId)), upsertDossier(list, dossier));
+        // 没读成就不写：宁可这一份下次重立，也不把这本书别的小传盖掉。
+        const raw = await readJsonStrict(gatewayFor(dossierFileName(bookId)));
+        if (raw === READ_FAILED) return;
+        await writeJson(gatewayFor(dossierFileName(bookId)), upsertDossier(sanitizeDossiers(raw), dossier));
       });
     },
     async loadPrefs() {

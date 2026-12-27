@@ -84,13 +84,18 @@ export function withExtraBody(fetchImpl: typeof fetch, extra: Record<string, unk
   return wrapped as typeof fetch;
 }
 
-/** 这次运行里流式是不是已经失败过（失败过就直接走整段）。 */
-let streamBroken = false;
+/**
+ * 「这台设备收不到流式」的记号：记在哪个服务地址上、到什么时候为止。
+ * 只有「流式失败、紧接着整段却成功了」才记（断网那种两边都失败的不算），过一阵自动失效再试一次流式。
+ */
+let brokenFor: { baseUrl: string; until: number } | null = null;
+const BROKEN_TTL_MS = 10 * 60_000;
 export function resetStreamState(): void {
-  streamBroken = false;
+  brokenFor = null;
 }
-export function isStreamBroken(): boolean {
-  return streamBroken;
+export function isStreamBroken(baseUrl?: string, now: number = Date.now()): boolean {
+  if (!brokenFor || now > brokenFor.until) return false;
+  return baseUrl === undefined || brokenFor.baseUrl === baseUrl;
 }
 
 export interface GenerateParams {
@@ -135,14 +140,22 @@ async function generateWhole(p: GenerateParams): Promise<GenerateResult> {
   return { ...res, streamed: false };
 }
 
+/** 网络错误来得这么快，才像是「根本收不了流」；拖了很久才断，是连接中途掉了，不替读者重发一遍。 */
+const FAST_FAIL_MS = 20_000;
+
 /**
  * 流式生成；流式不通就退回整段。
- * 「不通」= 一个正文字都没收到就报了 无法识别 / 网络错误 / 超时。已经出了字再断，照常报错
- *（由上层决定留不留半截）。用户点停止、Key 不对、余额不足这些不重试。
+ *
+ * 「不通」= 一个正文字都没收到，就报了「无法识别」、空闲超时，或者刚发出去就网络错误。这时用普通请求
+ * 再发一次；整段成功了，才记下「这台设备收不到流式」，之后一阵子直接走整段。
+ * 不重试的：读者点了停止、Key 不对、余额不足、已经出了字再断、想了很久才断线（那是连接掉了，
+ * 重发要把思考的钱再花一遍，交给读者自己点「再试一次」）、流是通的但模型没写出正文。
  */
 export async function generate(p: GenerateParams): Promise<GenerateResult> {
-  if (streamBroken) return generateWhole(p);
+  const baseUrl = p.model.config.baseUrl;
+  if (isStreamBroken(baseUrl)) return generateWhole(p);
   let got = false;
+  const startedAt = Date.now();
   try {
     const res = await chatStream({
       config: p.model.config,
@@ -158,18 +171,15 @@ export async function generate(p: GenerateParams): Promise<GenerateResult> {
         p.onDelta(d);
       },
     });
-    if (!res.content.trim() && !p.signal?.aborted && res.finishReason !== 'length') {
-      // 流走完了却没有正文（也不是写到上限）：按不通处理，再用整段要一次。
-      streamBroken = true;
-      return generateWhole(p);
-    }
     return { ...res, streamed: true };
   } catch (e) {
-    const retriable =
-      e instanceof AiError && !got && !p.signal?.aborted && (e.kind === 'bad-response' || e.kind === 'network' || e.kind === 'timeout');
-    if (!retriable) throw e;
-    streamBroken = true;
-    return generateWhole(p);
+    if (!(e instanceof AiError) || got || p.signal?.aborted) throw e;
+    const fastNetwork = e.kind === 'network' && Date.now() - startedAt < FAST_FAIL_MS;
+    if (!(e.kind === 'bad-response' || e.kind === 'timeout' || fastNetwork)) throw e;
+    const res = await generateWhole(p);
+    // 流式不行、整段行：是流式这条路的问题。两边都不行（断网）不会走到这里。
+    if (res.content.trim()) brokenFor = { baseUrl, until: Date.now() + BROKEN_TTL_MS };
+    return res;
   }
 }
 

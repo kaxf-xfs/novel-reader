@@ -117,7 +117,11 @@ export type RoleplayErrorKind =
   /** 读过的部分里没找到这个人。 */
   | 'not-found'
   /** 还没读到任何正文。 */
-  | 'nothing-read';
+  | 'nothing-read'
+  /** 模型这一轮没写出东西（空的，或者思考把长度用光了）。再试一次就好，不是配置的问题。 */
+  | 'empty'
+  /** 人物小传没立成（模型回来的东西不成样子）。 */
+  | 'dossier-failed';
 
 export class RoleplayError extends Error {
   kind: RoleplayErrorKind;

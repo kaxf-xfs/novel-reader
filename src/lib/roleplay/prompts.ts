@@ -237,14 +237,16 @@ export function storyMessages(ctx: PromptContext, turns: RoleplayTurn[]): ChatMe
   if (!current || lastProseIdx < 0) {
     return [system, { role: 'user', content: current ? nextStepContent(current) : '' }, nudge];
   }
+  // 紧挨着上一段的那句读者的话（上一段就是照它写的）单独放，不算进「前面的经过」。
+  const beforeLast = earlier[lastProseIdx - 1];
+  const historyEnd = beforeLast && beforeLast.role === 'user' ? lastProseIdx - 1 : lastProseIdx;
   const lines: string[] = [];
-  for (let i = 0; i < lastProseIdx; i++) {
+  for (let i = 0; i < historyEnd; i++) {
     const t = earlier[i];
     if (t.role === 'user') lines.push(stepLabel(t));
-    else lines.push(`写成的那一段：${t.summary?.trim() || `${t.text.trim().slice(0, 160)}……`}`);
+    // 没有梗概（出卡没成）：停在哪比怎么开的头要紧，取末尾一截。
+    else lines.push(`写成的那一段：${t.summary?.trim() || `……${t.text.trim().slice(-200)}`}`);
   }
-  // 紧挨着上一段的那句读者的话（上一段就是照它写的）。
-  const beforeLast = earlier[lastProseIdx - 1];
   const head =
     (lines.length ? `【这篇番外前面的经过】\n${lines.join('\n')}\n\n` : '') +
     (beforeLast && beforeLast.role === 'user' ? nextStepContent(beforeLast) : '接着写。');
