@@ -30,8 +30,8 @@ export function BookmarksSheet({
   const theme = resolveTheme(settings.themeId);
 
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
-      <EdgeBackSwipe onBack={onClose} backdropColor={theme.background}>
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+      <EdgeBackSwipe onBack={onClose}>
       <View testID="bookmarks-sheet" style={[styles.container, { backgroundColor: theme.background }]}>
         <View style={[styles.header, { borderBottomColor: theme.border }]}>
           <Text style={[styles.title, { color: theme.heading }]}>书签</Text>

@@ -34,8 +34,13 @@ export interface EdgeBackSwipeProps {
   children: ReactNode;
   /** 默认 true。关掉时完全不接管手势。 */
   enabled?: boolean;
-  /** 页面滑开后露出的底色，一般传当前主题背景。 */
+  /** 页面滑开后露出的底色。默认透明：外层 Modal 开 transparent 时，露出的是底下的阅读页，和 iOS 原生返回一样。 */
   backdropColor?: string;
+  /**
+   * onBack 之后这一页还留在屏幕上（比如图鉴从人物卡退回列表），就传 true：
+   * 返回后把页面移回原位、手势重新可用。默认 false（onBack 会关掉整页）。
+   */
+  stayAfterBack?: boolean;
   style?: StyleProp<ViewStyle>;
   testID?: string;
 }
@@ -44,7 +49,8 @@ export function EdgeBackSwipe({
   onBack,
   children,
   enabled = true,
-  backdropColor = '#000',
+  backdropColor = 'transparent',
+  stayAfterBack = false,
   style,
   testID = 'edge-back',
 }: EdgeBackSwipeProps) {
@@ -55,8 +61,8 @@ export function EdgeBackSwipe({
   const finishTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // 手势回调里读最新的 props，不用因为回调变了重建 PanResponder。
-  const latest = useRef({ onBack, enabled, width });
-  latest.current = { onBack, enabled, width };
+  const latest = useRef({ onBack, enabled, width, stayAfterBack });
+  latest.current = { onBack, enabled, width, stayAfterBack };
 
   useEffect(
     () => () => {
@@ -78,12 +84,20 @@ export function EdgeBackSwipe({
         const w = latest.current.width;
         if (shouldCompleteEdgeBack(g.dx, g.vx, w)) {
           closing.current = true;
+          let fired = false;
+          // 动画完成回调和兜底定时器谁先到谁算，只返回一次（图鉴里返回两次会连退两层）。
           const fire = () => {
+            if (fired) return;
+            fired = true;
             if (finishTimer.current) {
               clearTimeout(finishTimer.current);
               finishTimer.current = null;
             }
             latest.current.onBack();
+            if (latest.current.stayAfterBack) {
+              tx.setValue(0);
+              closing.current = false;
+            }
           };
           if (reduceMotion.current) {
             tx.setValue(0);

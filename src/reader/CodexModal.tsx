@@ -251,8 +251,8 @@ export function CodexModal(props: CodexModalProps) {
   };
 
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
-      <EdgeBackSwipe onBack={handleEdgeBack} backdropColor={theme.background}>
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+      <EdgeBackSwipe onBack={handleEdgeBack} stayAfterBack={stack.length > 0}>
         <View testID="codex-modal" style={[styles.sheet, { backgroundColor: theme.background }]}>
           <View style={styles.header}>
             <Text style={[styles.title, { color: theme.heading }]}>已读图鉴</Text>

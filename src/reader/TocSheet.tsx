@@ -50,8 +50,8 @@ export function TocSheet({
   const filtered = useMemo(() => filterChapters(chapters, query), [chapters, query]);
 
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
-      <EdgeBackSwipe onBack={onClose} backdropColor={theme.background}>
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+      <EdgeBackSwipe onBack={onClose}>
       <View testID="toc-sheet" style={[styles.container, { backgroundColor: theme.background }]}>
         <View style={[styles.header, { borderBottomColor: theme.border }]}>
           <Text style={[styles.title, { color: theme.heading }]}>目录</Text>
