@@ -23,7 +23,7 @@ export const MAX_SESSIONS = 60;
 /** 一个存档最多留这么多轮（超出丢最早的；界面会说明）。 */
 export const MAX_TURNS = 400;
 
-export const DEFAULT_PREFS: RoleplayPrefs = { chatQuality: 'fast', storyQuality: 'fine' };
+export const DEFAULT_PREFS: RoleplayPrefs = { chatQuality: 'fine', storyQuality: 'fine' };
 
 const KINDS: ReadonlySet<string> = new Set(['say', 'open', 'premise', 'card', 'custom', 'reply', 'prose']);
 const STATUSES: ReadonlySet<string> = new Set(['done', 'streaming', 'error', 'stopped']);

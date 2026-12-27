@@ -32,8 +32,8 @@ export function useLook(): Look {
 
 /** 两种文笔档的名字和说明（新开一档、对话页的「更多」都用这一份）。 */
 export const QUALITY_COPY: Record<RoleplayQuality, { label: string; hint: string }> = {
-  fast: { label: '快', hint: '几秒一条，日常用这个' },
-  fine: { label: '精', hint: '笔调更贴原书，一段要等一两分钟、花费约十倍' },
+  fast: { label: '快', hint: '便宜的 Flash，几秒一条' },
+  fine: { label: '精', hint: 'DeepSeek Pro，跟网页写正文同一个模型；对话十几秒一条，番外一段一两分钟' },
 };
 
 /** 导航栏标题下面那一行：读到哪、你是谁。整行都在页边距以内，章名太长时从尾巴省略。 */

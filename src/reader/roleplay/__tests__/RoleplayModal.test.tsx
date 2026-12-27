@@ -365,11 +365,11 @@ describe('选角色', () => {
   it('文笔改了就记住：下次新开还是它', async () => {
     const u = setupRoleplay();
     fireEvent.press(await u.findByTestId('rp-entry-chat'));
-    expect((await u.findByTestId('rp-quality-fast')).props.accessibilityState.selected).toBe(true);
-    fireEvent.press(u.getByTestId('rp-quality-fine'));
-    await waitFor(async () => expect((await u.store.loadPrefs()).chatQuality).toBe('fine'));
+    expect((await u.findByTestId('rp-quality-fine')).props.accessibilityState.selected).toBe(true);
+    fireEvent.press(u.getByTestId('rp-quality-fast'));
+    await waitFor(async () => expect((await u.store.loadPrefs()).chatQuality).toBe('fast'));
     fireEvent.press(u.getByTestId('nav-back'));
     fireEvent.press(await u.findByTestId('rp-entry-chat'));
-    expect((await u.findByTestId('rp-quality-fine')).props.accessibilityState.selected).toBe(true);
+    expect((await u.findByTestId('rp-quality-fast')).props.accessibilityState.selected).toBe(true);
   });
 });
