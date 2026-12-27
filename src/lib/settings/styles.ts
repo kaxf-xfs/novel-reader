@@ -6,6 +6,7 @@
  */
 
 import type { FontId, ReaderSettings, ThemeId } from './settings';
+import { DEFAULT_TEXT_GRID, gridSafeLineHeight, type TextGrid } from './textGrid';
 
 // ---------------------------------------------------------------------------
 // Theme palettes
@@ -143,7 +144,11 @@ export interface ReaderStyles {
 /** Chapter heading is 1.2x the body size. */
 const HEADING_SCALE = 1.2;
 
-export function computeReaderStyles(settings: ReaderSettings): ReaderStyles {
+/**
+ * `grid`：屏幕像素倍数和系统字号倍数。行高会被放到像素格上方一点点（见 textGrid.ts），
+ * 防 iOS 上跨过 2048/4096/… 位置的段落丢最后一行。界面里用 `useTextGrid()` 传当前屏幕的值。
+ */
+export function computeReaderStyles(settings: ReaderSettings, grid: TextGrid = DEFAULT_TEXT_GRID): ReaderStyles {
   const theme = resolveTheme(settings.themeId);
   const fontFamily = fontFamilyFor(settings.fontId);
 
@@ -156,14 +161,14 @@ export function computeReaderStyles(settings: ReaderSettings): ReaderStyles {
     paragraph: {
       color: theme.text,
       fontSize: settings.fontSize,
-      lineHeight: Math.round(settings.fontSize * settings.lineHeightMul),
+      lineHeight: gridSafeLineHeight(Math.round(settings.fontSize * settings.lineHeightMul), grid),
       marginBottom: settings.paragraphSpacing,
       fontFamily,
     },
     heading: {
       color: theme.heading,
       fontSize: headingSize,
-      lineHeight: Math.round(headingSize * settings.lineHeightMul),
+      lineHeight: gridSafeLineHeight(Math.round(headingSize * settings.lineHeightMul), grid),
       fontFamily,
     },
   };

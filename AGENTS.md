@@ -22,4 +22,5 @@
 - 大文件（15–20MB txt）**绝不整本进 React state**：导入时一次性建章节索引，阅读时按 offset 滑窗加载。
 - 编码混杂（UTF-8 / UTF-8-BOM / GBK-GB18030），必须自动探测+转码。
 - 竖屏、上下连续滑动阅读；UI 要求简洁现代高级。
+- **会折行的正文 Text 用安全行高**：iOS（RN 0.86）上段落框跨过 2048/4096/… 时会丢最后一行（字挤到上一行、被右边切掉，下面空一行）。正文、章名的行高一律走 `computeReaderStyles(settings, useTextGrid())`，自己写的 `lineHeight` 用 `gridSafeLineHeight()` 包一下。原因见 `docs/reports/2026-12-26-text-clip.md`。
 - **段落序号（blockIndex）是基准，显示层不许增删段落**：阅读进度、书签、全文搜索落点、AI 伴读的防剧透边界都按它算。正文的显示加工（精排：`src/lib/typeset`）只能「一个块进、一个节点出」——可以换样式、换标点、不画某一行，不能合并或拆分段落。

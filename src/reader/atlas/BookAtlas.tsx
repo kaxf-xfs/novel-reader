@@ -56,6 +56,7 @@ import { hexToRgba } from '../../lib/reader/search';
 import type { SettingsGateway } from '../../lib/settings/store';
 import { computeReaderStyles, type Theme } from '../../lib/settings/styles';
 import { useSettings } from '../../settings/SettingsContext';
+import { useTextGrid } from '../../settings/useTextGrid';
 
 /** 页面左右留白。天际线的可用宽度 = 屏宽 − 2 × 这个值。 */
 const PAGE_H = 24;
@@ -109,7 +110,8 @@ function AtlasBody({
   now = Date.now,
 }: BookAtlasProps) {
   const { settings } = useSettings();
-  const rs = useMemo(() => computeReaderStyles(settings), [settings]);
+  const textGrid = useTextGrid();
+  const rs = useMemo(() => computeReaderStyles(settings, textGrid), [settings, textGrid]);
   const theme = rs.theme;
   const fontFamily = rs.heading.fontFamily;
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();

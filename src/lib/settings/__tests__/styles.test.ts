@@ -34,7 +34,8 @@ describe('computeReaderStyles', () => {
 
   it('computes line height as rounded fontSize * lineHeightMul', () => {
     const s = computeReaderStyles({ ...DEFAULT_SETTINGS, fontSize: 20, lineHeightMul: 1.8 });
-    expect(s.paragraph.lineHeight).toBe(36); // 20 * 1.8
+    // 20 * 1.8 = 36，再加 0.001pt 放到像素格上方（防 iOS 丢最后一行，见 textGrid.ts）
+    expect(s.paragraph.lineHeight).toBeCloseTo(36.001, 6);
   });
 
   it('maps paragraphSpacing to the paragraph bottom margin', () => {
