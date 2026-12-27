@@ -9,6 +9,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Animated, Easing, PanResponder, StyleSheet, View, useWindowDimensions } from 'react-native';
 
+import { useReduceMotionRef } from '../components/useReduceMotion';
+import { EDGE_BACK, shouldClaimEdgeBack, shouldCompleteEdgeBack } from '../lib/gesture/edgeBack';
 import type { DataContext, Novel } from '../lib/writer/types';
 import { NAV_HEIGHT, insets } from './theme';
 import { NATIVE_DRIVER } from './ui';
@@ -49,7 +51,8 @@ interface Entry {
   x: Animated.Value;
 }
 
-const EDGE_WIDTH = 24;
+/** 左缘手势条宽度和全屏页面的边缘返回判定共用同一套数字。 */
+const EDGE_WIDTH = EDGE_BACK.edgeWidth;
 const PARALLAX = 0.28;
 
 interface StackProps {
@@ -65,6 +68,7 @@ export function Stack({ initial, render, onDepthChange }: StackProps) {
   const entriesRef = useRef(entries);
   entriesRef.current = entries;
   const busy = useRef(false);
+  const reduceMotion = useReduceMotionRef();
 
   useEffect(() => {
     onDepthChange?.(entries.length);
@@ -119,32 +123,38 @@ export function Stack({ initial, render, onDepthChange }: StackProps) {
 
   const nav = useMemo<Nav>(() => ({ push, pop, replace, depth: entries.length }), [push, pop, replace, entries.length]);
 
-  // 左缘右滑返回
+  // 左缘右滑返回（手势条本身就在左缘，所以起手点按 0 算；判定阈值和全屏页面共用）
   const pan = useMemo(
     () =>
       PanResponder.create({
         onMoveShouldSetPanResponder: (_, g) =>
-          entriesRef.current.length > 1 && !busy.current && g.dx > 8 && Math.abs(g.dx) > Math.abs(g.dy) * 1.5,
+          entriesRef.current.length > 1 && !busy.current && shouldClaimEdgeBack(0, g.dx, g.dy),
         onPanResponderMove: (_, g) => {
+          if (reduceMotion.current) return;
           const top = entriesRef.current[entriesRef.current.length - 1];
           top.x.setValue(Math.min(1, Math.max(0, g.dx / width)));
         },
         onPanResponderRelease: (_, g) => {
           const top = entriesRef.current[entriesRef.current.length - 1];
-          if (g.dx > width * 0.33 || g.vx > 0.6) {
+          if (shouldCompleteEdgeBack(g.dx, g.vx, width)) {
+            if (reduceMotion.current) {
+              removeTop(top.key);
+              return;
+            }
             busy.current = true;
             animate(top.x, 1, () => removeTop(top.key));
             setTimeout(() => removeTop(top.key), 500);
-          } else {
+          } else if (!reduceMotion.current) {
             animate(top.x, 0);
           }
         },
         onPanResponderTerminate: () => {
+          if (reduceMotion.current) return;
           const top = entriesRef.current[entriesRef.current.length - 1];
           animate(top.x, 0);
         },
       }),
-    [width, removeTop],
+    [width, removeTop, reduceMotion],
   );
 
   return (

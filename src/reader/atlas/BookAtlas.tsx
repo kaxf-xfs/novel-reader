@@ -57,6 +57,7 @@ import type { SettingsGateway } from '../../lib/settings/store';
 import { computeReaderStyles, type Theme } from '../../lib/settings/styles';
 import { useSettings } from '../../settings/SettingsContext';
 import { useTextGrid } from '../../settings/useTextGrid';
+import { EdgeBackSwipe } from '../../components/EdgeBackSwipe';
 
 /** 页面左右留白。天际线的可用宽度 = 屏宽 − 2 × 这个值。 */
 const PAGE_H = 24;
@@ -266,7 +267,8 @@ function AtlasBody({
   const unread = hexToRgba(theme.subtle, 0.3);
 
   return (
-    <View testID="book-atlas" style={[styles.container, { backgroundColor: theme.background }]}>
+    <EdgeBackSwipe onBack={onClose} backdropColor={theme.background}>
+      <View testID="book-atlas" style={[styles.container, { backgroundColor: theme.background }]}>
       <ScrollView
         ref={scrollRef}
         contentContainerStyle={styles.content}
@@ -408,7 +410,8 @@ function AtlasBody({
           )}
         </View>
       </View>
-    </View>
+      </View>
+    </EdgeBackSwipe>
   );
 }
 

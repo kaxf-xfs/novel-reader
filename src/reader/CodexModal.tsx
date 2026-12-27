@@ -4,6 +4,7 @@ import { useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { Character, Codex } from '../lib/ai/codex';
+import { EdgeBackSwipe } from '../components/EdgeBackSwipe';
 import { resolveTheme } from '../lib/settings/styles';
 import { useSettings } from '../settings/SettingsContext';
 import { CodexCharacterCard } from './CodexCharacterCard';
@@ -243,17 +244,25 @@ export function CodexModal(props: CodexModalProps) {
     );
   };
 
+  // 左缘右滑：在人物卡上先退回人物列表，在列表上才关掉整个图鉴（和页面内的返回栈一致）。
+  const handleEdgeBack = () => {
+    if (stack.length > 0) back();
+    else onClose();
+  };
+
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
-      <View testID="codex-modal" style={[styles.sheet, { backgroundColor: theme.background }]}>
-        <View style={styles.header}>
-          <Text style={[styles.title, { color: theme.heading }]}>已读图鉴</Text>
-          <Pressable testID="codex-close" onPress={onClose} hitSlop={10} style={({ pressed }) => [styles.close, { opacity: pressed ? 0.6 : 1 }]}>
-            <Text style={[styles.closeText, { color: theme.subtle }]}>关闭</Text>
-          </Pressable>
+      <EdgeBackSwipe onBack={handleEdgeBack} backdropColor={theme.background}>
+        <View testID="codex-modal" style={[styles.sheet, { backgroundColor: theme.background }]}>
+          <View style={styles.header}>
+            <Text style={[styles.title, { color: theme.heading }]}>已读图鉴</Text>
+            <Pressable testID="codex-close" onPress={onClose} hitSlop={10} style={({ pressed }) => [styles.close, { opacity: pressed ? 0.6 : 1 }]}>
+              <Text style={[styles.closeText, { color: theme.subtle }]}>关闭</Text>
+            </Pressable>
+          </View>
+          {body()}
         </View>
-        {body()}
-      </View>
+      </EdgeBackSwipe>
     </Modal>
   );
 }
