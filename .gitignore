@@ -45,6 +45,3 @@ yarn-error.*
 
 # AI eval reports (contain book excerpts + model output) — do NOT push
 /scripts/ai-eval/out/
-
-# 入戏实测产出（含书的原文片段和模型输出）— do NOT push
-/scripts/roleplay-eval/out/
