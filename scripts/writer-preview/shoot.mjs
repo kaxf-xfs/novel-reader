@@ -82,9 +82,16 @@ const SHOTS = {
   '60-story-header-top': ['scene=story-choose&theme=dark&long=1&do=top', 4500],
   '61-story-header-mid': ['scene=story-choose&theme=dark&long=1&do=pos:2200,wait:500', 6000],
   '62-story-header-bottom': ['scene=story-choose&theme=dark&long=1&do=end', 4500],
+  // 2026-12-26：点正文出来的底部工具栏（前文 / 最新一章；深浅色；iPhone SE 的 375×667 和最窄的 320×568）
+  '63-story-toolbar-dark': ['scene=story-choose&theme=dark&do=wait:300,click:story-block-c2-1,wait:500', 4000],
+  '64-story-toolbar-paper-latest': ['scene=story-choose&theme=paper&do=end,wait:300,click:story-block-c2-3,wait:500', 4500],
+  '65-story-toolbar-se': ['scene=story-choose&theme=dark&w=375&h=667&do=wait:300,click:story-block-c2-1,wait:500', 4000],
+  '66-story-toolbar-320': ['scene=story-choose&theme=sepia&w=320&h=568&do=wait:300,click:story-block-c2-1,wait:500', 4000],
+  // 看前文时：「回到最新」胶囊要让到工具栏上面，不能压在一起
+  '67-story-toolbar-pill': ['scene=story-choose&theme=dark&do=click:open-toc,wait:900,click:toc-0,wait:1200,click:story-block-c1-1,wait:500', 6000],
   // 2026-12-26：流断了之后（锁屏、切 App）正文接着往下长；旧版电脑端对照
-  '63-story-polling-livetext': ['scene=story-writing-polling&theme=dark&long=1&do=hold:writer-chunk-90,end,click:card-0,wait:300,click:card-0-go,wait:6000,end', 12000],
-  '64-story-polling-old': ['scene=story-writing-polling-old&theme=dark&long=1&do=hold:writer-chunk-90,end,click:card-0,wait:300,click:card-0-go,wait:6000,end', 12000],
+  '68-story-polling-livetext': ['scene=story-writing-polling&theme=dark&long=1&do=hold:writer-chunk-90,end,click:card-0,wait:300,click:card-0-go,wait:6000,end', 12000],
+  '69-story-polling-old': ['scene=story-writing-polling-old&theme=dark&long=1&do=hold:writer-chunk-90,end,click:card-0,wait:300,click:card-0-go,wait:6000,end', 12000],
 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -135,6 +142,8 @@ const failed = [];
 for (const [name, [query, budget]] of Object.entries(SHOTS)) {
   if (only.length && !only.some((o) => name.includes(o))) continue;
   const file = resolve(outDir, `${name}.png`);
+  // 场景参数里带 w= / h= 就按那个尺寸开窗口（默认 390×844）
+  const size = new URLSearchParams(query);
   const args = [
     '--headless=new',
     `--user-data-dir=${profile}`,
@@ -149,7 +158,7 @@ for (const [name, [query, budget]] of Object.entries(SHOTS)) {
     '--hide-scrollbars',
     '--allow-file-access-from-files',
     '--force-device-scale-factor=2',
-    '--window-size=390,844',
+    `--window-size=${size.get('w') ?? 390},${size.get('h') ?? 844}`,
     `--virtual-time-budget=${budget}`,
     `--screenshot=${file}`,
     `${base}?${query}`,

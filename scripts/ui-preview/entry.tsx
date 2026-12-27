@@ -4,7 +4,7 @@
 import { Buffer } from 'buffer';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ScrollView, View } from 'react-native';
+import { Animated, ScrollView, View } from 'react-native';
 
 import { EMPTY_PACE, recordAdvance } from '../../src/lib/atlas/pace';
 import { savePace } from '../../src/lib/atlas/paceStore';
@@ -28,6 +28,24 @@ import { SettingsProvider, useSettings } from '../../src/settings/SettingsContex
 import { FakeFileGateway, seedReader } from '../../src/test-utils/fakes';
 
 (globalThis as unknown as { Buffer: typeof Buffer }).Buffer = Buffer;
+
+// 无头浏览器里动画帧走得很慢，会截到「升起到一半」的画面：预览里让动画一步到位
+// （和 scripts/writer-preview 同一个做法，只影响这个预览包）。地址带 ?anim=1 可以保留动画。
+if (new URLSearchParams(location.search).get('anim') !== '1') {
+  type Cb = (r: { finished: boolean }) => void;
+  const instant = (value: Animated.Value, config: { toValue: number }) => ({
+    start: (cb?: Cb) => {
+      value.setValue(config.toValue);
+      cb?.({ finished: true });
+    },
+    stop: () => {},
+    reset: () => {},
+  });
+  const A = Animated as unknown as Record<string, unknown>;
+  A.timing = instant;
+  A.spring = instant;
+  A.loop = () => ({ start: () => {}, stop: () => {}, reset: () => {} });
+}
 
 const CH12 = [
   '雨是后半夜落下来的。起初只有檐角几声，像谁在暗处数着铜钱，不多时便连成了一片。',
@@ -81,15 +99,38 @@ function Provider({ theme, extra, children }: { theme: ThemeId; extra?: object; 
   return <SettingsProvider gateway={gateway}>{children}</SettingsProvider>;
 }
 
-function ReaderScene({ chapter = 0, volume = false }: { chapter?: number; volume?: boolean }) {
+/** 在阅读页正文上「点一下」（按下、抬起，不移动），呼出底部工具栏。 */
+function tapReaderSurface(): boolean {
+  const el = document.querySelector('[data-testid="reader-surface"]') as HTMLElement | null;
+  if (!el) return false;
+  const r = el.getBoundingClientRect();
+  const point = { identifier: 1, target: el, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, pageX: r.left + r.width / 2, pageY: r.top + r.height / 2 };
+  const touch = new Touch(point);
+  el.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, cancelable: true, touches: [touch], targetTouches: [touch], changedTouches: [touch] }));
+  el.dispatchEvent(new TouchEvent('touchend', { bubbles: true, cancelable: true, touches: [], targetTouches: [], changedTouches: [touch] }));
+  return true;
+}
+
+/** 两千多章的长书：只为看工具栏中间「第几章 / 共几章」最长的时候会不会被截。 */
+const LONG_BOOK = Array.from({ length: 2463 }, (_, i) => ({ title: `第${i + 1}章 行路`, body: i === 1887 ? CH12 : '路还长。' }));
+
+function ReaderScene({ chapter = 0, volume = false, bar = false, long = false }: { chapter?: number; volume?: boolean; bar?: boolean; long?: boolean }) {
   const [deps, setDeps] = useState<{ repo: InMemoryBookRepository; fs: FakeFileGateway } | null>(null);
+  // bar：等正文排出来后点一下屏幕，截「工具栏呼出」的样子
+  useEffect(() => {
+    if (!bar || !deps) return;
+    const timer = setInterval(() => {
+      if (tapReaderSurface()) clearInterval(timer);
+    }, 200);
+    return () => clearInterval(timer);
+  }, [bar, deps]);
   useEffect(() => {
     const repo = new InMemoryBookRepository();
     const fs = new FakeFileGateway();
-    void seedReader(repo, fs, { bookId: 'demo', title: '长夜听剑录', chapters: volume ? VOLUME_BOOK : BOOK, progressChapterIndex: chapter }).then(() =>
+    void seedReader(repo, fs, { bookId: 'demo', title: '长夜听剑录', chapters: long ? LONG_BOOK : volume ? VOLUME_BOOK : BOOK, progressChapterIndex: chapter }).then(() =>
       setDeps({ repo, fs }),
     );
-  }, [chapter, volume]);
+  }, [chapter, volume, long]);
   const aiGateway = useMemo(() => new InMemorySettingsGateway(), []);
   if (!deps) return null;
   return (
@@ -362,7 +403,7 @@ function App() {
   const font = arg === 'kai' ? { fontId: 'cangEr' } : {};
   switch (scene) {
     case 'reader':
-      return <Provider theme={theme} extra={font}><ReaderScene volume={arg === 'vol'} /></Provider>;
+      return <Provider theme={theme} extra={font}><ReaderScene volume={arg === 'vol'} bar={arg === 'bar' || arg === 'barlast' || arg === 'barlong'} long={arg === 'barlong'} chapter={arg === 'barlast' ? BOOK.length - 1 : arg === 'barlong' ? 1887 : 0} /></Provider>;
     case 'readeroff':
       return <Provider theme={theme} extra={{ ...OFF, ...font }}><ReaderScene /></Provider>;
     case 'page':

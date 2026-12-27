@@ -45,6 +45,7 @@ const css = `
 
 // 真正的界面在 frame.html 里；index.html 用一个 390×844 的 iframe 把它框成手机尺寸
 // （无头 Chrome 的窗口有最小宽度，直接开窗口到不了 390）。
+// 地址带 ?w=375&h=667 可以换一台手机的尺寸（shoot.mjs 会按它开同样大的窗口）。
 writeFileSync(
   resolve(out, 'frame.html'),
   `<!doctype html>
@@ -58,7 +59,7 @@ writeFileSync(
   resolve(out, 'index.html'),
   `<!doctype html>
 <html><head><meta charset="utf-8" /><style>html,body{margin:0;background:#111;overflow:hidden}iframe{display:block;border:0;width:390px;height:844px}</style></head>
-<body><iframe id="phone"></iframe><script>document.getElementById('phone').src = 'frame.html' + location.search;</script></body>
+<body><iframe id="phone"></iframe><script>var q = new URLSearchParams(location.search), f = document.getElementById('phone'); if (Number(q.get('w')) > 0) f.style.width = Number(q.get('w')) + 'px'; if (Number(q.get('h')) > 0) f.style.height = Number(q.get('h')) + 'px'; f.src = 'frame.html' + location.search;</script></body>
 </html>
 `,
 );

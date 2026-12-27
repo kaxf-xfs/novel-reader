@@ -139,6 +139,8 @@ describe('ReaderScreen · AI', () => {
     await waitFor(async () => expect((await u.repo.getProgress('cite1'))?.chapterIndex).toBe(2));
 
     // 再跳一次，这回不点「回去」直接退出：进度不能停在第一章
+    // （点开面板时工具栏已经收起：再点一下正文把它叫出来）
+    tapSurface(u.getByTestId('reader-surface'));
     fireEvent.press(await u.findByText('AI'));
     fireEvent.press(await u.findByTestId('ai-cite-0'));
     expect(await u.findByTestId('reader-return')).toBeTruthy();
@@ -231,6 +233,7 @@ describe('ReaderScreen · AI', () => {
     expect(u.queryByTestId('ai-ask-input')).toBeNull();
     fireEvent.press(u.getByTestId('ai-close'));
     await waitFor(() => expect(u.queryByTestId('ai-panel')).toBeNull());
+    tapSurface(u.getByTestId('reader-surface')); // 工具栏在点开面板时收起了，再叫出来
     fireEvent.press(await u.findByText('图鉴'));
     expect(await u.findByTestId('codex-consent-gate')).toBeTruthy();
     expect(fetchMock).not.toHaveBeenCalled();

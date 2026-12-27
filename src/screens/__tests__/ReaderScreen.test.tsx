@@ -1,4 +1,5 @@
 import { act, fireEvent, waitFor, within } from '@testing-library/react-native';
+import { FlatList } from 'react-native';
 
 import { sanitizeAiConfig, saveAiConfig } from '../../lib/ai/config';
 import { InMemoryBookRepository } from '../../lib/import/repository';
@@ -43,6 +44,13 @@ function renderReader(
 function tapSurface(surface: Parameters<typeof fireEvent>[0]) {
   fireEvent(surface, 'touchStart', { nativeEvent: { touches: [{ pageX: 50, pageY: 300 }] } });
   fireEvent(surface, 'touchEnd', { nativeEvent: { changedTouches: [{ pageX: 50, pageY: 300 }] } });
+}
+
+/** 等工具栏的收起动画走完（约 0.2 秒），它才从树里拿掉。 */
+async function toolbarSettled() {
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 300));
+  });
 }
 
 describe('ReaderScreen', () => {
@@ -121,7 +129,9 @@ describe('ReaderScreen', () => {
     expect(queryByTestId('reader-bottombar')).not.toBeNull(); // shown
     expect(queryByTestId('reader-topbar')).not.toBeNull(); // still there
     tapSurface(surface);
-    expect(queryByTestId('reader-bottombar')).toBeNull(); // hidden again
+    // hidden again（收起有一小段下滑动画，滑完才从树里拿掉）
+    await toolbarSettled();
+    expect(queryByTestId('reader-bottombar')).toBeNull();
   });
 
   it('does not reveal the bottom bar on a drag (scroll)', async () => {
@@ -137,6 +147,61 @@ describe('ReaderScreen', () => {
     fireEvent(surface, 'touchMove', { nativeEvent: { touches: [{ pageX: 50, pageY: 120 }] } });
     fireEvent(surface, 'touchEnd', { nativeEvent: { changedTouches: [{ pageX: 50, pageY: 120 }] } });
 
+    expect(queryByTestId('reader-bottombar')).toBeNull();
+  });
+
+  it('toolbar: two rows, nothing lost — 翻章 + 进度 on top, the five entries below; first/last chapter disable prev/next', async () => {
+    const { repo, fs } = setup();
+    await seedReader(repo, fs, { bookId: 'btb1', chapters: CHAPTERS, progressChapterIndex: 0 });
+    const { findByText, getByTestId, getByText } = renderReader(repo, fs, 'btb1');
+    await findByText(/内容一。/);
+    tapSurface(getByTestId('reader-surface'));
+
+    for (const label of ['上一章', '下一章', '目录', '书签', 'AI', '图鉴', '排版']) expect(getByText(label)).toBeTruthy();
+    // 中间是「第几章 / 共几章」，点它开进度面板
+    expect(getByTestId('progress-jump-open')).toHaveTextContent(`1 / ${CHAPTERS.length} 章`);
+    expect(getByTestId('reader-bar-prev').props.accessibilityState).toMatchObject({ disabled: true });
+    expect(getByTestId('reader-bar-next').props.accessibilityState).toMatchObject({ disabled: false });
+    expect(getByTestId('reader-bottombar').props.accessibilityRole).toBe('toolbar');
+  });
+
+  it('toolbar: 上一章 / 下一章 move by one chapter and the toolbar stays up for the next tap', async () => {
+    const { repo, fs } = setup();
+    await seedReader(repo, fs, { bookId: 'btb3', chapters: CHAPTERS, progressChapterIndex: 0 });
+    const { findByText, getByTestId, queryByTestId } = renderReader(repo, fs, 'btb3');
+    await findByText(/内容一。/);
+    tapSurface(getByTestId('reader-surface'));
+
+    fireEvent.press(getByTestId('reader-bar-next'));
+    await waitFor(() => expect(getByTestId('progress-jump-open')).toHaveTextContent('2 / 3 章'));
+    await waitFor(async () => expect((await repo.getProgress('btb3'))?.chapterIndex).toBe(1));
+    expect(queryByTestId('reader-bottombar')).not.toBeNull();
+
+    fireEvent.press(getByTestId('reader-bar-next'));
+    await waitFor(() => expect(getByTestId('progress-jump-open')).toHaveTextContent('3 / 3 章'));
+    expect(getByTestId('reader-bar-next').props.accessibilityState).toMatchObject({ disabled: true });
+
+    fireEvent.press(getByTestId('reader-bar-prev'));
+    await waitFor(() => expect(getByTestId('progress-jump-open')).toHaveTextContent('2 / 3 章'));
+    await waitFor(async () => expect((await repo.getProgress('btb3'))?.chapterIndex).toBe(1));
+  });
+
+  it('toolbar: opening a second-level panel puts the toolbar away; scrolling does too', async () => {
+    const { repo, fs } = setup();
+    await seedReader(repo, fs, { bookId: 'btb2', chapters: CHAPTERS, progressChapterIndex: 0 });
+    const { findByText, getByTestId, getByText, queryByTestId, UNSAFE_getByType } = renderReader(repo, fs, 'btb2');
+    await findByText(/内容一。/);
+    const surface = getByTestId('reader-surface');
+
+    tapSurface(surface);
+    fireEvent.press(getByText('排版'));
+    await toolbarSettled();
+    expect(queryByTestId('reader-bottombar')).toBeNull();
+
+    tapSurface(surface);
+    expect(queryByTestId('reader-bottombar')).not.toBeNull();
+    act(() => UNSAFE_getByType(FlatList).props.onScrollBeginDrag());
+    await toolbarSettled();
     expect(queryByTestId('reader-bottombar')).toBeNull();
   });
 
@@ -464,6 +529,8 @@ describe('ReaderScreen', () => {
 
       // 再打开：还在跑，进度条还在，没有另起一个重复的整理
       const callsBefore = fetchMock.mock.calls.length;
+      // 点开面板时工具栏已经收起：再点一下正文把它叫出来
+      tapSurface(getByTestId('reader-surface'));
       fireEvent.press(await findByText('图鉴'));
       expect(await findByTestId('codex-busy')).toBeTruthy();
       expect(fetchMock.mock.calls.length).toBe(callsBefore);

@@ -20,6 +20,7 @@ import { intentFromCustom, intentFromDirectContinue, intentFromEditedOption, int
 import type { StoryState } from '../../lib/writer/story';
 import { StoryController } from '../../lib/writer/storyController';
 import type { ActionOption, ActionPreset, DataContext, SceneContinuity, SceneType } from '../../lib/writer/types';
+import { ReadingToolbar, TOOLBAR_LIFT, type ToolbarAction } from '../../reader/toolbar/ReadingToolbar';
 import { ReaderSettingsSheet } from '../../settings/ReaderSettingsSheet';
 import { useSettings } from '../../settings/SettingsContext';
 import { useTextGrid } from '../../settings/useTextGrid';
@@ -81,8 +82,6 @@ const FOLLOW_WINDOW_MS = 8_000;
 const FOLLOW_EDGE_PX = 100;
 /** 写正文时不让屏幕自动锁（setKeepAwake 的标记）。 */
 const KEEP_AWAKE_TAG = 'writer-story-live';
-/** 底栏的高度（含底部安全区）：浮在底部的胶囊要让开它。 */
-const BAR_H = 8 + 44 + insets.bottom - 4;
 
 const EMPTY_ITEMS: StoryItem[] = [];
 
@@ -917,24 +916,23 @@ export function StoryScreen({ ctx, novelName, sessionName }: StoryScreenProps) {
         {!nothingToShow && (state.verifying || phase.kind === 'loading') && (
           <VerifyFloat error={state.loadError} syncing={state.syncing} onRetry={() => void controller.sync()} />
         )}
-        {bar && !nothingToShow && chapters.length > 0 && (
-          <ChapterBar
-            number={onDraft ? currentNumber! : chapters[curIdx]?.number ?? 0}
-            total={onDraft ? chapters.length + 1 : chapters.length}
-            canPrev={onDraft || curIdx > 0}
-            atLatest={onDraft || curIdx >= lastIndex}
-            onToc={() => {
-              setBar(false);
-              setSheet('toc');
-            }}
-            onPrev={() => jumpTo(onDraft ? lastIndex : curIdx - 1, 'top')}
-            onNext={() => (curIdx >= lastIndex ? goLatestEnd() : jumpTo(curIdx + 1, 'top'))}
-            onTypography={() => {
-              setBar(false);
-              setSheet('typography');
-            }}
-          />
-        )}
+        <ChapterBar
+          visible={bar && !nothingToShow && chapters.length > 0}
+          number={onDraft ? currentNumber! : chapters[curIdx]?.number ?? 0}
+          total={onDraft ? chapters.length + 1 : chapters.length}
+          canPrev={onDraft || curIdx > 0}
+          atLatest={onDraft || curIdx >= lastIndex}
+          onToc={() => {
+            setBar(false);
+            setSheet('toc');
+          }}
+          onPrev={() => jumpTo(onDraft ? lastIndex : curIdx - 1, 'top')}
+          onNext={() => (curIdx >= lastIndex ? goLatestEnd() : jumpTo(curIdx + 1, 'top'))}
+          onTypography={() => {
+            setBar(false);
+            setSheet('typography');
+          }}
+        />
 
         <TocSheet
           visible={sheet === 'toc'}
@@ -1063,10 +1061,16 @@ const StoryMeta = forwardRef<StoryMetaHandle, { chars: number; percent: number }
 });
 
 /**
- * 点正文出来的底栏（和阅读页的底栏同一套：目录 · 上一章 · 第几章 · 下一章 · 排版）。
- * 在最新一章时「下一章」换成「到章末」：一步回到行动卡 / 进度卡。
+ * 点正文出来的底部工具栏：和阅读页是同一个组件（reader/toolbar/ReadingToolbar），这里只管配哪些按钮。
+ * 上面一行翻章：上一章 · 第几章 · 下一章；在最新一章时「下一章」换成「到章末」，一步回到行动卡 / 进度卡。
+ * 下面一行功能：目录 · 排版。
+ *
+ * 留给后续功能的位置（都是可选的，不传就不显示）：
+ *  - onPosition：中间的「第 N / M 章」变成可点的小胶囊（点开「回到本章开头」之类的章内跳转）
+ *  - extraActions：功能行里排在「目录」和「排版」之间的入口（图标 + 两字，例如章首、章末、回去）
  */
 function ChapterBar(props: {
+  visible: boolean;
   number: number;
   total: number;
   canPrev: boolean;
@@ -1075,28 +1079,34 @@ function ChapterBar(props: {
   onPrev: () => void;
   onNext: () => void;
   onTypography: () => void;
+  onPosition?: () => void;
+  extraActions?: ToolbarAction[];
 }) {
   const p = usePalette();
   const { number, total, canPrev, atLatest } = props;
   return (
-    <View style={[styles.bar, { backgroundColor: p.bg, borderTopColor: p.hair }]} testID="chapter-bar">
-      <BarButton label="目录" onPress={props.onToc} testID="bar-toc" />
-      <BarButton label="上一章" onPress={props.onPrev} disabled={!canPrev} testID="bar-prev" />
-      <Text style={[styles.barPos, { color: p.muted }]} testID="bar-position">
-        第 {number} / {total} 章
-      </Text>
-      <BarButton label={atLatest ? '到章末' : '下一章'} onPress={props.onNext} testID="bar-next" />
-      <BarButton label="排版" onPress={props.onTypography} accent testID="bar-typography" />
-    </View>
-  );
-}
-
-function BarButton({ label, onPress, disabled, accent, testID }: { label: string; onPress: () => void; disabled?: boolean; accent?: boolean; testID: string }) {
-  const p = usePalette();
-  return (
-    <Tap onPress={onPress} disabled={disabled} disabledOpacity={0.35} scale={1} style={styles.barButton} hitSlop={6} testID={testID}>
-      <Text style={[styles.barButtonText, { color: accent ? p.accent : p.text }]}>{label}</Text>
-    </Tap>
+    <ReadingToolbar
+      testID="chapter-bar"
+      visible={props.visible}
+      palette={p}
+      prev={{ label: '上一章', onPress: props.onPrev, disabled: !canPrev, testID: 'bar-prev' }}
+      position={{
+        label: `第 ${number} / ${total} 章`,
+        accessibilityLabel: `第 ${number} 章，共 ${total} 章`,
+        onPress: props.onPosition,
+        testID: 'bar-position',
+      }}
+      next={
+        atLatest
+          ? { label: '到章末', icon: 'toEnd', onPress: props.onNext, testID: 'bar-next', accessibilityLabel: '到最新一章末尾' }
+          : { label: '下一章', onPress: props.onNext, testID: 'bar-next' }
+      }
+      actions={[
+        { key: 'toc', label: '目录', icon: 'list', onPress: props.onToc, testID: 'bar-toc' },
+        ...(props.extraActions ?? []),
+        { key: 'typography', label: '排版', icon: 'type', onPress: props.onTypography, testID: 'bar-typography' },
+      ]}
+    />
   );
 }
 
@@ -1110,7 +1120,7 @@ function FloatingPill({ live, text, onPress, testID, lifted }: { live: boolean |
   }, [v]);
   return (
     <Animated.View
-      style={[styles.pillWrap, lifted && { bottom: BAR_H + 12 }, { opacity: v, transform: [{ translateY: v.interpolate({ inputRange: [0, 1], outputRange: [12, 0] }) }] }]}
+      style={[styles.pillWrap, lifted && { bottom: TOOLBAR_LIFT }, { opacity: v, transform: [{ translateY: v.interpolate({ inputRange: [0, 1], outputRange: [12, 0] }) }] }]}
       pointerEvents="box-none"
     >
       <Tap onPress={onPress} style={[styles.pill, { backgroundColor: p.heading }]} accessibilityLabel={`${text}，点一下回到最新一章末尾`} testID={testID}>
@@ -1160,22 +1170,6 @@ const styles = StyleSheet.create({
   prev: { flexDirection: 'row', gap: 6, alignItems: 'center', justifyContent: 'center', minHeight: 44, marginBottom: 8 },
   prevText: { fontSize: 13 },
 
-  bar: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    bottom: 0,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 14,
-    paddingTop: 8,
-    paddingBottom: insets.bottom - 4,
-    borderTopWidth: StyleSheet.hairlineWidth,
-  },
-  barButton: { minHeight: 44, minWidth: 52, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4 },
-  barButtonText: { fontSize: 14.5, fontWeight: '500' },
-  barPos: { fontSize: 13, fontVariant: ['tabular-nums'], textAlign: 'center', minWidth: 76 },
   pillWrap: { position: 'absolute', left: 0, right: 0, bottom: insets.bottom + 14, alignItems: 'center' },
   pill: {
     flexDirection: 'row',
