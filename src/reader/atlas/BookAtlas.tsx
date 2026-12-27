@@ -57,6 +57,7 @@ import type { SettingsGateway } from '../../lib/settings/store';
 import { computeReaderStyles, type Theme } from '../../lib/settings/styles';
 import { useSettings } from '../../settings/SettingsContext';
 import { useTextGrid } from '../../settings/useTextGrid';
+import { EdgeBackSwipe } from '../../components/EdgeBackSwipe';
 
 /** 页面左右留白。天际线的可用宽度 = 屏宽 − 2 × 这个值。 */
 const PAGE_H = 24;
@@ -91,7 +92,7 @@ interface BookAtlasProps {
 /** 弹层外壳。内容只在打开时挂载：关着的时候不算、不画，每次打开都从「正在读」的位置开始。 */
 export function BookAtlas(props: BookAtlasProps) {
   return (
-    <Modal visible={props.visible} animationType="slide" onRequestClose={props.onClose}>
+    <Modal visible={props.visible} transparent animationType="slide" onRequestClose={props.onClose}>
       {props.visible ? <AtlasBody {...props} /> : null}
     </Modal>
   );
@@ -266,7 +267,8 @@ function AtlasBody({
   const unread = hexToRgba(theme.subtle, 0.3);
 
   return (
-    <View testID="book-atlas" style={[styles.container, { backgroundColor: theme.background }]}>
+    <EdgeBackSwipe onBack={onClose}>
+      <View testID="book-atlas" style={[styles.container, { backgroundColor: theme.background }]}>
       <ScrollView
         ref={scrollRef}
         contentContainerStyle={styles.content}
@@ -408,7 +410,8 @@ function AtlasBody({
           )}
         </View>
       </View>
-    </View>
+      </View>
+    </EdgeBackSwipe>
   );
 }
 

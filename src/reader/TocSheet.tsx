@@ -15,6 +15,7 @@ import {
   View,
 } from 'react-native';
 
+import { EdgeBackSwipe } from '../components/EdgeBackSwipe';
 import { filterChapters, type TocEntry } from '../lib/reader/toc';
 import type { SearchOutcome } from '../lib/reader/searchBook';
 import { resolveTheme } from '../lib/settings/styles';
@@ -49,7 +50,8 @@ export function TocSheet({
   const filtered = useMemo(() => filterChapters(chapters, query), [chapters, query]);
 
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+      <EdgeBackSwipe onBack={onClose}>
       <View testID="toc-sheet" style={[styles.container, { backgroundColor: theme.background }]}>
         <View style={[styles.header, { borderBottomColor: theme.border }]}>
           <Text style={[styles.title, { color: theme.heading }]}>目录</Text>
@@ -141,6 +143,7 @@ export function TocSheet({
           <Text style={[styles.closeBarText, { color: theme.text }]}>关闭</Text>
         </Pressable>
       </View>
+      </EdgeBackSwipe>
     </Modal>
   );
 }

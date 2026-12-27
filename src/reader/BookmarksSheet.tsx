@@ -1,6 +1,7 @@
 /** 增量1: 书签列表（复用目录 modal 风格）+ 收藏当前位置 + 回跳 + 删除。 */
 import { FlatList, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { EdgeBackSwipe } from '../components/EdgeBackSwipe';
 import type { Bookmark } from '../lib/import/repository';
 import { formatRelativeTime } from '../lib/library/time';
 import { resolveTheme } from '../lib/settings/styles';
@@ -29,7 +30,8 @@ export function BookmarksSheet({
   const theme = resolveTheme(settings.themeId);
 
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+      <EdgeBackSwipe onBack={onClose}>
       <View testID="bookmarks-sheet" style={[styles.container, { backgroundColor: theme.background }]}>
         <View style={[styles.header, { borderBottomColor: theme.border }]}>
           <Text style={[styles.title, { color: theme.heading }]}>书签</Text>
@@ -72,6 +74,7 @@ export function BookmarksSheet({
           <Text style={[styles.closeBarText, { color: theme.text }]}>关闭</Text>
         </Pressable>
       </View>
+      </EdgeBackSwipe>
     </Modal>
   );
 }
