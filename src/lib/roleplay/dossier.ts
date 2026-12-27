@@ -1,0 +1,292 @@
+/**
+ * 入戏：人物小传——把一个人从原文里「立」起来。
+ *
+ * 图鉴的人物卡只有事实（谁、做过什么），撑不起角色扮演：没有相貌、性情、说话的腔调、
+ * 身子和情事上的特点，也没有她对眼前这个人的态度。小传补的就是这些，来源只有一个：
+ * 读者读过的原文里写到她的段落（passages.ts 挑出来的）。
+ *
+ * 防剧透靠三件事：
+ *  1. 喂给模型的原文只来自已读范围（passages.ts 的唯一入口）；
+ *  2. 小传盖着立传时的阅读位置 `at`——这个戳由代码盖，不听模型的；
+ *  3. 取用时只认 at 不晚于读者当前位置的版本（pickDossier）。读者往回翻，后来立的
+ *     小传就不能用，要按眼下的位置另立。
+ *
+ * 「原话」一节会逐句和原文核对，对不上的丢掉——模型编出来的台词不能冒充她说过的话。
+ */
+
+import type { ChatMessage } from '../ai/client';
+import { comparePos, posLE, sanitizePos, type ReadPos } from './position';
+import { chooseExcerpts, formatExcerpts, sanitizeRuns, type PassageRun } from './passages';
+import type { ChapterRecord } from '../import/repository';
+
+export const DOSSIER_PROMPT_VERSION = 'rp-d1';
+
+/** 立传时喂给模型的原文上限（字）。 */
+export const DOSSIER_SOURCE_BUDGET = 24_000;
+
+export const DOSSIER_SECTIONS = [
+  '身份与处境',
+  '相貌与身段',
+  '性情',
+  '说话',
+  '原话',
+  '称呼',
+  '身子与情事',
+  '与要紧的人',
+  '眼下',
+] as const;
+export type DossierSection = (typeof DOSSIER_SECTIONS)[number];
+
+export interface Dossier {
+  /** 人物名（书里的）。 */
+  name: string;
+  /** 立传时重点写了和谁的关系（'' = 没有特定的人）。 */
+  focus: string;
+  /** 立传时读者读到的位置。代码盖章。 */
+  at: ReadPos;
+  sections: Partial<Record<DossierSection, string>>;
+  /** 核对过、确实出自原文的她的原话。 */
+  quotes: string[];
+  /** 立传用的原文小段（之后写的时候还要拿来对腔调）。 */
+  runs: PassageRun[];
+  /** 书太长、时间不够，中间有章没扫到。 */
+  partial: boolean;
+  model: string;
+  promptVersion: string;
+  createdAt: number;
+}
+
+// ───────────────────────────── 提示词 ─────────────────────────────
+
+export function dossierMessages(p: {
+  bookTitle: string;
+  name: string;
+  focusName?: string;
+  excerptText: string;
+  /** 图鉴里记的这个人的事（已按阅读进度过滤），长篇里补原文摘录顾不到的来龙去脉。 */
+  codexNotes?: string;
+}): ChatMessage[] {
+  const n = p.name;
+  const f = p.focusName?.trim();
+  const system =
+    `你在给成人向长篇小说《${p.bookTitle}》里的人物「${n}」写一份人物小传。之后会有写手拿着它，用${n}的口吻说话、把${n}写进新的段落，` +
+    `所以它要让一个没读过这本书的人，也能把${n}写得和书里一模一样。\n\n` +
+    `材料是读者读到目前为止，书里写到${n}的原文段落，按先后排着，最后一段就是读者读到的地方。只写材料里有的：` +
+    `原文没写到的相貌、往事、心思，宁可空着，不替作者补；材料结束之后的情节你不知道，也不要猜。\n\n` +
+    `这是一本情色小说，${n}的身子、${n}在情事里的样子，是这份小传里最要紧的部分。原文怎么写就怎么记，用这本书自己的叫法，写得直白具体，` +
+    `不换成含蓄的说法，不略过。\n\n` +
+    `写成小传：${n}是怎样一个人，凭什么这样想、这样做，对谁是什么态度——让人读完能推出${n}到了一个新场面里会怎么反应。` +
+    `不写成条目表，不写「先怎样再怎样」的固定套路，不加评价和写作建议。\n\n` +
+    `按下面九节输出。每节先单独一行写小标题（写在【】里），再写内容；不要别的标题、序号和说明。原文没有材料的那一节，只写「原文未写」。\n` +
+    `【身份与处境】${n}是谁，在这个世界里站在什么位置，听谁的、管着谁，日子是怎么过的。\n` +
+    `【相貌与身段】原文写到的长相、身量、身段、穿着，旁人眼里${n}是什么样。\n` +
+    `【性情】${n}的脾气和心思：在意什么、怕什么、要强在哪、软在哪。\n` +
+    `【说话】${n}开口的腔调：对不同的人怎么说话，急了、羞了、动情了各是什么口气。\n` +
+    `【原话】从材料里逐字摘出最能听出${n}腔调的话，每行一句，只写${n}说出口的那句话本身，和原文一字不差。\n` +
+    `【称呼】${n}怎么自称，怎么叫身边的人，别人又怎么叫${n}。\n` +
+    `【身子与情事】原文写到的${n}的身子各处是什么样，哪里敏感，动情、泄身时是什么反应，在床上会说什么、做什么；` +
+    `到目前为止在情事上经历过什么、被谁怎样对待过、学会了什么。\n` +
+    `【与要紧的人】${n}和身边要紧的人各是什么关系、什么态度。` +
+    (f
+      ? `其中和「${f}」的要写足：两人之间到目前为止发生过的事，按先后一件一件写清楚（谁做了什么、${n}当时怎样、过后怎样），` +
+        `${n}现在对${f}的心思；还有${n}瞒着谁什么、谁知道什么。\n`
+      : `每个人都写清两人之间发生过什么、${n}现在对他是什么心思；还有${n}瞒着谁什么、谁知道什么。\n`) +
+    `【眼下】材料结束的时候，${n}在哪、刚经历了什么、身上和心里带着什么。`;
+  const user =
+    (p.codexNotes?.trim() ? `【读书笔记里记的${n}】\n${p.codexNotes.trim()}\n\n` : '') +
+    `【原文里写到${n}的段落】\n${p.excerptText}`;
+  return [
+    { role: 'system', content: system },
+    { role: 'user', content: user },
+  ];
+}
+
+// ───────────────────────────── 解析 ─────────────────────────────
+
+const HEADER_RE = /^\s*(?:#+\s*)?(?:\*\*)?【\s*([^】]{1,12}?)\s*】(?:\*\*)?\s*[:：]?\s*(.*)$/;
+
+/** 把模型的输出按【小标题】切成节。认不出的标题丢掉；一节都没有就返回空对象。 */
+export function parseDossierSections(raw: string): Partial<Record<DossierSection, string>> {
+  const known = new Set<string>(DOSSIER_SECTIONS);
+  const out: Partial<Record<DossierSection, string>> = {};
+  let cur: DossierSection | null = null;
+  let buf: string[] = [];
+  const flush = () => {
+    if (!cur) return;
+    const text = buf.join('\n').trim();
+    if (text && text !== '原文未写' && text !== '原文未写。') out[cur] = text;
+    buf = [];
+  };
+  for (const line of raw.split(/\r?\n/)) {
+    const m = HEADER_RE.exec(line);
+    if (m && known.has(m[1])) {
+      flush();
+      cur = m[1] as DossierSection;
+      if (m[2].trim()) buf.push(m[2].trim());
+    } else if (m) {
+      // 模型自己加的别的小标题：到此为止，不并进上一节。
+      flush();
+      cur = null;
+    } else if (cur) {
+      buf.push(line);
+    }
+  }
+  flush();
+  return out;
+}
+
+function squash(s: string): string {
+  return s.replace(/[\s　]+/g, '');
+}
+
+/** 去掉行首的序号、破折号和两头的引号。 */
+function cleanQuoteLine(line: string): string {
+  return line
+    .trim()
+    .replace(/^[-•·*\d.、)）\s]+/, '')
+    .replace(/^[“"「『]+/, '')
+    .replace(/[”"」』]+$/, '')
+    .trim();
+}
+
+/**
+ * 「原话」逐句核对：这句话（去掉空白后）必须在原文里原样出现过，否则丢掉。
+ * 返回核对通过的句子（去重，保持顺序）。纯函数。
+ */
+export function verifyQuotes(section: string | undefined, sourceText: string): string[] {
+  if (!section) return [];
+  const source = squash(sourceText);
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const line of section.split(/\r?\n/)) {
+    const q = cleanQuoteLine(line);
+    const key = squash(q);
+    if (key.length < 2 || seen.has(key)) continue;
+    if (!source.includes(key)) continue;
+    seen.add(key);
+    out.push(q);
+  }
+  return out.slice(0, 16);
+}
+
+/** 模型的输出 → 小传。sections 里的「原话」换成核对过的；at 由调用方（代码）给。 */
+export function assembleDossier(p: {
+  raw: string;
+  name: string;
+  focus: string;
+  at: ReadPos;
+  runs: PassageRun[];
+  partial: boolean;
+  model: string;
+  now: number;
+}): Dossier | null {
+  const sections = parseDossierSections(p.raw);
+  const sourceText = p.runs.map((r) => r.text).join('\n');
+  const quotes = verifyQuotes(sections['原话'], sourceText);
+  delete sections['原话'];
+  // 至少要立住两节，否则当作没写成。
+  if (Object.keys(sections).length < 2) return null;
+  return {
+    name: p.name,
+    focus: p.focus,
+    at: { ...p.at },
+    sections,
+    quotes,
+    runs: p.runs,
+    partial: p.partial,
+    model: p.model,
+    promptVersion: DOSSIER_PROMPT_VERSION,
+    createdAt: p.now,
+  };
+}
+
+// ───────────────────────────── 取用 ─────────────────────────────
+
+/**
+ * 取一份能用的小传：同一个人、同一个侧重对象、立传位置不晚于读者当前位置，取最新的。
+ * 没有就返回 null（要另立）。这是小传的防剧透门。
+ */
+export function pickDossier(list: Dossier[], name: string, focus: string, pos: ReadPos): Dossier | null {
+  let best: Dossier | null = null;
+  for (const d of list) {
+    if (d.name !== name || d.focus !== focus) continue;
+    if (d.promptVersion !== DOSSIER_PROMPT_VERSION) continue;
+    if (!posLE(d.at, pos)) continue;
+    if (!best || comparePos(d.at, best.at) > 0) best = d;
+  }
+  return best;
+}
+
+/** 立传之后又读了不少她的戏：该重立了。fresh = 立传位置之后新读到的、写到她的小段。 */
+export function isDossierStale(d: Dossier, pos: ReadPos, fresh: PassageRun[]): boolean {
+  if (fresh.length === 0) return false;
+  const chars = fresh.reduce((n, r) => n + r.text.length, 0);
+  if (chars >= 2400) return true;
+  return pos.chapterIdx - d.at.chapterIdx >= 2;
+}
+
+const KEEP_VERSIONS = 3;
+
+/** 把新立的小传放进列表：同一个人同一侧重最多留最近几版（往回翻时旧版还用得上）。 */
+export function upsertDossier(list: Dossier[], d: Dossier): Dossier[] {
+  const same = list.filter((x) => x.name === d.name && x.focus === d.focus && comparePos(x.at, d.at) !== 0);
+  const others = list.filter((x) => !(x.name === d.name && x.focus === d.focus));
+  const kept = [...same, d].sort((a, b) => comparePos(a.at, b.at)).slice(-KEEP_VERSIONS);
+  return [...others, ...kept];
+}
+
+// ───────────────────────────── 给写手看的样子 ─────────────────────────────
+
+/** 小传正文（不含原文摘录）。 */
+export function dossierText(d: Dossier, opts: { brief?: boolean } = {}): string {
+  const order: DossierSection[] = opts.brief
+    ? ['身份与处境', '相貌与身段', '性情', '说话', '称呼', '与要紧的人', '眼下']
+    : ['身份与处境', '相貌与身段', '性情', '说话', '称呼', '身子与情事', '与要紧的人', '眼下'];
+  const parts: string[] = [];
+  for (const key of order) {
+    const text = d.sections[key];
+    if (text) parts.push(`〔${key}〕${text}`);
+  }
+  return parts.join('\n');
+}
+
+/** 写的时候带上的原文小段（比立传时少一些，挑最要紧的）。 */
+export function dossierExcerpts(d: Dossier, chapters: ChapterRecord[], budgetChars: number): string {
+  return formatExcerpts(chooseExcerpts(d.runs, budgetChars), chapters);
+}
+
+// ───────────────────────────── 落盘 ─────────────────────────────
+
+/** 磁盘上读回来的东西 → 合法的小传数组；坏的丢掉，永不抛。 */
+export function sanitizeDossiers(raw: unknown): Dossier[] {
+  if (!Array.isArray(raw)) return [];
+  const known = new Set<string>(DOSSIER_SECTIONS);
+  const out: Dossier[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const r = item as Record<string, unknown>;
+    if (typeof r.name !== 'string' || !r.name.trim()) continue;
+    const at = sanitizePos(r.at);
+    if (!at) continue;
+    const sections: Partial<Record<DossierSection, string>> = {};
+    if (r.sections && typeof r.sections === 'object') {
+      for (const [k, v] of Object.entries(r.sections as Record<string, unknown>)) {
+        if (known.has(k) && k !== '原话' && typeof v === 'string' && v.trim()) sections[k as DossierSection] = v;
+      }
+    }
+    if (Object.keys(sections).length === 0) continue;
+    out.push({
+      name: r.name.trim(),
+      focus: typeof r.focus === 'string' ? r.focus : '',
+      at,
+      sections,
+      quotes: Array.isArray(r.quotes) ? r.quotes.filter((q): q is string => typeof q === 'string' && q.length > 0).slice(0, 16) : [],
+      runs: sanitizeRuns(r.runs),
+      partial: r.partial === true,
+      model: typeof r.model === 'string' ? r.model : '',
+      promptVersion: typeof r.promptVersion === 'string' ? r.promptVersion : '',
+      createdAt: typeof r.createdAt === 'number' && Number.isFinite(r.createdAt) ? r.createdAt : 0,
+    });
+  }
+  return out;
+}

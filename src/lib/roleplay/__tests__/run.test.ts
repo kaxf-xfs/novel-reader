@@ -1,0 +1,369 @@
+import { AiError } from '../../ai/client';
+import { RoleplayController, newSession, type ControllerState } from '../controller';
+import { resetStreamState } from '../engine';
+import { cleanOutput, ensureDossier, prepareContext, readRecentTail, runCards, runPremiseIdeas, runTurn, type RoleplayDeps } from '../run';
+import { createMemoryRoleplayStore } from '../store';
+import { RoleplayError, type RoleplayTurn } from '../types';
+import { TEST_CONFIG, dossierReply, fakeFetch, kindOf, requestText, seedBook, type FakeRequest } from '../testing/fixtures';
+
+/** 未读的部分都带着这几个词；任何外发请求里出现它们就是剧透。 */
+const UNREAD = ['雪崩', '公主', '毒酒'];
+
+const BOOK = [
+  { title: '第一章 初见', blocks: ['营里起了风。', '阿岚掀开帐帘，眉眼清秀，一身短甲。', '她看了石九一眼：“你来做什么？”', '石九没有答话。'] },
+  {
+    title: '第二章 夜谈',
+    blocks: [
+      '石九坐在火边。',
+      '阿岚把刀放下，挨着他坐了。',
+      '火光照着两个人。',
+      '阿岚忽然说起一场雪崩。', // ← 读到的位置之后（同一章）
+      '石九递给她一杯毒酒。',
+    ],
+  },
+  { title: '第三章 未读', blocks: ['阿岚原来是公主。', '石九死于雪崩。'] },
+];
+/** 读到第二章第 3 段（「火光照着两个人。」）。 */
+const POS = { chapterIdx: 1, blockIdx: 3 };
+
+function setup(reply?: (req: FakeRequest) => string | { status: number } | { sse: string } | Error) {
+  resetStreamState();
+  const b = seedBook(BOOK);
+  const store = createMemoryRoleplayStore();
+  const { fetch, requests } = fakeFetch(
+    reply ??
+      ((req) => {
+        const k = kindOf(req);
+        if (k === 'dossier') return dossierReply(req.body.messages[0].content.includes('人物「阿岚」') ? '阿岚' : '石九');
+        if (k === 'cards') return '{"summary":"两人说了话","cards":[{"title":"阿岚起身","desc":"火快灭了"},{"title":"石九添柴","desc":"夜还长"}]}';
+        if (k === 'ideas') return '{"ideas":["雨夜，帐中","清晨，河边"]}';
+        return '阿岚抬起眼：“坐。”';
+      }),
+  );
+  const deps: RoleplayDeps = { fs: b.fs, store, config: TEST_CONFIG, fetchStream: fetch, fetchPlain: fetch, now: () => 1000 };
+  const scope = { book: b.book, chapters: b.chapters, pos: POS, target: { name: '阿岚' }, persona: { kind: 'book' as const, name: '石九' } };
+  return { b, store, deps, scope, requests };
+}
+
+function userTurn(text: string, kind: RoleplayTurn['kind'] = 'say'): RoleplayTurn {
+  return { id: `u-${text}`, role: 'user', kind, text, status: 'done', createdAt: 1, pos: POS };
+}
+
+function expectNoSpoiler(requests: FakeRequest[]) {
+  expect(requests.length).toBeGreaterThan(0);
+  for (const r of requests) for (const w of UNREAD) expect(requestText(r)).not.toContain(w);
+}
+
+describe('ensureDossier', () => {
+  it('只拿读过的原文立传；位置戳是读者当前的位置；立好就存下', async () => {
+    const { deps, scope, requests, store, b } = setup();
+    const stages: string[] = [];
+    const res = await ensureDossier(deps, { ...scope, who: { name: '阿岚' }, focus: { name: '石九' }, onStage: (s) => stages.push(s.kind === 'dossier' ? s.step : s.kind) });
+    expect(res.built).toBe(true);
+    expect(res.dossier.at).toEqual(POS);
+    expect(res.dossier.quotes).toEqual(['你来做什么？']); // 编出来的那句被核对掉了
+    expect(stages).toEqual(['scan', 'write']);
+    expect(requests).toHaveLength(1);
+    expect(requestText(requests[0])).toContain('眉眼清秀');
+    expectNoSpoiler(requests);
+    expect(b.readChapters).not.toContain(2);
+    expect(await store.loadDossiers('book-1')).toHaveLength(1);
+  });
+
+  it('第二次直接用存下的，不再调模型', async () => {
+    const { deps, scope, requests } = setup();
+    await ensureDossier(deps, { ...scope, who: { name: '阿岚' }, focus: { name: '石九' } });
+    const again = await ensureDossier(deps, { ...scope, who: { name: '阿岚' }, focus: { name: '石九' } });
+    expect(again.built).toBe(false);
+    expect(requests).toHaveLength(1);
+  });
+
+  it('读者往回翻到立传位置之前：那一版不能用，按眼下的位置另立，喂的原文也只到眼下', async () => {
+    const { deps, scope, requests } = setup();
+    await ensureDossier(deps, { ...scope, who: { name: '阿岚' }, focus: { name: '石九' } });
+    const earlier = { chapterIdx: 0, blockIdx: 2 };
+    const res = await ensureDossier(deps, { ...scope, pos: earlier, who: { name: '阿岚' }, focus: { name: '石九' } });
+    expect(res.built).toBe(true);
+    expect(res.dossier.at).toEqual(earlier);
+    expect(requests).toHaveLength(2);
+    expect(requestText(requests[1])).not.toContain('你来做什么'); // 第一章第 3 段，还没读到
+    expect(requestText(requests[1])).not.toContain('挨着他坐了');
+  });
+
+  it('读到后面、又有她不少新内容：按新位置重立；新位置的原文进了请求', async () => {
+    const { deps, scope, requests } = setup();
+    await ensureDossier(deps, { ...scope, pos: { chapterIdx: 0, blockIdx: 2 }, who: { name: '阿岚' }, focus: null });
+    const later = await ensureDossier(deps, { ...scope, pos: { chapterIdx: 2, blockIdx: 2 }, who: { name: '阿岚' }, focus: null });
+    expect(later.built).toBe(true);
+    expect(later.dossier.at).toEqual({ chapterIdx: 2, blockIdx: 2 });
+    expect(requestText(requests[1])).toContain('公主'); // 这时已经读到了，不算剧透
+  });
+
+  it('读过的部分里没有这个人：报「没找到」，不调模型', async () => {
+    const { deps, scope, requests } = setup();
+    await expect(ensureDossier(deps, { ...scope, who: { name: '路人甲' }, focus: null })).rejects.toMatchObject({ kind: 'not-found' });
+    await expect(ensureDossier(deps, { ...scope, who: { name: '路人甲' }, focus: null })).rejects.toBeInstanceOf(RoleplayError);
+    expect(requests).toHaveLength(0);
+  });
+
+  it('重立失败而手里有旧的：先用旧的，不让一次失败挡住整场', async () => {
+    let fail = false;
+    const { deps, scope } = setup((req) => (kindOf(req) === 'dossier' ? (fail ? { status: 500 } : dossierReply('阿岚')) : 'x'));
+    const first = await ensureDossier(deps, { ...scope, pos: { chapterIdx: 0, blockIdx: 2 }, who: { name: '阿岚' }, focus: null });
+    fail = true;
+    const res = await ensureDossier(deps, { ...scope, pos: { chapterIdx: 2, blockIdx: 2 }, who: { name: '阿岚' }, focus: null });
+    expect(res.built).toBe(false);
+    expect(res.dossier.at).toEqual(first.dossier.at);
+    expect(res.fresh.length).toBeGreaterThan(0);
+  });
+
+  it('模型写出来的东西立不住：没有旧的可用就报错', async () => {
+    const { deps, scope } = setup(() => '我不能写这个。');
+    await expect(ensureDossier(deps, { ...scope, who: { name: '阿岚' }, focus: null })).rejects.toMatchObject({ kind: 'bad-response' });
+  });
+});
+
+describe('readRecentTail', () => {
+  it('当前章读过的最后一截，截到读到的那一段为止', async () => {
+    const { deps, scope } = setup();
+    const tail = await readRecentTail(deps, scope);
+    expect(tail).toBe('第二章 夜谈\n石九坐在火边。\n阿岚把刀放下，挨着他坐了。\n火光照着两个人。');
+    expect(await readRecentTail(deps, scope, 12)).toBe('〔第二章 夜谈〕\n火光照着两个人。');
+  });
+});
+
+describe('一整轮（端到端防剧透）', () => {
+  it('对话：立两个人的小传 + 写回应，所有外发请求里都没有未读的字', async () => {
+    const { deps, scope, requests } = setup();
+    const deltas: string[] = [];
+    const res = await runTurn(deps, { ...scope, session: { mode: 'chat', quality: 'fast' }, turns: [userTurn('我来看看你')], onDelta: (d) => deltas.push(d) });
+    expect(res.text).toBe('阿岚抬起眼：“坐。”');
+    expect(deltas.join('')).toBe(res.text);
+    expect(requests.map(kindOf).sort()).toEqual(['dossier', 'dossier', 'write']);
+    expectNoSpoiler(requests);
+    const write = requests.find((r) => kindOf(r) === 'write');
+    expect(requestText(write as FakeRequest)).toContain('火光照着两个人。'); // 读到的地方在
+    expect(requestText(write as FakeRequest)).toContain('我来看看你');
+    expect(res.ctx.target.at).toEqual(POS);
+    expect(res.ctx.personaDossier?.name).toBe('石九');
+  });
+
+  it('番外 + 行动卡 + 由头灵感：同样一个未读的字都不外发', async () => {
+    const { deps, scope, requests } = setup();
+    const turns = [userTurn('夜里，帐中', 'premise')];
+    const res = await runTurn(deps, { ...scope, session: { mode: 'story', quality: 'fine' }, turns, onDelta: () => undefined });
+    const prose: RoleplayTurn = { id: 'a1', role: 'assistant', kind: 'prose', text: res.text, status: 'done', createdAt: 2, pos: POS };
+    const cards = await runCards(deps, { ctx: res.ctx, turns: [...turns, prose] });
+    expect(cards.cards.map((c) => c.title)).toEqual(['阿岚起身', '石九添柴']);
+    expect(cards.summary).toBe('两人说了话');
+    expect(await runPremiseIdeas(deps, scope)).toEqual(['雨夜，帐中', '清晨，河边']);
+    expectNoSpoiler(requests);
+  });
+
+  it('读者自己设的人：只给对方立传，设定原样带进请求', async () => {
+    const { deps, scope, requests } = setup();
+    await runTurn(deps, {
+      ...scope, persona: { kind: 'custom', name: '老马', note: '伙房的伙夫，和阿岚不熟' }, session: { mode: 'chat', quality: 'fast' },
+      turns: [userTurn('姑娘，喝口汤')], onDelta: () => undefined,
+    });
+    expect(requests.map(kindOf).sort()).toEqual(['dossier', 'write']);
+    expect(requestText(requests[requests.length - 1])).toContain('伙房的伙夫，和阿岚不熟');
+    expectNoSpoiler(requests);
+  });
+
+  it('读者代入的那个人立不成传不挡路；对方立不成就报错', async () => {
+    const one = setup((req) => (kindOf(req) === 'dossier' ? (req.body.messages[0].content.includes('人物「石九」') ? '写不了' : dossierReply('阿岚')) : '好'));
+    const ctx = await prepareContext(one.deps, one.scope);
+    expect(ctx.personaDossier).toBeNull();
+    expect(ctx.target.name).toBe('阿岚');
+    const two = setup((req) => (kindOf(req) === 'dossier' ? { status: 401 } : '好'));
+    await expect(prepareContext(two.deps, two.scope)).rejects.toMatchObject({ kind: 'auth' });
+  });
+
+  it('行动卡回来坏的：再要一次；两次都坏返回空，不抛', async () => {
+    let n = 0;
+    const one = setup((req) => (kindOf(req) === 'cards' ? ((n += 1) === 1 ? '坏的' : '{"cards":[{"title":"甲","desc":"乙"}]}') : kindOf(req) === 'dossier' ? dossierReply('阿岚') : '好'));
+    const ctx = await prepareContext(one.deps, one.scope);
+    expect((await runCards(one.deps, { ctx, turns: [] })).cards).toHaveLength(1);
+    expect(n).toBe(2);
+    const two = setup((req) => (kindOf(req) === 'cards' ? { status: 500 } : dossierReply('阿岚')));
+    const ctx2 = await prepareContext(two.deps, two.scope);
+    expect(await runCards(two.deps, { ctx: ctx2, turns: [] })).toEqual({ cards: [], summary: '' });
+  });
+
+  it('模型什么都没写：报错，不存一轮空的', async () => {
+    const { deps, scope } = setup((req) => (kindOf(req) === 'dossier' ? dossierReply('阿岚') : '   '));
+    await expect(runTurn(deps, { ...scope, session: { mode: 'chat', quality: 'fast' }, turns: [userTurn('在吗')], onDelta: () => undefined })).rejects.toBeInstanceOf(AiError);
+  });
+
+  it('cleanOutput：去掉开头自加的标题和末尾的「未完待续」', () => {
+    expect(cleanOutput('【番外】\n\n正文一\r\n正文二\n（未完待续）')).toBe('正文一\n正文二');
+    expect(cleanOutput('## 夜\n正文')).toBe('正文');
+    expect(cleanOutput('  正文  ')).toBe('正文');
+  });
+});
+
+describe('RoleplayController', () => {
+  function controller(mode: 'chat' | 'story', reply?: Parameters<typeof setup>[0]) {
+    const s = setup(reply);
+    const session = newSession({ bookId: 'book-1', mode, target: { name: '阿岚' }, persona: { kind: 'book', name: '石九' }, quality: 'fast', now: 5 });
+    let pos = POS;
+    const c = new RoleplayController({ getDeps: () => s.deps, book: s.b.book, chapters: s.b.chapters, getPos: () => pos, now: () => 2000, flushMs: 0 }, session);
+    const states: ControllerState[] = [];
+    c.subscribe((st) => states.push(st));
+    const idle = async () => {
+      for (let i = 0; i < 200; i++) {
+        const st = c.getState();
+        if (!st.busy && !st.cardsBusy && states.length > 0) return;
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      throw new Error('controller did not settle');
+    };
+    return { ...s, c, states, idle, setPos: (p: typeof POS) => (pos = p) };
+  }
+
+  it('对话：说一句 → 对方回应写成 → 存档落盘；每一轮记着当时读到的位置', async () => {
+    const { c, idle, store, states } = controller('chat');
+    expect(c.send('  我来看看你 ')).toBe(true);
+    expect(c.send('正在写的时候再发')).toBe(false);
+    await idle();
+    const turns = c.getState().session.turns;
+    expect(turns.map((t) => [t.role, t.kind, t.status])).toEqual([['user', 'say', 'done'], ['assistant', 'reply', 'done']]);
+    expect(turns[1].text).toBe('阿岚抬起眼：“坐。”');
+    expect(turns[1].pos).toEqual(POS);
+    expect(states.some((s) => s.stage?.kind === 'dossier')).toBe(true);
+    const saved = await store.loadSession('book-1', c.getState().session.id);
+    expect(saved?.turns).toHaveLength(2);
+    expect((await store.listSessions('book-1'))[0]).toMatchObject({ target: '阿岚', rounds: 1 });
+  });
+
+  it('对话：请对方先开口，只在还没人说话时能用', async () => {
+    const { c, idle } = controller('chat');
+    expect(c.open()).toBe(true);
+    await idle();
+    expect(c.getState().session.turns[0]).toMatchObject({ kind: 'open', text: '' });
+    expect(c.open()).toBe(false);
+  });
+
+  it('番外：由头 → 正文 → 行动卡和梗概；点卡接着写', async () => {
+    const { c, idle, requests } = controller('story');
+    c.send('夜里，帐中');
+    await idle();
+    let turns = c.getState().session.turns;
+    expect(turns[0].kind).toBe('premise');
+    expect(turns[1]).toMatchObject({ kind: 'prose', status: 'done', summary: '两人说了话' });
+    expect(turns[1].cards?.map((x) => x.title)).toEqual(['阿岚起身', '石九添柴']);
+    expect(c.pickCard(turns[1].cards![0])).toBe(true);
+    await idle();
+    turns = c.getState().session.turns;
+    expect(turns[2]).toMatchObject({ role: 'user', kind: 'card', text: '阿岚起身。火快灭了' });
+    expect(turns[3].status).toBe('done');
+    const lastWrite = [...requests].reverse().find((r) => kindOf(r) === 'write') as FakeRequest;
+    expect(requestText(lastWrite)).toContain('下一步：阿岚起身。火快灭了');
+    expectNoSpoiler(requests);
+  });
+
+  it('番外：自己写的下一步记成 custom；改过的卡也算自己写的', async () => {
+    const { c, idle } = controller('story');
+    c.send('夜里，帐中');
+    await idle();
+    c.pickCard({ title: '甲', desc: '乙' }, '我改过的下一步');
+    await idle();
+    expect(c.getState().session.turns[2]).toMatchObject({ kind: 'custom', text: '我改过的下一步' });
+  });
+
+  it('出错：这一轮标成出错、带人话；重试用同一句话再写，不重复追加', async () => {
+    let fail = true;
+    const { c, idle } = controller('chat', (req) => (kindOf(req) === 'dossier' ? dossierReply('阿岚') : fail ? { status: 402 } : '好了'));
+    c.send('在吗');
+    await idle();
+    let last = c.getState().session.turns[1];
+    expect(last.status).toBe('error');
+    expect(last.errorText).toContain('余额不足');
+    expect(c.regenerate()).toBe(false);
+    fail = false;
+    expect(c.retry()).toBe(true);
+    await idle();
+    last = c.getState().session.turns[1];
+    expect(c.getState().session.turns).toHaveLength(2);
+    expect(last).toMatchObject({ status: 'done', text: '好了' });
+    expect(last.errorText).toBeUndefined();
+  });
+
+  it('读过的部分里没有这个人：给出入戏自己的说法', async () => {
+    const s = setup();
+    const session = newSession({ bookId: 'book-1', mode: 'chat', target: { name: '路人甲' }, persona: { kind: 'custom', name: '我' }, quality: 'fast' });
+    const c = new RoleplayController({ getDeps: () => s.deps, book: s.b.book, chapters: s.b.chapters, getPos: () => POS, flushMs: 0 }, session);
+    c.send('在吗');
+    for (let i = 0; i < 100 && c.getState().busy; i++) await new Promise((r) => setTimeout(r, 5));
+    expect(c.getState().session.turns[1].errorText).toContain('读过的部分里还没有写到路人甲');
+  });
+
+  it('换一个写法：丢掉最后一轮，用同一句话重写；写成的那一轮才能换', async () => {
+    let n = 0;
+    const { c, idle } = controller('chat', (req) => (kindOf(req) === 'dossier' ? dossierReply('阿岚') : `第${(n += 1)}版`));
+    c.send('在吗');
+    await idle();
+    expect(c.retry()).toBe(false);
+    expect(c.regenerate()).toBe(true);
+    await idle();
+    expect(c.getState().session.turns.map((t) => t.text)).toEqual(['在吗', '第2版']);
+  });
+
+  it('停止：这一轮标成停下了，可以重试', async () => {
+    let release: (() => void) | null = null;
+    const { c, states } = controller('chat', (req) => {
+      if (kindOf(req) === 'dossier') return dossierReply('阿岚');
+      return new Error('aborted');
+    });
+    c.send('在吗');
+    for (let i = 0; i < 100 && !states.some((s) => s.stage?.kind === 'thinking'); i++) await new Promise((r) => setTimeout(r, 5));
+    c.stop();
+    for (let i = 0; i < 100 && c.getState().busy; i++) await new Promise((r) => setTimeout(r, 5));
+    void release;
+    const last = c.getState().session.turns[1];
+    expect(['stopped', 'error']).toContain(last.status);
+    expect(c.retry()).toBe(true);
+  });
+
+  it('行动卡没出成：标记下来，可以单独重出', async () => {
+    let cardsOk = false;
+    const { c, idle } = controller('story', (req) => {
+      const k = kindOf(req);
+      if (k === 'dossier') return dossierReply('阿岚');
+      if (k === 'cards') return cardsOk ? '{"cards":[{"title":"甲","desc":"乙"}],"summary":"s"}' : '坏的';
+      return '正文';
+    });
+    c.send('夜里');
+    await idle();
+    expect(c.getState().session.turns[1]).toMatchObject({ status: 'done', cardsFailed: true });
+    cardsOk = true;
+    expect(c.remakeCards()).toBe(true);
+    await idle();
+    const last = c.getState().session.turns[1];
+    expect(last.cards).toEqual([{ title: '甲', desc: '乙' }]);
+    expect(last.cardsFailed).toBeUndefined();
+  });
+
+  it('读者读到了后面再回来接着聊：新的一轮按新的位置', async () => {
+    const { c, idle, setPos } = controller('chat');
+    c.send('在吗');
+    await idle();
+    setPos({ chapterIdx: 2, blockIdx: 1 });
+    c.send('后来呢');
+    await idle();
+    const turns = c.getState().session.turns;
+    expect(turns[1].pos).toEqual(POS);
+    expect(turns[3].pos).toEqual({ chapterIdx: 2, blockIdx: 1 });
+  });
+
+  it('离开这个存档之后不再通知界面', async () => {
+    const { c, states, idle } = controller('chat');
+    c.send('在吗');
+    await idle();
+    const n = states.length;
+    c.dispose();
+    c.setQuality('fine');
+    expect(states.length).toBe(n);
+  });
+});

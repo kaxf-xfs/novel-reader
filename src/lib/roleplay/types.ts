@@ -1,0 +1,129 @@
+/**
+ * 入戏：数据类型。
+ *
+ * 两种玩法共用一套存档：
+ *  - chat（对话）：读者代入一个人，和书里的另一个人面对面说话；对方每次回一小段
+ *    （说的话 + 神情动作）。
+ *  - story（番外）：读者给一句由头，写一段书里没写的戏；每段末尾出几张行动卡，
+ *    点一张或自己写一句接着往下。
+ */
+
+import type { ReadPos } from './position';
+
+export type RoleplayMode = 'chat' | 'story';
+
+/** 文笔档：fast = 秒回（不思考）；fine = 多想一会儿（思考模型，慢、贵、更好）。 */
+export type RoleplayQuality = 'fast' | 'fine';
+
+/** 读者代入的人：书里已有的人物，或者自己设定的新人物。 */
+export interface Persona {
+  kind: 'book' | 'custom';
+  name: string;
+  /** 书里人物的别名（用来在原文里找他）。 */
+  aliases?: string[];
+  /** 自己设定的新人物：身份、和书里人的关系、知道什么（读者写的原话）。 */
+  note?: string;
+}
+
+export type TurnStatus = 'done' | 'streaming' | 'error' | 'stopped';
+
+/**
+ * 读者这一方：say = 对话里说的话 / open = 请对方先开口（没有文字）/
+ * premise = 番外的由头 / card = 点了一张行动卡 / custom = 自己写的下一步。
+ * 模型这一方：reply = 对话里对方的回应 / prose = 番外的一段正文。
+ */
+export type TurnKind = 'say' | 'open' | 'premise' | 'card' | 'custom' | 'reply' | 'prose';
+
+export interface ActionCard {
+  title: string;
+  desc: string;
+}
+
+export interface RoleplayTurn {
+  id: string;
+  role: 'user' | 'assistant';
+  kind: TurnKind;
+  text: string;
+  status: TurnStatus;
+  /** status==='error' 时给读者看的话（来自 errorText.ts）。 */
+  errorText?: string;
+  needsSettings?: boolean;
+  createdAt: number;
+  /** 这一轮产生时读者读到的位置。 */
+  pos: ReadPos;
+  /** 番外正文：这一段的梗概（后面的段落靠它记得前面写过什么）。 */
+  summary?: string;
+  /** 番外正文：段末的行动卡。 */
+  cards?: ActionCard[];
+  /** 行动卡没出成（可以重出）。 */
+  cardsFailed?: boolean;
+  /** 写到了长度上限，可能没写完。 */
+  cutOff?: boolean;
+  /** 这一轮没能逐字显示（设备收不到流式，整段返回的）。 */
+  whole?: boolean;
+}
+
+export interface RoleplaySession {
+  id: string;
+  bookId: string;
+  mode: RoleplayMode;
+  /** 对方（书里的人物名）。 */
+  target: string;
+  targetAliases: string[];
+  persona: Persona;
+  /** 对话：可选的情境（在哪、什么时候）。番外：不用（由头是第一轮）。 */
+  scene?: string;
+  quality: RoleplayQuality;
+  createdAt: number;
+  updatedAt: number;
+  turns: RoleplayTurn[];
+}
+
+/** 存档列表里的一行（不带正文）。 */
+export interface SessionMeta {
+  id: string;
+  mode: RoleplayMode;
+  target: string;
+  persona: Persona;
+  createdAt: number;
+  updatedAt: number;
+  /** 模型写了几轮。 */
+  rounds: number;
+  /** 最后一轮的开头几十个字。 */
+  preview: string;
+  /** 最近一轮产生时读到的位置。 */
+  at: ReadPos;
+}
+
+export interface RoleplayPrefs {
+  chatQuality: RoleplayQuality;
+  storyQuality: RoleplayQuality;
+  /** 上次代入的是谁（下次默认还是他）。 */
+  lastPersona?: Persona;
+}
+
+/** 生成过程走到哪一步了（界面据此换提示语）。 */
+export type RoleplayStage =
+  /** 正在读原文、给人物立传。who = 正在立谁。 */
+  | { kind: 'dossier'; who: string; step: 'scan' | 'write' }
+  /** 模型在构思（还没出第一个字）。 */
+  | { kind: 'thinking' }
+  /** 正在出字。 */
+  | { kind: 'writing' }
+  /** 正文写完了，在出行动卡。 */
+  | { kind: 'cards' };
+
+export type RoleplayErrorKind =
+  /** 读过的部分里没找到这个人。 */
+  | 'not-found'
+  /** 还没读到任何正文。 */
+  | 'nothing-read';
+
+export class RoleplayError extends Error {
+  kind: RoleplayErrorKind;
+  constructor(kind: RoleplayErrorKind, message: string) {
+    super(message);
+    this.name = 'RoleplayError';
+    this.kind = kind;
+  }
+}

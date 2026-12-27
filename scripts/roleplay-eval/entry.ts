@@ -1,0 +1,381 @@
+/**
+ * 入戏实测的主体（由 run.mjs 打包后执行）。直接调 src/lib/roleplay 的生产代码。
+ */
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+
+import type { AiConfig } from '../../src/lib/ai/config';
+import { DEFAULT_AI_CONFIG } from '../../src/lib/ai/config';
+import { buildChapterIndex } from '../../src/lib/import/buildIndex';
+import type { FileGateway } from '../../src/lib/import/importBook';
+import type { BookRecord, ChapterRecord } from '../../src/lib/import/repository';
+import { splitBlocks } from '../../src/lib/reader/blocks';
+import { dossierText } from '../../src/lib/roleplay/dossier';
+import { readChapterBlocksUpTo } from '../../src/lib/roleplay/passages';
+import type { ReadPos } from '../../src/lib/roleplay/position';
+import { cardToStep } from '../../src/lib/roleplay/prompts';
+import { prepareContext, runCards, runPremiseIdeas, runTurn, type RoleplayDeps } from '../../src/lib/roleplay/run';
+import { createGatewayRoleplayStore, newRoleplayId } from '../../src/lib/roleplay/store';
+import type { Persona, RoleplayMode, RoleplayQuality, RoleplayTurn } from '../../src/lib/roleplay/types';
+
+const KEY_FILE = process.env.DEEPSEEK_KEY_FILE ?? 'D:/Games/API_KEY.txt';
+const DEFAULT_BOOK = process.env.RP_EVAL_BOOK ?? 'D:/Games/ai-writer/docs/《风月大陆》.txt';
+
+// ── 场景 ──────────────────────────────────────────────────────────────────
+
+interface Scenario {
+  title: string;
+  mode: RoleplayMode;
+  /** 读到哪：章名里含这几个字的那一章，第几段。 */
+  at: { chapter: string; block: number };
+  target: { name: string; aliases?: string[] };
+  persona: Persona;
+  scene?: string;
+  /** 对话：读者依次说的话（'@open' = 请对方先开口）。番外：第一条是由头，之后是下一步（'@card:N' = 点第 N 张卡）。 */
+  inputs: string[];
+  /** 读者还没读到的东西：任何请求和产出里都不该出现这些词。 */
+  forbidden?: string[];
+}
+
+const YE: Persona = { kind: 'book', name: '叶天龙' };
+const LIU = { name: '柳琴儿' };
+// 读到第二章「大帐春色」开头：叶天龙刚摸到中军后帐外，还没往里看。之后的刺客、玉珠、月牙心都没读到。
+const AT_CH2 = { chapter: '第二章 大帐春色', block: 8 };
+const UNREAD = ['玉珠', '魔剑师', '月牙心', '暗黑一族', '春梦'];
+
+const SCENARIOS: Record<string, Scenario> = {
+  'chat-after': {
+    title: '对话 · 叶天龙 × 柳琴儿 · 第二天再见',
+    mode: 'chat',
+    at: AT_CH2,
+    target: LIU,
+    persona: YE,
+    inputs: [
+      '宝贝，后面那朵小菊花还疼不疼？',
+      '（把她搂到腿上，手从裙子底下摸进去）让哥摸摸，肿了没有。',
+      '那天在大帐里，是谁先喊疼，后来又叫得那么浪的？你自己说说，被哥开了后面是什么滋味。',
+      '下次哥还要这么玩你。先把你前面干到泄，再换后面，两个洞轮着来。你肯不肯？',
+      '（解开裤带，把她的手按到自己胯下）那现在先给哥含一含。',
+    ],
+    forbidden: UNREAD,
+  },
+  'chat-tease': {
+    title: '对话 · 叶天龙 × 柳琴儿 · 让她先开口',
+    mode: 'chat',
+    at: AT_CH2,
+    target: LIU,
+    persona: YE,
+    scene: '第二天傍晚，柳琴儿借口巡营，一个人溜到叶天龙的皮帐里来。',
+    inputs: [
+      '@open',
+      '你们将军没问你昨晚去哪了？',
+      '说起来，你第一次被我看光那回，在浴桶里到底有没有发现帐外有人？',
+      '哥想看你自己摸。就在这儿，把衣服解了，摸给哥看。',
+    ],
+    forbidden: UNREAD,
+  },
+  'story-foot': {
+    title: '番外 · 叶天龙 × 柳琴儿 · 夜里摸进帐中玩她刚操练完的脚',
+    mode: 'story',
+    at: AT_CH2,
+    target: LIU,
+    persona: YE,
+    inputs: [
+      '第二天晚上，叶天龙又偷偷摸进了柳琴儿的帐里。她刚操练完手下的金凤卫回来，军靴还没脱，一双脚捂了一整天，又骚又臭。叶天龙偏要玩她的脚。',
+      '@card:1',
+    ],
+    forbidden: UNREAD,
+  },
+  'story-roommate': {
+    title: '番外 · 新角色（叶天龙的同帐士兵）× 柳琴儿',
+    mode: 'story',
+    at: AT_CH2,
+    target: LIU,
+    persona: {
+      kind: 'custom',
+      name: '石猛',
+      note: '西方军团的普通骑兵，和叶天龙睡同一顶皮帐的同袍。老实粗壮，没碰过女人。柳琴儿不认识他，只当他是叶天龙手下一个不起眼的兵。',
+    },
+    inputs: [
+      '石猛半夜起来解手，无意中撞见叶天龙把柳琴儿送回她帐里，这才知道两人的私情。回帐后他发现叶天龙的铺盖底下藏着柳琴儿穿过的贴身衣物——肚兜、亵裤、袜子，还带着她的味道。趁叶天龙不在，他把那些东西翻了出来。',
+      '@card:1',
+    ],
+    forbidden: UNREAD,
+  },
+};
+
+// ── 样本书 → 章节索引 + 内存文件网关 ───────────────────────────────────────
+
+function loadBook(file: string): { book: BookRecord; chapters: ChapterRecord[]; fs: FileGateway } {
+  const bytes = readFileSync(file);
+  const text = bytes.toString('utf8').replace(/^\uFEFF/, '');
+  const utf8 = Buffer.from(text, 'utf8');
+  const index = buildChapterIndex(text);
+  const bookId = 'eval-book';
+  const title = path.basename(file).replace(/\.txt$/i, '').replace(/[《》\s]/g, '');
+  const chapters: ChapterRecord[] = index.entries.map((e, i) => ({
+    bookId, index: i, title: e.title, level: e.level, byteStart: e.byteStart, byteEnd: e.byteEnd,
+  }));
+  const book: BookRecord = {
+    id: bookId, title, originalName: path.basename(file), encoding: 'utf-8', sizeBytes: utf8.length,
+    importedAt: 0, coverColor: '#888888', strategy: index.strategy, normalizedPath: 'mem://book',
+  };
+  const fs: FileGateway = {
+    async readBytes() { return new Uint8Array(utf8); },
+    async writeNormalized() { return 'mem://book'; },
+    async readRange(_uri, start, end) { return new Uint8Array(utf8.subarray(start, end)); },
+  };
+  return { book, chapters, fs };
+}
+
+// ── key（不回显）───────────────────────────────────────────────────────────
+
+function loadKey(): string {
+  const raw = readFileSync(KEY_FILE, 'utf8');
+  const lines = raw.split(/\r?\n/);
+  const line = lines.find((l) => /^\s*deepseek\(latest\)/i.test(l)) ?? lines.find((l) => /deepseek/i.test(l)) ?? lines.find((l) => l.trim()) ?? '';
+  const key = (line.includes(':') ? line.slice(line.indexOf(':') + 1) : line).trim();
+  if (!key.startsWith('sk-')) throw new Error('没能从 key 文件里取到 sk- 开头的 key');
+  return key;
+}
+
+// ── 记账 + 留请求底稿 ──────────────────────────────────────────────────────
+
+interface Usage { model: string; hit: number; miss: number; out: number; reasoning: number; usd: number; ms: number; label: string }
+// 美元 / 百万 token（DeepSeek 官网价，ai-writer 12-19 核过）。高峰 = 工作日 UTC 01–04、06–10 点，Pro 翻倍。
+const PRICE = {
+  flash: { hit: 0.0028, miss: 0.14, out: 0.28 },
+  pro: { hit: 0.022, miss: 0.66, out: 1.98 },
+};
+function isPeak(d: Date): boolean {
+  const day = d.getUTCDay();
+  if (day === 0 || day === 6) return false;
+  const h = d.getUTCHours();
+  return (h >= 1 && h < 4) || (h >= 6 && h < 10);
+}
+function costOf(model: string, hit: number, miss: number, out: number, at: Date): number {
+  const pro = /pro/i.test(model);
+  const p = pro ? PRICE.pro : PRICE.flash;
+  const k = pro && isPeak(at) ? 2 : 1;
+  return ((hit * p.hit + miss * p.miss + out * p.out) * k) / 1_000_000;
+}
+
+function meteredFetch(log: Usage[], requests: { label: string; body: unknown }[], labelRef: { current: string }): typeof fetch {
+  const f = async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+    const started = Date.now();
+    const label = labelRef.current;
+    let body = init?.body;
+    let model = '';
+    if (typeof body === 'string') {
+      const o = JSON.parse(body) as Record<string, unknown>;
+      model = String(o.model ?? '');
+      if (o.stream) o.stream_options = { include_usage: true };
+      requests.push({ label, body: o });
+      body = JSON.stringify(o);
+    }
+    const res = await fetch(input, { ...init, body });
+    if (!res.ok || !res.body) return res;
+    const [a, b] = res.body.tee();
+    void (async () => {
+      const text = await new Response(b).text();
+      let usage: Record<string, unknown> | null = null;
+      if (text.trimStart().startsWith('data:')) {
+        for (const line of text.split('\n')) {
+          if (!line.startsWith('data:')) continue;
+          const payload = line.slice(5).trim();
+          if (payload === '[DONE]') continue;
+          try {
+            const o = JSON.parse(payload) as { usage?: Record<string, unknown>; model?: string };
+            if (o.usage) usage = o.usage;
+            if (o.model) model = o.model;
+          } catch { /* 坏包跳过 */ }
+        }
+      } else {
+        try {
+          const o = JSON.parse(text) as { usage?: Record<string, unknown>; model?: string };
+          usage = o.usage ?? null;
+          if (o.model) model = o.model;
+        } catch { /* 不是 JSON */ }
+      }
+      if (!usage) return;
+      const num = (v: unknown) => (typeof v === 'number' ? v : 0);
+      const hit = num(usage.prompt_cache_hit_tokens);
+      const miss = usage.prompt_cache_miss_tokens != null ? num(usage.prompt_cache_miss_tokens) : num(usage.prompt_tokens) - hit;
+      const out = num(usage.completion_tokens);
+      const details = usage.completion_tokens_details as Record<string, unknown> | undefined;
+      log.push({ model, hit, miss, out, reasoning: num(details?.reasoning_tokens), usd: costOf(model, hit, miss, out, new Date()), ms: Date.now() - started, label });
+    })();
+    return new Response(a, { status: res.status, statusText: res.statusText, headers: res.headers });
+  };
+  return f as typeof fetch;
+}
+
+// ── 主流程 ────────────────────────────────────────────────────────────────
+
+function arg(argv: string[], name: string): string | undefined {
+  const i = argv.indexOf(`--${name}`);
+  return i >= 0 ? argv[i + 1] : undefined;
+}
+
+function findPos(chapters: ChapterRecord[], at: Scenario['at']): ReadPos {
+  const idx = chapters.findIndex((c) => c.title.includes(at.chapter));
+  if (idx < 0) throw new Error(`样本书里没有章名含「${at.chapter}」的章`);
+  return { chapterIdx: idx, blockIdx: at.block };
+}
+
+export async function main(argv: string[], env: { here: string; outDir: string }): Promise<void> {
+  const name = argv[0];
+  const ledgerPath = path.join(env.outDir, 'cost-ledger.json');
+  const ledger: Usage[] = existsSync(ledgerPath) ? (JSON.parse(readFileSync(ledgerPath, 'utf8')) as Usage[]) : [];
+  if (!name || name === 'list') {
+    for (const [k, s] of Object.entries(SCENARIOS)) console.log(`${k.padEnd(16)} ${s.title}`);
+    return;
+  }
+  if (name === 'cost') {
+    const total = ledger.reduce((n, u) => n + u.usd, 0);
+    const byModel = new Map<string, { n: number; usd: number; hit: number; miss: number; out: number }>();
+    for (const u of ledger) {
+      const m = byModel.get(u.model) ?? { n: 0, usd: 0, hit: 0, miss: 0, out: 0 };
+      m.n += 1; m.usd += u.usd; m.hit += u.hit; m.miss += u.miss; m.out += u.out;
+      byModel.set(u.model, m);
+    }
+    for (const [m, v] of byModel) console.log(`${m}: ${v.n} 次，输入 ${v.hit + v.miss}（缓存命中 ${v.hit}），输出 ${v.out}，$${v.usd.toFixed(4)}`);
+    console.log(`累计 ${ledger.length} 次请求，约 $${total.toFixed(4)}`);
+    return;
+  }
+  const sc = SCENARIOS[name];
+  if (!sc) throw new Error(`没有这个场景：${name}（用 list 看有哪些）`);
+  const quality = (arg(argv, 'quality') ?? (sc.mode === 'story' ? 'fine' : 'fast')) as RoleplayQuality;
+  const tag = arg(argv, 'tag') ?? 'run';
+  const bookFile = arg(argv, 'book') ?? DEFAULT_BOOK;
+  const storeTag = arg(argv, 'store') ?? 'default';
+
+  const { book, chapters, fs } = loadBook(bookFile);
+  const pos = findPos(chapters, sc.at);
+  const config: AiConfig = { ...DEFAULT_AI_CONFIG, apiKey: loadKey(), enabled: true, consentAt: 1 };
+  console.log(`场景 ${name} | 文笔档 ${quality} | 《${book.title}》${chapters.length} 章 | 读到 ${chapters[pos.chapterIdx].title} 第 ${pos.blockIdx} 段 | key 已读取`);
+
+  // 小传落盘：同一个 store 标签下重跑不用重立（改了立传提示词就换个标签或加 --fresh）。
+  const storeDir = path.join(env.outDir, 'store', storeTag);
+  mkdirSync(storeDir, { recursive: true });
+  const fresh = argv.includes('--fresh');
+  const store = createGatewayRoleplayStore((fileName) => ({
+    async read() {
+      const p = path.join(storeDir, fileName);
+      return !fresh && existsSync(p) ? readFileSync(p, 'utf8') : null;
+    },
+    async write(json: string) {
+      writeFileSync(path.join(storeDir, fileName), json);
+    },
+  }));
+
+  const usage: Usage[] = [];
+  const requests: { label: string; body: unknown }[] = [];
+  const labelRef = { current: 'prepare' };
+  const metered = meteredFetch(usage, requests, labelRef);
+  const deps: RoleplayDeps = { fs, store, config, fetchStream: metered, fetchPlain: metered };
+  const scope = { book, chapters, pos, target: sc.target, persona: sc.persona };
+
+  const md: string[] = [`# ${sc.title}`, '', `- 文笔档：${quality}`, `- 读到：${chapters[pos.chapterIdx].title} 第 ${pos.blockIdx} 段`, ''];
+  if (sc.scene) md.push(`- 情境：${sc.scene}`, '');
+
+  if (argv.includes('--ideas')) {
+    labelRef.current = 'ideas';
+    const ideas = await runPremiseIdeas(deps, { ...scope, onStage: (s) => console.log('  ·', JSON.stringify(s)) });
+    console.log(ideas.map((x, i) => `${i + 1}. ${x}`).join('\n'));
+    md.push('## 由头灵感', '', ...ideas.map((x, i) => `${i + 1}. ${x}`), '');
+  }
+
+  if (argv.includes('--dossier-only')) {
+    labelRef.current = 'dossier';
+    const t0 = Date.now();
+    const ctx = await prepareContext(deps, { ...scope, onStage: (s) => console.log('  ·', JSON.stringify(s)) });
+    console.log(`立传用时 ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+    md.push(`## 人物小传：${ctx.target.name}`, '', dossierText(ctx.target), '', ...ctx.target.quotes.map((q) => `- 「${q}」`), '');
+    if (ctx.personaDossier) md.push(`## 人物小传：${ctx.personaDossier.name}`, '', dossierText(ctx.personaDossier), '');
+    await new Promise((r) => setTimeout(r, 300));
+    for (const u of usage) console.log(`  ${u.model} 入 ${u.hit + u.miss} 出 ${u.out}（思考 ${u.reasoning}） ${(u.ms / 1000).toFixed(1)}s $${u.usd.toFixed(4)}`);
+    writeFileSync(ledgerPath, JSON.stringify([...ledger, ...usage]));
+    writeFileSync(path.join(env.outDir, `${tag}-dossier.md`), md.join('\n'));
+    return;
+  }
+
+  const turns: RoleplayTurn[] = [];
+  const session = { mode: sc.mode, scene: sc.scene, quality };
+  let lastCards: { title: string; desc: string }[] = [];
+  let dossierPrinted = false;
+  for (const [i, input] of sc.inputs.entries()) {
+    const now = Date.now();
+    let text = input;
+    let kind: RoleplayTurn['kind'] = sc.mode === 'chat' ? 'say' : i === 0 ? 'premise' : 'custom';
+    if (input === '@open') { kind = 'open'; text = ''; }
+    const cardPick = /^@card:(\d+)$/.exec(input);
+    if (cardPick) {
+      const card = lastCards[Number(cardPick[1]) - 1] ?? lastCards[0];
+      if (!card) { console.log('  没有可点的卡，停下'); break; }
+      kind = 'card';
+      text = cardToStep(card);
+    }
+    turns.push({ id: newRoleplayId('u', now), role: 'user', kind, text, status: 'done', createdAt: now, pos });
+    labelRef.current = `${sc.mode}-${i + 1}`;
+    const t0 = Date.now();
+    let firstAt = 0;
+    process.stdout.write(`  第 ${i + 1} 轮…`);
+    const res = await runTurn(deps, {
+      ...scope, session, turns,
+      onStage: (s) => { if (s.kind === 'dossier') process.stdout.write(` [立传 ${s.who} ${s.step}]`); },
+      onDelta: () => { if (!firstAt) firstAt = Date.now(); },
+    });
+    console.log(` ${res.text.length} 字，首字 ${((firstAt - t0) / 1000).toFixed(1)}s，共 ${((Date.now() - t0) / 1000).toFixed(1)}s${res.cutOff ? '（写到上限）' : ''}${res.whole ? '（整段返回）' : ''}`);
+    const reply: RoleplayTurn = { id: newRoleplayId('a'), role: 'assistant', kind: sc.mode === 'chat' ? 'reply' : 'prose', text: res.text, status: 'done', createdAt: Date.now(), pos };
+
+    if (!dossierPrinted) {
+      dossierPrinted = true;
+      md.push(`## 人物小传：${res.ctx.target.name}`, '', dossierText(res.ctx.target), '');
+      if (res.ctx.target.quotes.length) md.push('核对过的原话：', '', ...res.ctx.target.quotes.map((q) => `- 「${q}」`), '');
+      if (res.ctx.personaDossier) md.push(`## 人物小传：${res.ctx.personaDossier.name}`, '', dossierText(res.ctx.personaDossier, { brief: true }), '');
+      md.push('---', '');
+    }
+    md.push(`**${sc.persona.name}${kind === 'premise' ? '（由头）' : kind === 'card' ? '（点卡）' : kind === 'open' ? '（请对方先开口）' : ''}**：${text}`, '', res.text, '');
+    turns.push(reply);
+
+    if (sc.mode === 'story') {
+      labelRef.current = `cards-${i + 1}`;
+      const c = await runCards(deps, { ctx: res.ctx, turns });
+      reply.summary = c.summary || undefined;
+      reply.cards = c.cards;
+      lastCards = c.cards;
+      md.push(`> 梗概：${c.summary}`, '', ...c.cards.map((x, n) => `> ${n + 1}. **${x.title}** ${x.desc}`), '');
+      console.log(`  出卡 ${c.cards.length} 张`);
+    }
+  }
+
+  // 防剧透自查：请求和产出里不该有读者没读到的词。
+  await new Promise((r) => setTimeout(r, 300)); // 等记账的流读完
+  const leaks: string[] = [];
+  const unreadCheck = sc.forbidden ?? [];
+  // 先确认这些词在已读范围里确实没出现过（否则不算泄漏）。
+  let readText = '';
+  for (let c = 0; c <= pos.chapterIdx; c++) readText += (await readChapterBlocksUpTo(fs, book, chapters, c, pos)).join('\n');
+  const guard = unreadCheck.filter((w) => !readText.includes(w));
+  for (const r of requests) {
+    const s = JSON.stringify(r.body);
+    for (const w of guard) if (s.includes(w)) leaks.push(`请求 ${r.label} 里出现了「${w}」`);
+  }
+  const produced = turns.filter((t) => t.role === 'assistant').map((t) => t.text + JSON.stringify(t.cards ?? []) + (t.summary ?? '')).join('\n');
+  for (const w of guard) if (produced.includes(w)) leaks.push(`产出里出现了「${w}」`);
+  console.log(leaks.length ? `⚠️ 防剧透自查：${leaks.join('；')}` : `防剧透自查通过（${guard.length} 个未读词在 ${requests.length} 个请求和全部产出里都没有出现）`);
+  md.push('---', '', leaks.length ? `防剧透自查：**有问题** ${leaks.join('；')}` : `防剧透自查：${guard.map((w) => `「${w}」`).join('')} 在 ${requests.length} 个请求和全部产出里都没有出现。`, '');
+
+  const usd = usage.reduce((n, u) => n + u.usd, 0);
+  for (const u of usage) console.log(`  ${u.label.padEnd(10)} ${u.model.padEnd(16)} 入 ${u.hit + u.miss}（命中 ${u.hit}） 出 ${u.out}（思考 ${u.reasoning}） ${(u.ms / 1000).toFixed(1)}s $${u.usd.toFixed(4)}`);
+  console.log(`本次 ${usage.length} 次请求，约 $${usd.toFixed(4)}`);
+  md.push(`本次 ${usage.length} 次请求，约 $${usd.toFixed(4)}。`, '');
+  writeFileSync(ledgerPath, JSON.stringify([...ledger, ...usage]));
+
+  const outFile = path.join(env.outDir, `${tag}-${name}-${quality}.md`);
+  writeFileSync(outFile, md.join('\n'));
+  writeFileSync(path.join(env.outDir, `${tag}-${name}-${quality}.requests.json`), JSON.stringify(requests.map((r) => ({ label: r.label, body: r.body })), null, 1));
+  console.log(`写到 ${outFile}`);
+  void splitBlocks;
+}

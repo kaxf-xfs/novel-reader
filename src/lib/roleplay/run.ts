@@ -1,0 +1,281 @@
+/**
+ * 入戏：一轮生成的编排——备好人物小传和「读到这里」，拼请求，出字，（番外）再出行动卡。
+ *
+ * 防剧透的边界都在下层（passages.ts 只读已读原文，dossier.ts 按阅读位置取小传）；
+ * 这里只保证每一步拿的都是同一个 pos。
+ */
+
+import { AiError } from '../ai/client';
+import type { AiConfig } from '../ai/config';
+import type { FileGateway } from '../import/importBook';
+import type { BookRecord, ChapterRecord } from '../import/repository';
+import {
+  DOSSIER_SOURCE_BUDGET, assembleDossier, dossierMessages, isDossierStale, pickDossier, type Dossier,
+} from './dossier';
+import { complete, generate, resolveModel } from './engine';
+import { chooseExcerpts, formatExcerpts, readChapterBlocksUpTo, scanCharacterRuns, type NameSet, type PassageRun } from './passages';
+import type { ReadPos } from './position';
+import {
+  cardsMessages, chatMessages, parseCards, parseIdeas, premiseIdeasMessages, storyMessages, type PromptContext,
+} from './prompts';
+import type { RoleplayStore } from './store';
+import { RoleplayError, type ActionCard, type Persona, type RoleplayQuality, type RoleplaySession, type RoleplayStage, type RoleplayTurn } from './types';
+
+export interface RoleplayDeps {
+  fs: FileGateway;
+  store: RoleplayStore;
+  config: AiConfig;
+  /** 能边到边读的 fetch（expo/fetch）。 */
+  fetchStream?: typeof fetch;
+  /** 普通 fetch；默认全局的。 */
+  fetchPlain?: typeof fetch;
+  now?: () => number;
+}
+
+export interface BookScope {
+  book: BookRecord;
+  chapters: ChapterRecord[];
+  /** 读者眼下读到的位置。这一轮里所有东西都以它为界。 */
+  pos: ReadPos;
+}
+
+/** 人物小传一律用「精」档立：只立一次、之后每一轮都靠它，值得多想一会儿。 */
+export const DOSSIER_QUALITY: RoleplayQuality = 'fine';
+
+/** 「读到这里」带多少字的原文。 */
+const RECENT_TAIL_CHARS = 2400;
+const FRESH_BUDGET_CHARS = 3000;
+
+export interface EnsureDossierParams extends BookScope {
+  who: NameSet;
+  focus: NameSet | null;
+  /** 图鉴里记的这个人的事（调用方已按阅读进度过滤）。 */
+  codexNotes?: string;
+  onStage?: (stage: RoleplayStage) => void;
+  signal?: AbortSignal;
+  /** 测试用：扫原文的时间上限。 */
+  scanBudgetMs?: number;
+}
+
+export interface EnsuredDossier {
+  dossier: Dossier;
+  /** 立传位置之后、读者当前位置之前，新读到的写到这个人的小段。 */
+  fresh: PassageRun[];
+  /** 这次是不是新立的（花了一次模型调用）。 */
+  built: boolean;
+}
+
+/**
+ * 取这个人的小传；没有、或者之后又读了不少他的戏，就按眼下的位置重立一份。
+ * 重立失败而手里有旧的，就先用旧的（加上新读到的原文），不让一次失败挡住整场。
+ */
+export async function ensureDossier(deps: RoleplayDeps, p: EnsureDossierParams): Promise<EnsuredDossier> {
+  const { book, chapters, pos, who, signal } = p;
+  const focusName = p.focus?.name ?? '';
+  const list = await deps.store.loadDossiers(book.id);
+  const current = pickDossier(list, who.name, focusName, pos);
+  let fresh: PassageRun[] = [];
+  if (current) {
+    fresh = (
+      await scanCharacterRuns(deps, { book, chapters, pos, target: who, focus: p.focus, after: current.at, budgetMs: p.scanBudgetMs, signal })
+    ).runs;
+    if (!isDossierStale(current, pos, fresh)) return { dossier: current, fresh, built: false };
+  }
+
+  p.onStage?.({ kind: 'dossier', who: who.name, step: 'scan' });
+  const scan = await scanCharacterRuns(deps, { book, chapters, pos, target: who, focus: p.focus, budgetMs: p.scanBudgetMs, signal });
+  if (signal?.aborted) throw new AiError('cancelled', '已取消');
+  if (scan.runs.length === 0) {
+    if (current) return { dossier: current, fresh, built: false };
+    throw new RoleplayError('not-found', `读过的部分里还没有写到${who.name}`);
+  }
+  const runs = chooseExcerpts(scan.runs, DOSSIER_SOURCE_BUDGET);
+
+  p.onStage?.({ kind: 'dossier', who: who.name, step: 'write' });
+  const model = resolveModel(deps.config, DOSSIER_QUALITY, 'dossier');
+  try {
+    const res = await complete({
+      model,
+      messages: dossierMessages({
+        bookTitle: book.title,
+        name: who.name,
+        focusName,
+        excerptText: formatExcerpts(runs, chapters),
+        codexNotes: p.codexNotes,
+      }),
+      signal,
+      fetchPlain: deps.fetchPlain,
+    });
+    const built = assembleDossier({
+      raw: res.content,
+      name: who.name,
+      focus: focusName,
+      at: pos,
+      runs,
+      partial: scan.truncated,
+      model: model.config.model,
+      now: (deps.now ?? Date.now)(),
+    });
+    if (!built) throw new AiError('bad-response', '人物小传没有写成');
+    await deps.store.putDossier(book.id, built);
+    return { dossier: built, fresh: [], built: true };
+  } catch (e) {
+    const cancelled = signal?.aborted || (e instanceof AiError && e.kind === 'cancelled');
+    if (current && !cancelled) return { dossier: current, fresh, built: false };
+    throw e;
+  }
+}
+
+/** 读者眼下正读着的地方：当前章读过的最后一截原文。 */
+export async function readRecentTail(deps: { fs: FileGateway }, scope: BookScope, maxChars = RECENT_TAIL_CHARS): Promise<string> {
+  const blocks = await readChapterBlocksUpTo(deps.fs, scope.book, scope.chapters, scope.pos.chapterIdx, scope.pos);
+  const kept: string[] = [];
+  let used = 0;
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    if (kept.length > 0 && used + blocks[i].length > maxChars) break;
+    kept.unshift(blocks[i]);
+    used += blocks[i].length + 1;
+  }
+  const title = scope.chapters[scope.pos.chapterIdx]?.title;
+  const body = kept.join('\n');
+  if (!body) return '';
+  // 章名本身就是第一段时不重复标。
+  return title && !body.startsWith(title) ? `〔${title}〕\n${body}` : body;
+}
+
+export interface PrepareParams extends BookScope {
+  target: NameSet;
+  persona: Persona;
+  codexNotesFor?: (name: string) => string | undefined;
+  onStage?: (stage: RoleplayStage) => void;
+  signal?: AbortSignal;
+  scanBudgetMs?: number;
+}
+
+/** 备好这一轮要用的全部底子：对方的小传、读者代入的人的小传（书里的人才有）、读到这里。 */
+export async function prepareContext(deps: RoleplayDeps, p: PrepareParams): Promise<PromptContext> {
+  const { book, chapters, pos, target, persona, signal } = p;
+  const personaNames: NameSet | null = persona.kind === 'book' ? { name: persona.name, aliases: persona.aliases } : null;
+  const targetJob = ensureDossier(deps, {
+    book, chapters, pos, who: target, focus: personaNames, codexNotes: p.codexNotesFor?.(target.name), onStage: p.onStage, signal, scanBudgetMs: p.scanBudgetMs,
+  });
+  // 读者代入的是书里的人：也给他立一份（番外里要写他；对话里对方得知道面前是谁）。并着立，省等待。
+  const personaJob = personaNames
+    ? ensureDossier(deps, {
+        book, chapters, pos, who: personaNames, focus: target, codexNotes: p.codexNotesFor?.(personaNames.name), onStage: p.onStage, signal, scanBudgetMs: p.scanBudgetMs,
+      }).catch((e: unknown) => {
+        // 他的小传立不成不挡路（对方的小传里本来就写了两人的关系）；但取消、Key 不对这类要照常报。
+        if (e instanceof RoleplayError) return null;
+        if (e instanceof AiError && e.kind === 'bad-response') return null;
+        throw e;
+      })
+    : Promise.resolve(null);
+  const [t, pd] = await Promise.all([targetJob, personaJob]);
+
+  let recent = await readRecentTail(deps, { book, chapters, pos });
+  if (t.fresh.length) {
+    const freshText = formatExcerpts(chooseExcerpts(t.fresh, FRESH_BUDGET_CHARS), chapters);
+    if (freshText && !recent.includes(freshText.slice(-80))) {
+      recent = `（上面的小传写成之后，读者又读到了这些）\n${freshText}\n\n${recent}`;
+    }
+  }
+  return { bookTitle: book.title, chapters, target: t.dossier, persona, personaDossier: pd?.dossier ?? null, recent };
+}
+
+/** 模型偶尔会在开头加个标题、在末尾加一句「未完待续」：去掉。 */
+export function cleanOutput(text: string): string {
+  let out = text.replace(/\r\n/g, '\n').trim();
+  out = out.replace(/^(?:#{1,6}\s*[^\n]*|【[^】\n]{1,20}】|\*\*[^*\n]{1,30}\*\*)\n+/, '');
+  out = out.replace(/\n*[（(]\s*(?:未完待续|待续|完)\s*[）)]\s*$/, '');
+  return out.trim();
+}
+
+export interface RunTurnParams extends PrepareParams {
+  session: Pick<RoleplaySession, 'mode' | 'scene' | 'quality'>;
+  /** 到这一轮为止的全部轮次；最后一条是读者刚发的。 */
+  turns: RoleplayTurn[];
+  onDelta: (delta: string) => void;
+  /** 这一轮收不到逐字输出、改等整段时通知一声。 */
+  onWhole?: () => void;
+}
+
+export interface RunTurnResult {
+  text: string;
+  /** 写到了长度上限。 */
+  cutOff: boolean;
+  /** 这次是整段返回的（没能逐字显示）。 */
+  whole: boolean;
+  ctx: PromptContext;
+}
+
+/** 写一轮：对话里是对方的一次回应，番外里是一段正文。 */
+export async function runTurn(deps: RoleplayDeps, p: RunTurnParams): Promise<RunTurnResult> {
+  const ctx = await prepareContext(deps, p);
+  if (p.signal?.aborted) throw new AiError('cancelled', '已取消');
+  const messages = p.session.mode === 'chat' ? chatMessages(ctx, p.turns, p.session.scene) : storyMessages(ctx, p.turns);
+  const model = resolveModel(deps.config, p.session.quality, p.session.mode);
+  p.onStage?.({ kind: 'thinking' });
+  let started = false;
+  const res = await generate({
+    model,
+    messages,
+    signal: p.signal,
+    fetchStream: deps.fetchStream,
+    fetchPlain: deps.fetchPlain,
+    onWhole: p.onWhole,
+    onDelta: (d) => {
+      if (!started) {
+        started = true;
+        p.onStage?.({ kind: 'writing' });
+      }
+      p.onDelta(d);
+    },
+  });
+  const text = cleanOutput(res.content);
+  if (!text) throw new AiError('bad-response', '这一轮没有写出内容');
+  return { text, cutOff: res.finishReason === 'length', whole: !res.streamed, ctx };
+}
+
+/** 番外一段写完之后：出行动卡 + 记梗概。失败不抛，返回空（界面给「重出」）。 */
+export async function runCards(
+  deps: RoleplayDeps,
+  p: { ctx: PromptContext; turns: RoleplayTurn[]; signal?: AbortSignal },
+): Promise<{ cards: ActionCard[]; summary: string }> {
+  const messages = cardsMessages(p.ctx, p.turns);
+  let best: { cards: ActionCard[]; summary: string } = { cards: [], summary: '' };
+  // 出卡是短活、便宜；偶尔会回来一个空的或坏的，再要一次就好。
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await complete({
+        model: resolveModel(deps.config, 'fast', 'cards'),
+        messages,
+        signal: p.signal,
+        fetchPlain: deps.fetchPlain,
+        responseFormat: 'json_object',
+      });
+      const parsed = parseCards(res.content);
+      if (parsed.cards.length > 0) return parsed;
+      if (parsed.summary && !best.summary) best = parsed;
+    } catch (e) {
+      if (p.signal?.aborted || (e instanceof AiError && e.kind === 'cancelled')) throw e;
+      // Key 不对、没钱这类再试也没用。
+      if (e instanceof AiError && (e.kind === 'auth' || e.kind === 'no-key' || e.kind === 'insufficient-balance')) break;
+    }
+  }
+  return best;
+}
+
+/** 帮读者起几个番外的由头。会先备好小传（可能要立传）。 */
+export async function runPremiseIdeas(deps: RoleplayDeps, p: PrepareParams): Promise<string[]> {
+  const ctx = await prepareContext(deps, p);
+  if (p.signal?.aborted) throw new AiError('cancelled', '已取消');
+  p.onStage?.({ kind: 'thinking' });
+  const res = await complete({
+    model: resolveModel(deps.config, 'fast', 'cards'),
+    messages: premiseIdeasMessages(ctx),
+    signal: p.signal,
+    fetchPlain: deps.fetchPlain,
+    responseFormat: 'json_object',
+  });
+  return parseIdeas(res.content);
+}

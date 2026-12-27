@@ -1,0 +1,431 @@
+/**
+ * 入戏：写给模型的话（对话 / 番外 / 行动卡 / 由头灵感）。全 App 入戏的提示词只在这一个文件。
+ *
+ * 写法上的几条规矩（都吃过亏）：
+ *  - 只讲方向和判断的道理，不放编号清单、可选模板、示例句——模型会照抄，输出就复读。
+ *  - 情色力度是硬边界：「严禁以任何理由淡化」这类护栏句不许删、不许换成「可以写轻」。
+ *  - 正面说要什么，不点名不要什么（点了名的词反而被激活）。
+ *  - 人物的事全在小传和原文里，这里一个具体人物的特点都不写：换一本书、换一个人都得成立。
+ *
+ * 防剧透：这里只负责把「到读者读到的地方为止」这条线讲给模型；真正不让未读内容进来的是
+ * passages.ts（只读已读原文）和 dossier.ts（小传按阅读位置取用）。
+ */
+
+import type { ChatMessage } from '../ai/client';
+import type { ChapterRecord } from '../import/repository';
+import { dossierExcerpts, dossierText, type Dossier } from './dossier';
+import type { ActionCard, Persona, RoleplayTurn } from './types';
+
+/** 写的时候带上的原文小段上限（字）：对方的 / 读者代入的那个人的。 */
+export const TARGET_EXCERPT_BUDGET = 12_000;
+export const PERSONA_EXCERPT_BUDGET = 3_500;
+/** 对话历史带进请求的上限（字）。 */
+export const CHAT_HISTORY_BUDGET = 16_000;
+/** 番外：上一段全文带进请求的上限（字）。 */
+export const STORY_LAST_BUDGET = 7_000;
+
+export interface PromptContext {
+  bookTitle: string;
+  chapters: ChapterRecord[];
+  target: Dossier;
+  persona: Persona;
+  /** 读者代入的是书里的人时，他的小传。 */
+  personaDossier: Dossier | null;
+  /** 读者眼下读到的地方（原文，最后一行就是读到的位置）。 */
+  recent: string;
+}
+
+function personaBlock(ctx: PromptContext): string {
+  const p = ctx.persona;
+  if (p.kind === 'custom') {
+    const note = p.note?.trim();
+    return (
+      `【${p.name}】\n` +
+      `${p.name}不是书里原有的人物，是读者自己设的。` +
+      (note ? `读者的设定：${note}\n` : '读者没有另外交代，就当是这个世界里一个寻常的人。\n') +
+      `${ctx.target.name}认不认识他、知道他多少、拿什么态度对他，照这段设定和她自己的性情来；设定里没说的，不替读者补。`
+    );
+  }
+  const d = ctx.personaDossier;
+  if (!d) return `【${p.name}】\n${p.name}是书里的人物。`;
+  const excerpts = personaExcerpts(ctx);
+  return `【${p.name}】\n${dossierText(d, { brief: true })}` + (excerpts ? `\n\n【书里的${p.name}（原文）】\n${excerpts}` : '');
+}
+
+/** 读者代入的那个人的原文小段：和对方那一份重叠的不再重复给。 */
+function personaExcerpts(ctx: PromptContext): string {
+  const d = ctx.personaDossier;
+  if (!d) return '';
+  const taken = ctx.target.runs;
+  const overlap = (r: { chapterIdx: number; startBlock: number; endBlock: number }) =>
+    taken.some((t) => t.chapterIdx === r.chapterIdx && t.startBlock <= r.endBlock && r.startBlock <= t.endBlock);
+  const own: Dossier = { ...d, runs: d.runs.filter((r) => !overlap(r)) };
+  return dossierExcerpts(own, ctx.chapters, PERSONA_EXCERPT_BUDGET);
+}
+
+function targetBlock(ctx: PromptContext): string {
+  const t = ctx.target;
+  const excerpts = dossierExcerpts(t, ctx.chapters, TARGET_EXCERPT_BUDGET);
+  return (
+    `【${t.name}】\n${dossierText(t)}\n\n` +
+    `【书里的${t.name}（原文）】\n` +
+    `这些是书里写到${t.name}的段落，拿来对她的模样、腔调，和这本书说事的口气。里面的话她已经说过了，不会原样再说一遍。\n` +
+    excerpts +
+    (t.quotes.length ? `\n\n${t.name}在书里说过的话：\n${t.quotes.map((q) => `「${q}」`).join('\n')}` : '')
+  );
+}
+
+function recentBlock(ctx: PromptContext): string {
+  const r = ctx.recent.trim();
+  if (!r) return '';
+  return `【读者读到这里】\n下面是读者眼下正读着的地方，最后一行就是读到的位置，再往后的还没读。\n${r}`;
+}
+
+// ───────────────────────────── 对话 ─────────────────────────────
+
+export function chatSystem(ctx: PromptContext, scene?: string): string {
+  const T = ctx.target.name;
+  const P = ctx.persona.name;
+  const sceneText = scene?.trim();
+  return [
+    `这是成人向长篇小说《${ctx.bookTitle}》的读者和书中人物的一场角色扮演。读者是成年人，这本书写情事向来直白。`,
+    `读者读到了书里的某一处，下面给你的就是到那一处为止书里写过的东西。那之后的情节还没有发生，谁也不知道，${T}不知道，你也不要写、不要暗示。` +
+      `到那一处为止发生过的事，${T}全都亲身经历过、记得清清楚楚，被问到就照实际发生的来答，带着她自己当时的滋味。` +
+      `读到的地方正悬着、还没有下文的事，不替这本书去编它的结果。`,
+    `你来做${T}，读者做${P}。从头到尾你只写${T}这一边：她说出口的话，和她说话时的神情、动作、身子上的反应。` +
+      `${P}说什么、做什么、心里想什么，都是读者的事，你不替他开口、不替他动手、不替他拿主意。`,
+    targetBlock(ctx),
+    personaBlock(ctx),
+    recentBlock(ctx),
+    `【这一场】\n` +
+      (sceneText
+        ? `读者交代的情境：${sceneText}`
+        : `读者没有另外交代：就是读到的那一刻过后不久，${T}和${P}两个人私下碰面的时候。`),
+    `怎么写：`,
+    `像这本书会写的那样，用小说的笔法写${T}这一刻——第三人称写她的神情、动作、身子的反应，她说的话放在引号里，夹在神情和动作中间。` +
+      `读者发来的字，直接写的是${P}说的话，括号里的是${P}做的事。` +
+      `${P}动了手，就把这一下落到${T}身上之后的实情写出来：碰到的是她身上哪一处，那一处眼下是什么样、什么触感、什么气味，她又给出什么反应——` +
+      `这是在写她，不算替他动手。`,
+    `${T}得是书里那个人。她的脾气、开口的腔调、对${P}的称呼和心思，都照上面的小传和原文来。她有自己的念头和脾气，有想要的、有不肯的，` +
+      `会接话、会反问、会自己起头，不是有问必答的应声虫。先接住${P}刚说的话、刚做的事，再由着她的性子往前走一步。`,
+    `读者是冲着${T}在情事里的样子来的。调情、挑逗、亲热、交欢，都正面写、写具体：身子的哪一处怎样了，她怎么动、怎么喘、怎么叫、嘴里说出什么来。` +
+      `害羞是她的事，叙述不跟着害羞：叙述的句子里，两个人身子的每一处、每一个动作，都用这本书里的本名来叫；` +
+      `她自己嘴上说不说得出口，看她的性子和她在书里已经学会说的话。` +
+      `严禁以任何理由淡化、略写、一笔带过，或者找个由头把话岔开、把场面收掉。` +
+      `她羞不羞、肯不肯、嘴上怎么说，只由她这个人的性情、她的身子和两人眼下的关系来定；身子反应的快慢，合她到目前为止的经历。` +
+      `书里还没成年的人物，不写进任何情事里。`,
+    `篇幅跟着场面走：闲话就短，几句话带一两处神态；动了情、动了手，就写长写足——${P}要她做的事、对她做的事，要真的做起来、做上一阵，` +
+      `把过程和她的滋味写出来，不是摆个起手式就停下等他；${P}的身子在她手里、嘴里、身子里自然会有的反应，是她感觉得到的东西，可以写。` +
+      `停在她正做着、正受着的当口，或者她冒出一句话的时候，把话头留给${P}。` +
+      `同一个形容、同一个动作，一场里只出现一回，原文里形容她的词也一样；每一回都是新的一刻。` +
+      `不跳出来解释，不加小标题和括号里的旁白，不替这一场收尾。`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+/** 读者这一轮在请求里的样子。 */
+function chatUserContent(turn: RoleplayTurn, ctx: PromptContext): string {
+  if (turn.kind === 'open') return `${ctx.persona.name}刚到，还没有开口。这一回由${ctx.target.name}先起头。`;
+  return turn.text;
+}
+
+/**
+ * 对话的完整请求。turns 是到这一轮为止的全部对话（最后一条是读者刚发的）；
+ * 历史从最近往回带，超出预算的更早部分不带（丢的是最久远的）。
+ */
+export function chatMessages(ctx: PromptContext, turns: RoleplayTurn[], scene?: string): ChatMessage[] {
+  const usable = turns.filter((t) => (t.role === 'user' ? true : t.status === 'done' && t.text.trim().length > 0));
+  const picked: ChatMessage[] = [];
+  let used = 0;
+  for (let i = usable.length - 1; i >= 0; i--) {
+    const t = usable[i];
+    const content = t.role === 'user' ? chatUserContent(t, ctx) : t.text;
+    if (picked.length > 0 && used + content.length > CHAT_HISTORY_BUDGET) break;
+    picked.unshift({ role: t.role, content });
+    used += content.length;
+  }
+  // 请求必须从读者的话开始、以读者的话结束；连着两条同一方的并成一条。
+  while (picked.length && picked[0].role !== 'user') picked.shift();
+  const merged: ChatMessage[] = [];
+  for (const m of picked) {
+    const last = merged[merged.length - 1];
+    if (last && last.role === m.role) last.content = `${last.content}\n${m.content}`;
+    else merged.push({ ...m });
+  }
+  return [{ role: 'system', content: chatSystem(ctx, scene) }, ...merged, { role: 'system', content: chatNudge(ctx) }];
+}
+
+/**
+ * 跟在读者最新一句话后面的一小段提醒。写法要求在开头那一大段里都讲过了，但隔着几千字的
+ * 小传、原文和对话历史，模型到落笔时就松了（实测：婉辞变多、摸了不写摸到什么、只摆个起手式）。
+ * 在落笔处再说一遍最容易松的那几条。
+ */
+export function chatNudge(ctx: PromptContext): string {
+  const T = ctx.target.name;
+  const P = ctx.persona.name;
+  return (
+    `只写${T}这一回的话和反应。${P}要是动了手，就把这一下在她身上落到实处——碰到哪一处、那一处眼下什么样、她怎么受着；` +
+    `他要她做的事，她真做起来、做上一阵。叙述里身子和动作都叫本名。`
+  );
+}
+
+// ───────────────────────────── 番外 ─────────────────────────────
+
+/** 一段番外大约写多少字。 */
+export const STORY_SEGMENT_CHARS = 3000;
+
+export function storySystem(ctx: PromptContext): string {
+  const T = ctx.target.name;
+  const P = ctx.persona.name;
+  const custom = ctx.persona.kind === 'custom';
+  return [
+    `这是给成人向长篇小说《${ctx.bookTitle}》的一位成年读者写的番外：书里没有写、但照书里的人和事完全可以发生的一段。` +
+      `读者读着不过瘾，想多看一点这些人之间的事。这本书写情事向来直白，番外只能更足。`,
+    `读者读到了书里的某一处，下面给你的就是到那一处为止书里写过的东西。那之后的情节还没有发生，不要写进来，也不要暗示。` +
+      `到那一处为止发生过的事全都作数，人物都记得、都带在身上——番外是夹在书页缝里的一段，不改写书里已有的事。` +
+      `读到的地方正悬着、还没有下文的事，番外里绕开不提，不替这本书去编它的结果。`,
+    `这一段里要紧的两个人是${P}和${T}。读者代入的是${P}：用第三人称写，镜头贴着${P}，看见的是他看见的，知道的是他知道的。`,
+    targetBlock(ctx),
+    personaBlock(ctx),
+    recentBlock(ctx),
+    `怎么写：`,
+    `读者会先给一句由头：什么时候、在哪、怎么起的头。照着它起笔，把它写足——由头里点到的东西，是读者最想看的，要落到实处写透，不能一句带过。` +
+      `之后读者每次给一个下一步，就从上一段停下的地方接着往下写，不回头重讲。`,
+    `人物得是书里那个人。${T}的脾气、腔调、身子、对人的心思，` +
+      (custom ? '' : `${P}的做派和开口的口气，`) +
+      `都照小传和原文来；笔调向原文靠，嘴里说的、笔下用的，是这个世界里的人会说的词。` +
+      (custom ? `${P}是读者自己设的人，照读者的设定把他立住；书里的人对他知道多少，就是多少。` : ''),
+    `这是写给情色读者的。从起笔起，勾人的身子、气味、目光和念头就在场，铺垫也是色的；动起手来就正面写、写具体、写长：身子各处是什么样、被怎样了，` +
+      `谁怎么动、怎么喘、怎么叫，体液和气味，器官和动作用这本书自己的叫法直呼其名。严禁以任何理由淡化、略写、暗场带过或提前收场。` +
+      `不要处处平均用力：上了头要激烈，要有失了分寸的时候，有一处停下来写透；动手的那一方自己多受用、怎么失态，也要写。` +
+      `人物的反应合各自的性情和到目前为止的经历。书里还没成年的人物，不写进任何情事里。`,
+    `一段写${STORY_SEGMENT_CHARS}字上下。停在这件事还在进行、或者正要读者拿主意的地方：不替读者收场，不写到事后各自散去，` +
+      `也不自作主张让别的人闯进来打断——谁来、出什么事、换去哪里，都留给读者定。`,
+    `只写正文。不加标题、序号和说明，不列选项。`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+function nextStepContent(turn: RoleplayTurn): string {
+  if (turn.kind === 'premise') return `由头：${turn.text}`;
+  return `下一步：${turn.text}`;
+}
+
+/** 番外里一轮读者的话，给人看的 / 进梗概的样子。 */
+function stepLabel(turn: RoleplayTurn): string {
+  return turn.kind === 'premise' ? `由头：${turn.text}` : `读者选的下一步：${turn.text}`;
+}
+
+/**
+ * 番外的完整请求。turns 的最后一条是读者刚给的由头 / 下一步。
+ * 上一段带全文，更早的只带梗概（没有梗概的带开头一小截）。
+ */
+export function storyMessages(ctx: PromptContext, turns: RoleplayTurn[]): ChatMessage[] {
+  const system: ChatMessage = { role: 'system', content: storySystem(ctx) };
+  const current = turns[turns.length - 1];
+  const earlier = turns.slice(0, -1).filter((t) => t.role === 'user' || (t.status === 'done' && t.text.trim()));
+  let lastProseIdx = -1;
+  for (let i = earlier.length - 1; i >= 0; i--) {
+    if (earlier[i].role === 'assistant') {
+      lastProseIdx = i;
+      break;
+    }
+  }
+  const nudge: ChatMessage = { role: 'system', content: storyNudge() };
+  if (!current || lastProseIdx < 0) {
+    return [system, { role: 'user', content: current ? nextStepContent(current) : '' }, nudge];
+  }
+  const lines: string[] = [];
+  for (let i = 0; i < lastProseIdx; i++) {
+    const t = earlier[i];
+    if (t.role === 'user') lines.push(stepLabel(t));
+    else lines.push(`写成的那一段：${t.summary?.trim() || `${t.text.trim().slice(0, 160)}……`}`);
+  }
+  // 紧挨着上一段的那句读者的话（上一段就是照它写的）。
+  const beforeLast = earlier[lastProseIdx - 1];
+  const head =
+    (lines.length ? `【这篇番外前面的经过】\n${lines.join('\n')}\n\n` : '') +
+    (beforeLast && beforeLast.role === 'user' ? nextStepContent(beforeLast) : '接着写。');
+  const lastText = earlier[lastProseIdx].text.trim();
+  const lastShown = lastText.length > STORY_LAST_BUDGET ? `……${lastText.slice(-STORY_LAST_BUDGET)}` : lastText;
+  return [
+    system,
+    { role: 'user', content: head },
+    { role: 'assistant', content: lastShown },
+    { role: 'user', content: nextStepContent(current) },
+    nudge,
+  ];
+}
+
+/**
+ * 跟在读者最新一句话后面的提醒（道理同 chatNudge）。实测里最容易松的两处：由头点的那件事
+ * 沾一下就转去做别的；每一段都自己写到射完、睡下、离开——把读者想接着看的路堵死了。
+ */
+export function storyNudge(): string {
+  return (
+    `接着往下写这一段，${STORY_SEGMENT_CHARS}字上下。读者这句话里点到的那件事，就是这一段的正事：一层一层往深里做，篇幅大半花在它上面，` +
+    `不是沾一下就转去做别的。写到最后一句，两个人还在一处，手上的事还没完——泄身、出精都可以有，过后人还缠在一起、劲头还在；` +
+    `不写到睡下、收拾、穿衣、离开和第二天。叙述里身子和动作都叫本名。`
+  );
+}
+
+// ───────────────────────────── 行动卡 ─────────────────────────────
+
+export const CARD_COUNT = 4;
+
+/** 段末出卡 + 记这一段的梗概。只带小传（不带原文摘录），够它知道这些人是谁。 */
+export function cardsMessages(ctx: PromptContext, turns: RoleplayTurn[]): ChatMessage[] {
+  const T = ctx.target.name;
+  const P = ctx.persona.name;
+  const prose = [...turns].reverse().find((t) => t.role === 'assistant' && t.text.trim());
+  const before: string[] = [];
+  for (const t of turns) {
+    if (t === prose) break;
+    if (t.role === 'user') before.push(stepLabel(t));
+    else if (t.summary?.trim()) before.push(`写成的那一段：${t.summary.trim()}`);
+  }
+  const personaText =
+    ctx.persona.kind === 'custom'
+      ? `${P}是读者自己设的人物。${ctx.persona.note?.trim() ?? ''}`
+      : ctx.personaDossier
+        ? dossierText(ctx.personaDossier, { brief: true })
+        : `${P}是书里的人物。`;
+  const system = [
+    `你在帮一位成年读者决定《${ctx.bookTitle}》的一篇番外接下来往哪走。番外写的是${P}和${T}，读者代入的是${P}。下面有这两个人的底子、番外前面的经过，和刚写完的这一段。`,
+    `给读者${CARD_COUNT}个下一步，让他挑一个接着看。每一个都得是读完这一段的人真会想看的，彼此是不同的事，不是同一件事换个说法；这一段里已经做过的，不原样再来。` +
+      `这是情色读者，走向要让接下来更色、更出格、更有看头；眼下这件事要是已经做得差不多了，也可以把镜头挪开——换个时候、换个地方，或者有别的人和事进来。` +
+      `只用小传和前文里有的人、地方和东西；读者没读到的情节不许出现。`,
+    `每个下一步是一个标题加一小段说明。标题是一句直白的画面：谁，做什么，第三人称。说明两三句，只写怎么起的头、眼下是什么处境；` +
+      `对方会怎么反应、最后成没成，不写——那是正文的事。`,
+    `另外用两三句话记下刚写完的这一段：发生了什么，停在哪，两个人之间有什么变了。只记事，不评价。`,
+    `只输出一个 JSON 对象，不要别的字：{"summary":"这一段的经过","cards":[{"title":"标题","desc":"说明"}]}。` +
+      `文字里要引人物的话，用「」，不用英文双引号。`,
+  ].join('\n\n');
+  const user =
+    `【${T}】\n${dossierText(ctx.target)}\n\n【${P}】\n${personaText}\n\n` +
+    (before.length ? `【番外前面的经过】\n${before.join('\n')}\n\n` : '') +
+    `【刚写完的这一段】\n${prose?.text.trim() ?? ''}`;
+  return [
+    { role: 'system', content: system },
+    { role: 'user', content: user },
+  ];
+}
+
+/** 从模型输出里取出 JSON 那一段（去掉代码围栏和前后的闲话）。 */
+function jsonCandidate(raw: string): string {
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(raw);
+  const text = (fenced ? fenced[1] : raw).trim();
+  const first = text.indexOf('{');
+  const last = text.lastIndexOf('}');
+  return first >= 0 && last > first ? text.slice(first, last + 1) : text;
+}
+
+function stringField(v: unknown): string {
+  return typeof v === 'string' ? v.trim() : '';
+}
+
+/** 解析出卡结果。坏 JSON / 缺字段都不抛：能用的卡留下，一张都没有就返回空数组。 */
+export function parseCards(raw: string): { cards: ActionCard[]; summary: string } {
+  let obj: unknown;
+  try {
+    obj = JSON.parse(jsonCandidate(raw));
+  } catch {
+    // 模型常在字符串里夹没转义的引号（人物说的话），整段就不是合法 JSON 了：按字段位置硬取。
+    return looseCards(raw);
+  }
+  if (!obj || typeof obj !== 'object') return { cards: [], summary: '' };
+  const o = obj as Record<string, unknown>;
+  const cards: ActionCard[] = [];
+  const seen = new Set<string>();
+  if (Array.isArray(o.cards)) {
+    for (const c of o.cards) {
+      if (!c || typeof c !== 'object') continue;
+      const r = c as Record<string, unknown>;
+      const title = stringField(r.title).replace(/^【|】$/g, '');
+      const desc = stringField(r.desc) || stringField(r.description);
+      if (!title || seen.has(title)) continue;
+      seen.add(title);
+      cards.push({ title, desc });
+    }
+  }
+  return { cards: cards.slice(0, 6), summary: stringField(o.summary) };
+}
+
+function unescapeLoose(text: string): string {
+  return text.replace(/\\n/g, ' ').replace(/\\"/g, '"').replace(/\s+/g, ' ').trim();
+}
+
+/** 不是合法 JSON 时的退路：按 "title" / "desc" / "summary" 这些字段名的位置把内容切出来。 */
+function looseCards(raw: string): { cards: ActionCard[]; summary: string } {
+  const cards: ActionCard[] = [];
+  const seen = new Set<string>();
+  for (const part of raw.split(/"title"\s*:\s*"/).slice(1)) {
+    const sep = /"\s*,\s*"desc(?:ription)?"\s*:\s*"/.exec(part);
+    if (!sep) continue;
+    const title = unescapeLoose(part.slice(0, sep.index)).replace(/^【|】$/g, '');
+    const rest = part.slice(sep.index + sep[0].length);
+    const end = rest.search(/"\s*\}/);
+    const desc = unescapeLoose(end >= 0 ? rest.slice(0, end) : rest);
+    if (!title || seen.has(title)) continue;
+    seen.add(title);
+    cards.push({ title, desc });
+  }
+  let summary = '';
+  const sm = /"summary"\s*:\s*"/.exec(raw);
+  if (sm) {
+    const rest = raw.slice(sm.index + sm[0].length);
+    const end = rest.search(/"\s*(?:,\s*"cards"|\})/);
+    summary = unescapeLoose(end >= 0 ? rest.slice(0, end) : '');
+  }
+  return { cards: cards.slice(0, 6), summary };
+}
+
+/** 点了一张卡：进请求和存档的那句话。 */
+export function cardToStep(card: ActionCard): string {
+  const title = card.title.trim().replace(/[。.]+$/, '');
+  const desc = card.desc.trim();
+  return desc ? `${title}。${desc}` : title;
+}
+
+// ───────────────────────────── 由头灵感 ─────────────────────────────
+
+/** 读者想不出由头时，帮着起几个。 */
+export function premiseIdeasMessages(ctx: PromptContext): ChatMessage[] {
+  const T = ctx.target.name;
+  const P = ctx.persona.name;
+  const personaText =
+    ctx.persona.kind === 'custom'
+      ? `${P}是读者自己设的人物。${ctx.persona.note?.trim() ?? ''}`
+      : ctx.personaDossier
+        ? dossierText(ctx.personaDossier, { brief: true })
+        : `${P}是书里的人物。`;
+  const system = [
+    `一位成年读者读成人向长篇小说《${ctx.bookTitle}》读到了某一处，想看一段书里没写的、${P}和${T}之间的番外，读者代入的是${P}。帮他起${CARD_COUNT}个由头。`,
+    `每个由头一两句话，说清什么时候、在哪、怎么起的头，让人一看就知道这一段的看点在哪。` +
+      `看点从这两个人自己身上长出来：他们的身份、身子、脾气，和两人之间到目前为止发生过的事。${CARD_COUNT}个彼此是不同的看点。` +
+      `这是情色读者，由头要色、要具体。只用小传里有的人、地方和东西；读者没读到的情节不许出现。`,
+    `只输出一个 JSON 对象，不要别的字：{"ideas":["由头","由头"]}`,
+  ].join('\n\n');
+  const user = `【${T}】\n${dossierText(ctx.target)}\n\n【${P}】\n${personaText}` + (ctx.recent.trim() ? `\n\n${recentBlock(ctx)}` : '');
+  return [
+    { role: 'system', content: system },
+    { role: 'user', content: user },
+  ];
+}
+
+export function parseIdeas(raw: string): string[] {
+  try {
+    const o = JSON.parse(jsonCandidate(raw)) as { ideas?: unknown };
+    if (!Array.isArray(o.ideas)) return [];
+    const out: string[] = [];
+    for (const x of o.ideas) {
+      const s = stringField(x);
+      if (s && !out.includes(s)) out.push(s);
+    }
+    return out.slice(0, 6);
+  } catch {
+    return [];
+  }
+}
