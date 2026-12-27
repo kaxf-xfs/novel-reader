@@ -21,6 +21,11 @@ const COVER_ART: Readonly<Record<string, ImageSourcePropType>> = {
   龙魂侠影: require('../../../assets/covers/longhun.jpg'),
   '无职转生：剑，魔法帽与恋爱系统': require('../../../assets/covers/wuzhi.jpg'),
   风月大陆: require('../../../assets/covers/fengyue.jpg'),
+  // 创作区（电脑上 ai-writer 里自己在写的书）：书名就是 ai-writer 里的小说名，创作区首页直接拿它调 BookCover。
+  江山美人赋: require('../../../assets/covers/jiangshan.jpg'),
+  夏洛蒂娜女仆洋馆: require('../../../assets/covers/xialuodina.jpg'),
+  神女赋: require('../../../assets/covers/shennv.jpg'),
+  翻云覆雨: require('../../../assets/covers/fanyun.jpg'),
 };
 
 /**

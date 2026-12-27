@@ -92,6 +92,9 @@ const SHOTS = {
   // 2026-12-26：流断了之后（锁屏、切 App）正文接着往下长；旧版电脑端对照
   '68-story-polling-livetext': ['scene=story-writing-polling&theme=dark&long=1&do=hold:writer-chunk-90,end,click:card-0,wait:300,click:card-0-go,wait:6000,end', 12000],
   '69-story-polling-old': ['scene=story-writing-polling-old&theme=dark&long=1&do=hold:writer-chunk-90,end,click:card-0,wait:300,click:card-0-go,wait:6000,end', 12000],
+  // 2026-12-26：创作区首页显示自写小说的定稿封面（书名换成真书名）
+  '70-home-covers': ['scene=home&real=1', 3000],
+  '71-home-covers-end': ['scene=home&real=1&do=show:novel-n4,wait:300', 3000],
 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
