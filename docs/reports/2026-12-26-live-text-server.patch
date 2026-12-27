@@ -1,0 +1,263 @@
+diff --git a/src/app/api/workflow-logs/live/route.ts b/src/app/api/workflow-logs/live/route.ts
+index a24fb2e..c54918c 100644
+--- a/src/app/api/workflow-logs/live/route.ts
++++ b/src/app/api/workflow-logs/live/route.ts
+@@ -1,6 +1,7 @@
+ import { NextRequest } from "next/server";
+ import * as db from "@/lib/db";
+ import { ensureMigrated } from "@/lib/db";
++import { readLiveText } from "@/lib/live-text";
+ 
+ export async function GET(req: NextRequest) {
+   const { searchParams } = new URL(req.url);
+@@ -8,5 +9,13 @@ export async function GET(req: NextRequest) {
+   const novelId = searchParams.get("novelId") ?? defaultCtx.novelId;
+   const sessionId = searchParams.get("sessionId") ?? defaultCtx.sessionId;
+   const liveRun = db.readLiveRun(novelId, sessionId);
++  // 手机端（读书 App）带 textFrom：顺带回正在写的正文（见 lib/live-text.ts）。不带就和原来一样
++  const textFrom = searchParams.get("textFrom");
++  if (textFrom !== null) {
++    const liveText = readLiveText({ novelId, sessionId }, liveRun?.runId ?? null, Number(textFrom), searchParams.get("textTail") ?? "");
++    if (liveRun) return Response.json({ ...liveRun, liveText });
++    // 润色（continue reject）时 live_run.json 要等正文写完才第一次写，这段时间只回正文
++    if (liveText) return Response.json({ liveText });
++  }
+   return Response.json(liveRun ?? null);
+ }
+diff --git a/src/app/api/workflow/continue/route.ts b/src/app/api/workflow/continue/route.ts
+index dd74c7a..b775361 100644
+--- a/src/app/api/workflow/continue/route.ts
++++ b/src/app/api/workflow/continue/route.ts
+@@ -9,6 +9,7 @@ import { readObservedBackgroundCache } from "@/lib/background-cache";
+ import { PHASE2_AWAIT_MAX_POLLS, planDirectContinuationPhase2, planPhase2Continuation } from "@/lib/phase2-continuation";
+ import { applyAvailablePhase2ResultsOnce, applyPhase2ResultsOnce, withFreshPhase2Gate, type Phase2Results } from "@/lib/phase2-apply";
+ import * as db from "@/lib/db";
++import { noteLiveText } from "@/lib/live-text";
+ import type { WorkflowContinueBody, WorkflowProgress, WorkflowRunRecord, WorkflowStepResult, WorkflowPendingState, PlotArcUpdateResult } from "@/types";
+ // 后台预推进的既有轮询窗口最长约 15 分钟；路由期限必须覆盖它，避免 120 秒时被平台截断。
+ export const maxDuration = 900;
+@@ -371,6 +372,7 @@ export async function POST(req: NextRequest) {
+           while (!next.done) {
+             const value = next.value as WorkflowProgress;
+             send("progress", { ...value, runId });
++            noteLiveText(ctx, runId, value); // 手机断线后靠它接着看正在写的正文
+             const stepResult = toStepResult(value);
+             if (stepResult) {
+               steps.push(stepResult);
+diff --git a/src/app/api/workflow/director-approve/route.ts b/src/app/api/workflow/director-approve/route.ts
+index 4ab0fc8..4019ca9 100644
+--- a/src/app/api/workflow/director-approve/route.ts
++++ b/src/app/api/workflow/director-approve/route.ts
+@@ -6,6 +6,7 @@
+ import { NextRequest } from "next/server";
+ import { runWorkflowFromWorldkeeper, precomputePhase2AndCache } from "@/lib/workflow-engine";
+ import * as db from "@/lib/db";
++import { noteLiveText } from "@/lib/live-text";
+ import type { WorkflowProgress, WorkflowStepResult, WorkflowRunRecord, ChapterPlan } from "@/types";
+ 
+ export const maxDuration = 120;
+@@ -68,6 +69,7 @@ export async function POST(req: NextRequest) {
+         while (!next.done) {
+           const value = next.value as WorkflowProgress;
+           send("progress", { ...value, runId });
++          noteLiveText(ctx, runId, value); // 手机断线后靠它接着看正在写的正文
+           const stepResult = toStepResult(value);
+           if (stepResult) {
+             steps.push(stepResult);
+diff --git a/src/app/api/workflow/route.ts b/src/app/api/workflow/route.ts
+index 854ed75..be2c144 100644
+--- a/src/app/api/workflow/route.ts
++++ b/src/app/api/workflow/route.ts
+@@ -8,6 +8,7 @@ import { runDirectorPlanOnly, runWorkflowSkipDirector, precomputePhase2AndCache
+ import { ensureMigrated } from "@/lib/db";
+ import { WRITER_OVERRIDE_GEMINI_API } from "@/lib/gemini-sub";
+ import * as db from "@/lib/db";
++import { noteLiveText } from "@/lib/live-text";
+ import type { WorkflowProgress, WorkflowStepResult, WorkflowRunRecord, DataContext, SceneContinuity } from "@/types";
+ 
+ export const maxDuration = 120;
+@@ -136,6 +137,7 @@ export async function POST(req: NextRequest) {
+           while (!next.done) {
+             const value = next.value as WorkflowProgress;
+             send("progress", { ...value, runId });
++            noteLiveText(ctx, runId, value); // 手机断线后靠它接着看正在写的正文
+             const stepResult = toStepResult(value);
+             if (stepResult) {
+               steps.push(stepResult);
+diff --git a/src/lib/db.ts b/src/lib/db.ts
+index 3aa53ae..c2a841b 100644
+--- a/src/lib/db.ts
++++ b/src/lib/db.ts
+@@ -46,6 +46,7 @@ import {
+   sanitizeSettledFacts,
+   type ChapterFacts,
+ } from "@/lib/settled-facts";
++import { dropLiveText } from "@/lib/live-text";
+ 
+ const DATA_ROOT = path.join(process.cwd(), "data");
+ const NOVELS_DIR = path.join(DATA_ROOT, "novels");
+@@ -1245,6 +1246,7 @@ export function readLiveRun(novelId: string, sessionId: string): LiveRunData | n
+ export function clearLiveRun(novelId: string, sessionId: string): void {
+   const f = liveRunFile(novelId, sessionId);
+   if (fs.existsSync(f)) fs.unlinkSync(f);
++  dropLiveText({ novelId, sessionId }); // 这一轮结束：内存里攒的正文也不要了
+ }
+ 
+ /**
+diff --git a/src/lib/live-text.ts b/src/lib/live-text.ts
+new file mode 100644
+index 0000000..3a9cec6
+--- /dev/null
++++ b/src/lib/live-text.ts
+@@ -0,0 +1,93 @@
++/**
++ * 正在写的这一章已经写出来的正文（只放内存，不落盘）。
++ *
++ * 为什么要有：手机端边写边看靠的是 /api/workflow 这类接口的 SSE 流。写一章要三四分钟，
++ * 手机一锁屏、一切 App，iOS 就把这条连接掐了，之后手机只能隔几秒问一次
++ * /api/workflow-logs/live。live_run.json 只记步骤、不带正文，于是手机要等整章写完才看得到字。
++ * 这里把写正文那一步的片段攒起来，live 接口带 textFrom 参数时，把新写的部分一起回给手机。
++ *
++ * 不落盘：一章上万个片段，每个都写盘太频繁；服务重启时这一轮本来也断了。
++ * 放在 globalThis 上：next start 里不同路由各自打包，模块级变量不一定是同一份。
++ */
++
++interface Entry {
++  runId: string;
++  text: string;
++  thinkingChars: number;
++  writerDone: boolean;
++  updatedAt: number;
++}
++
++export interface LiveTextSlice {
++  runId: string;
++  /** 这次回的 text 从第几个字（UTF-16 下标）开始；0 = 整段，手机应整段替换。 */
++  from: number;
++  text: string;
++  /** 现在一共写了多少字（UTF-16 长度）。 */
++  total: number;
++  thinkingChars: number;
++  /** 写正文这一步已经结束（text 是清理过的终稿，之后在审读）。 */
++  writerDone: boolean;
++}
++
++type Ctx = { novelId: string; sessionId: string };
++
++const g = globalThis as typeof globalThis & { __aiWriterLiveText?: Map<string, Entry> };
++const store: Map<string, Entry> = (g.__aiWriterLiveText ??= new Map());
++
++/** 一个小时没动静的条目当成残留，顺手清掉（正常情况下 clearLiveRun 时就删了）。 */
++const MAX_IDLE_MS = 60 * 60_000;
++/** 手机带来核对位置用的「末尾几个字」最长这么长。 */
++const MAX_TAIL = 16;
++
++const keyOf = (ctx: Ctx) => `${ctx.novelId}\u0000${ctx.sessionId}`;
++
++function prune(now: number) {
++  for (const [k, e] of store) if (now - e.updatedAt > MAX_IDLE_MS) store.delete(k);
++}
++
++/**
++ * 工作流每发一条进度就调一次（和 send("progress") 放在一起）。只认写正文这一步：
++ * running = 新一次落笔（清空重来，润色、重试都走这里）；streaming = 正文片段；
++ * thinking_delta = 思考片段（只记字数）；done = 终稿（引擎会清理一遍，和片段拼起来的不一定一样）。
++ */
++export function noteLiveText(ctx: Ctx, runId: string, p: { step?: string; status?: string; delta?: unknown; fullOutput?: unknown }): void {
++  if (p.step !== "writer" || !runId) return;
++  const k = keyOf(ctx);
++  const now = Date.now();
++  let e = store.get(k);
++  if (p.status === "running" || !e || e.runId !== runId) {
++    if (p.status !== "running" && p.status !== "streaming" && p.status !== "thinking_delta" && p.status !== "done") return;
++    e = { runId, text: "", thinkingChars: 0, writerDone: false, updatedAt: now };
++    store.set(k, e);
++    prune(now);
++  }
++  if (p.status === "streaming" && typeof p.delta === "string") e.text += p.delta;
++  else if (p.status === "thinking_delta" && typeof p.delta === "string") e.thinkingChars += p.delta.length;
++  else if (p.status === "done") {
++    if (typeof p.fullOutput === "string" && p.fullOutput) e.text = p.fullOutput;
++    e.writerDone = true;
++  }
++  e.updatedAt = now;
++}
++
++/** 这一轮结束（clearLiveRun）时删掉。 */
++export function dropLiveText(ctx: Ctx): void {
++  store.delete(keyOf(ctx));
++}
++
++/**
++ * 手机来问：它手上已经有前 from 个字，末尾几个字是 tail。对得上就只回后面新写的部分；
++ * 对不上（写完时引擎清理过正文、换了一轮、手机手上的不是这一轮的……）就整段回，from = 0。
++ * runId = live_run.json 里的那一轮，对不上的（残留）不回；null = 没有 live_run.json
++ * （润色时要等正文写完才第一次写它），这时有就回（这一轮结束时 clearLiveRun 已经删掉了旧的）。
++ */
++export function readLiveText(ctx: Ctx, runId: string | null, from: number, tail: string): LiveTextSlice | null {
++  const e = store.get(keyOf(ctx));
++  if (!e || (runId !== null && e.runId !== runId)) return null;
++  const total = e.text.length;
++  const t = tail.slice(-MAX_TAIL);
++  const ok = Number.isInteger(from) && from > 0 && from <= total && (!t || e.text.slice(from - t.length, from) === t);
++  const start = ok ? from : 0;
++  return { runId: e.runId, from: start, text: e.text.slice(start), total, thinkingChars: e.thinkingChars, writerDone: e.writerDone };
++}
+diff --git a/tests/live-text.test.ts b/tests/live-text.test.ts
+new file mode 100644
+index 0000000..98344b0
+--- /dev/null
++++ b/tests/live-text.test.ts
+@@ -0,0 +1,52 @@
++import test from "node:test";
++import assert from "node:assert/strict";
++import { dropLiveText, noteLiveText, readLiveText } from "../src/lib/live-text";
++
++const ctx = { novelId: "n-live-test", sessionId: "s1" };
++
++test("攒写正文的片段；手机带着已有位置来问时只回新写的部分", () => {
++  dropLiveText(ctx);
++  noteLiveText(ctx, "r1", { step: "writer", status: "running" });
++  noteLiveText(ctx, "r1", { step: "writer", status: "thinking_delta", delta: "想一想" });
++  noteLiveText(ctx, "r1", { step: "writer", status: "streaming", delta: "雨是后半夜" });
++  noteLiveText(ctx, "r1", { step: "writer", status: "streaming", delta: "落下来的。" });
++  noteLiveText(ctx, "r1", { step: "critic", status: "running" }); // 别的步骤不管
++
++  assert.deepEqual(readLiveText(ctx, "r1", 0, ""), { runId: "r1", from: 0, text: "雨是后半夜落下来的。", total: 10, thinkingChars: 3, writerDone: false });
++  assert.deepEqual(readLiveText(ctx, "r1", 5, "后半夜"), { runId: "r1", from: 5, text: "落下来的。", total: 10, thinkingChars: 3, writerDone: false });
++  // 已经全有了：回空串
++  assert.equal(readLiveText(ctx, "r1", 10, "的。")?.text, "");
++});
++
++test("位置对不上（末尾几个字不一样、超出总长、不是整数）就整段回", () => {
++  dropLiveText(ctx);
++  noteLiveText(ctx, "r1", { step: "writer", status: "streaming", delta: "一二三四五" });
++  assert.equal(readLiveText(ctx, "r1", 3, "XX")?.from, 0);
++  assert.equal(readLiveText(ctx, "r1", 9, "")?.from, 0);
++  assert.equal(readLiveText(ctx, "r1", Number.NaN, "")?.from, 0);
++  assert.equal(readLiveText(ctx, "r1", 3, "二三")?.from, 3);
++});
++
++test("写完时引擎清理过的终稿替换掉拼起来的片段；手机按旧位置来问会拿到整段", () => {
++  dropLiveText(ctx);
++  noteLiveText(ctx, "r1", { step: "writer", status: "streaming", delta: "**第一章**\n\n正文" });
++  noteLiveText(ctx, "r1", { step: "writer", status: "done", fullOutput: "正文" });
++  const r = readLiveText(ctx, "r1", 10, "\n\n正文");
++  assert.deepEqual(r, { runId: "r1", from: 0, text: "正文", total: 2, thinkingChars: 0, writerDone: true });
++});
++
++test("新一次落笔（润色 / 重试）清空重来；runId 对不上的不回；这一轮结束删掉", () => {
++  dropLiveText(ctx);
++  noteLiveText(ctx, "r1", { step: "writer", status: "streaming", delta: "旧稿" });
++  noteLiveText(ctx, "r1", { step: "writer", status: "running" });
++  noteLiveText(ctx, "r1", { step: "writer", status: "streaming", delta: "新" });
++  assert.equal(readLiveText(ctx, "r1", 0, "")?.text, "新");
++  assert.equal(readLiveText(ctx, "r2", 0, ""), null);
++  noteLiveText(ctx, "r2", { step: "writer", status: "streaming", delta: "另一轮" });
++  assert.equal(readLiveText(ctx, "r2", 0, "")?.text, "另一轮");
++  // 没有 live_run.json（润色写到一半）：有就回
++  assert.equal(readLiveText(ctx, null, 0, "")?.text, "另一轮");
++  dropLiveText(ctx);
++  assert.equal(readLiveText(ctx, null, 0, ""), null);
++  assert.equal(readLiveText(ctx, "r2", 0, ""), null);
++});

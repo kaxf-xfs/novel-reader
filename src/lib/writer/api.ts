@@ -1,7 +1,8 @@
 /**
  * AI 写作功能区：后端接口一览（薄封装，只管路径和形状）。
  *
- * 全部是 ai-writer 现成的接口，手机端没有要求后端加任何东西。
+ * 全部是 ai-writer 现成的接口。唯一要电脑端配合的是 live 接口的 textFrom（续接正在写的正文，
+ * 2026-12-26 加的），旧版电脑端不认也不影响别的功能。
  */
 
 import type { WriterClient } from './client';
@@ -97,8 +98,13 @@ export class WriterApi {
     return this.client.request<PendingSnapshot>(`/api/workflow/pending?${ctxQuery(ctx)}`, { signal });
   }
 
-  getLive(ctx: DataContext, signal?: AbortSignal): Promise<LiveRun | null> {
-    return this.client.request<LiveRun | null>(`/api/workflow-logs/live?${ctxQuery(ctx)}`, { signal });
+  /**
+   * 进行中的步骤。带 text 时顺带要正在写的正文：手上已经有前 from 个字、末尾是 tail，
+   * 电脑端对得上就只回后面新写的（新版 ai-writer 才认，旧版忽略这两个参数）。
+   */
+  getLive(ctx: DataContext, text?: { from: number; tail: string }, signal?: AbortSignal): Promise<LiveRun | null> {
+    const extra = text ? `&textFrom=${text.from}${text.tail ? `&textTail=${q(text.tail)}` : ''}` : '';
+    return this.client.request<LiveRun | null>(`/api/workflow-logs/live?${ctxQuery(ctx)}${extra}`, { signal });
   }
 
   getLatestRun(ctx: DataContext, signal?: AbortSignal): Promise<WorkflowRun | null> {

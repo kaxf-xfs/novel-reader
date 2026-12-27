@@ -154,6 +154,22 @@ export interface LiveRun {
   startedAt?: string;
   trigger?: string;
   steps?: WorkflowStep[];
+  /**
+   * 正在写的正文（问的时候带了 textFrom 才有）。键存在（哪怕是 null）= 电脑端支持续接正文；
+   * 旧版电脑端没有这个键。见 ai-writer `src/lib/live-text.ts`。
+   */
+  liveText?: LiveText | null;
+}
+
+/** 电脑端回的「正在写的正文」：从 from 开始的那一段（from = 0 是整段，要整段替换）。 */
+export interface LiveText {
+  runId: string;
+  from: number;
+  text: string;
+  total: number;
+  thinkingChars?: number;
+  /** 写正文这一步已经结束（text 是清理过的终稿，后台在审读）。 */
+  writerDone?: boolean;
 }
 
 export interface WorkflowRun {

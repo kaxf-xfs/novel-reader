@@ -1,0 +1,2 @@
+# 补丁文件按字节原样保存：检出时换成 CRLF 会让 git apply 打不上
+*.patch -text

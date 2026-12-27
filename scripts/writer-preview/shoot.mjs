@@ -82,6 +82,9 @@ const SHOTS = {
   '60-story-header-top': ['scene=story-choose&theme=dark&long=1&do=top', 4500],
   '61-story-header-mid': ['scene=story-choose&theme=dark&long=1&do=pos:2200,wait:500', 6000],
   '62-story-header-bottom': ['scene=story-choose&theme=dark&long=1&do=end', 4500],
+  // 2026-12-26：流断了之后（锁屏、切 App）正文接着往下长；旧版电脑端对照
+  '63-story-polling-livetext': ['scene=story-writing-polling&theme=dark&long=1&do=hold:writer-chunk-90,end,click:card-0,wait:300,click:card-0-go,wait:6000,end', 12000],
+  '64-story-polling-old': ['scene=story-writing-polling-old&theme=dark&long=1&do=hold:writer-chunk-90,end,click:card-0,wait:300,click:card-0-go,wait:6000,end', 12000],
 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
