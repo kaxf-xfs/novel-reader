@@ -300,12 +300,27 @@ export async function runTurn(deps: RoleplayDeps, p: RunTurnParams): Promise<Run
   return { text, cutOff: res.finishReason === 'length', whole: !res.streamed, ctx, ...(weigh ? { weigh } : {}) };
 }
 
+/**
+ * 算账里引号括着的现成台词去掉，只留盘算：合并轮挑刺看到正文逐字照搬（至少 7 段），对方像照着稿子演。
+ * 点词用的短引号（只肯走到「握手」与「拥抱」之间、以「查营」为由）留着——收尾轮挑刺看到连它们一起删了，
+ * 算账里剩下「只肯走到与之间」这种缺字。算台词的：跟在冒号逗号后面、跟在「道」「说」这类字后面、
+ * 里头带标点、或者长过十个字的。纯函数。
+ */
+export function stripWeighLines(text: string): string {
+  return text
+    .replace(/([：:，,]?)(\s*)([“「『"])([^”」』"\n]*)([”」』"])/g, (all: string, lead: string, _sp: string, _o: string, inner: string, _c: string, offset: number, whole: string) => {
+      const before = whole.slice(0, offset).trimEnd().slice(-1);
+      const spoken = lead !== '' || /[道说問问答骂喝啐笑]/.test(before) || /[，。！？…；,.!?;~～]/.test(inner) || inner.length > 10;
+      return spoken ? '' : all;
+    })
+    .trim();
+}
+
 /** 替对方算账：短活，出错就当没有（照平常写），不挡正文。 */
 async function runWeigh(deps: RoleplayDeps, ctx: PromptContext, turns: RoleplayTurn[], signal?: AbortSignal): Promise<string> {
   try {
     const res = await complete({ model: resolveModel(deps.config, 'fast', 'weigh'), messages: weighMessages(ctx, turns), signal, fetchPlain: deps.fetchPlain });
-    // 引号里的现成台词不交给写正文的：合并轮挑刺看到正文逐字照搬（至少 7 段），对方像照着稿子演。
-    return res.content.replace(/[：:，,]?\s*[“「"][^”」"\n]*[”」"]/g, '').trim();
+    return stripWeighLines(res.content);
   } catch (e) {
     if (signal?.aborted || (e instanceof AiError && e.kind === 'cancelled')) throw e;
     return '';

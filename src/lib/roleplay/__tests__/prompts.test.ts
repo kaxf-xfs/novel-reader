@@ -376,6 +376,8 @@ describe('对面的人演真（第六轮）', () => {
     expect(system.content).toContain('写手动笔之前，你替阿岚把这一下想透');
     expect(system.content).toContain('依了，这件事是不是就了了——过后对方手里多了什么、会不会有下一回、对不住谁、往后怎么做人；不依又会怎样');
     expect(system.content).toContain('身边有谁倚仗得上、能替阿岚出头出主意');
+    // 12-28 用户：地位差、她凭身份该有的脾气，从身份推，放在算账这一步（不进小传）
+    expect(system.content).toContain('阿岚和石九各是什么身份、地位差着多少，阿岚凭这个身份平日该有的脾气和底气');
     expect(system.content).toContain('这一段里走到哪一步为止');
     expect(system.content).toContain('不为了拧而拧');
     expect(system.content).toContain('心里情不情愿，身子上动不动情，一并说清');

@@ -43,14 +43,17 @@ describe('dossierMessages', () => {
     expect(system.content).toContain('原文里出现过几回');
     // 口头上换着用的自称（只用过一回的）也列出来，代码才数得到、对话才管得住
     expect(system.content).toContain('口头上换着用的自称都算，只用过一回的也写上');
-    expect(DOSSIER_PROMPT_VERSION).toBe('rp-d6');
-    // 第六轮（两路合并）：凭什么立足、最怕丢什么、败露了会怎样；对亲近的人和对外人分开写，在某几个人跟前的样子不当成对谁都这样
-    expect(system.content).toContain('凭什么立足——出身、身上的本事、使唤得动的人、倚仗得上的人');
-    expect(system.content).toContain('最怕丢的是什么，有什么是不能叫人知道的');
-    expect(system.content).toContain('瞒着的事要是败露、有人冒犯了阿岚，各会落到什么下场');
-    expect(system.content).toContain('对亲近的人和对外人、对上头的人和对手下的人各是什么样子，分开写');
-    expect(system.content).toContain('不把阿岚在那几个人跟前的样子当成对谁都这样');
-    expect(system.content).toContain('原文写过阿岚被人冒犯、和人争执时怎么应的，照实记下');
+    expect(DOSSIER_PROMPT_VERSION).toBe('rp-d7');
+    // rp-d7（12-28 用户「不要 overfit」）：替模型列好的答案撤掉——凭什么立足、最怕丢什么、败露了会怎样、被冒犯怎么应、分开写的清单
+    for (const gone of ['凭什么立足', '最怕丢', '败露', '被人冒犯', '对上头的人和对手下的人', '使唤得动的人']) {
+      expect(system.content).not.toContain(gone);
+    }
+    expect(system.content).toContain('【身份与处境】阿岚是谁，在这个世界里站在什么位置，听谁的、管着谁，日子是怎么过的。\n');
+    // 原文没写的那几面照身份推，不拿「原文未写」挡；在某几个人跟前的样子不当成对谁都这样
+    expect(system.content).toContain('照阿岚的身份、出身、处境自然推得出来的，就推出来写，这不算替作者补；原文没写、也推不出来的，才写原文未写');
+    expect(system.content).not.toContain('原文没写到的相貌、往事、心思');
+    expect(system.content).toContain('原文没有材料、也推不出来的那一节，只写「原文未写」');
+    expect(system.content).toContain('不当成阿岚对谁都这样；在别人跟前是什么样，照阿岚的身份、出身和处境推出来写');
     expect(system.content).toContain('原文里没有的现代说法不拿来概括');
     // 情色护栏不动
     expect(system.content).toContain('不换成含蓄的说法，不略过');

@@ -1,7 +1,7 @@
 import { AiError } from '../../ai/client';
 import { RoleplayController, newSession, type ControllerState } from '../controller';
 import { resetStreamState } from '../engine';
-import { cleanOutput, ensureDossier, prepareContext, readRecentTail, resetRunCaches, runCards, runPremiseIdeas, runTurn, type RoleplayDeps } from '../run';
+import { cleanOutput, ensureDossier, prepareContext, readRecentTail, resetRunCaches, runCards, runPremiseIdeas, runTurn, stripWeighLines, type RoleplayDeps } from '../run';
 import { createMemoryRoleplayStore } from '../store';
 import { RoleplayError, type RoleplayTurn } from '../types';
 import { TEST_CONFIG, dossierReply, fakeFetch, kindOf, requestText, seedBook, type FakeRequest } from '../testing/fixtures';
@@ -515,6 +515,19 @@ describe('番外先替对方算账（第六轮）', () => {
     expect(res.weigh).toBe('阿岚先认下，冷冷回一句再拖到明日；嘴上说也行。');
     const write = requests.find((r) => kindOf(r) === 'write') as FakeRequest;
     expect(write.body.messages[write.body.messages.length - 1].content).not.toContain('你还要怎样');
+  });
+
+  // 收尾轮挑刺：连点词的短引号也删了，算账里剩下「只肯走到与之间」「再以为由」这种缺字。
+  it('算账里点词的短引号留着，只删台词', () => {
+    expect(stripWeighLines('她只肯走到“握手”与“拥抱”之间，再以「查营」为由把他支开。')).toBe(
+      '她只肯走到“握手”与“拥抱”之间，再以「查营」为由把他支开。',
+    );
+    expect(stripWeighLines('他叫她“小妹”，她不认。')).toBe('他叫她“小妹”，她不认。');
+    // 带标点的、跟在冒号逗号后面的、跟在「道」「说」后面的、太长的，都是台词。
+    expect(stripWeighLines('阿岚冷冷道“滚。”她话里没有余地。')).toBe('阿岚冷冷道她话里没有余地。');
+    expect(stripWeighLines('阿岚回一句：“是我的”再拖到明日。')).toBe('阿岚回一句再拖到明日。');
+    expect(stripWeighLines('阿岚心里只有“你这样的人也配来要挟我的身子”这一念。')).toBe('阿岚心里只有这一念。');
+    expect(stripWeighLines('阿岚只说“不行”')).toBe('阿岚只说');
   });
 
   it('算账失败不挡正文：照平常写，落笔提醒里没有那一块', async () => {
