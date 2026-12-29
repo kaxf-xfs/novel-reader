@@ -218,6 +218,19 @@ describe('一整轮（端到端防剧透）', () => {
     await expect(run).rejects.toMatchObject({ kind: 'empty' });
   });
 
+  // 合并轮实测：DeepSeek 偶尔把整段正文写进思考、正式输出是空的（番外第二段约 8%），原样再要一次多半就有了。
+  it('模型头一回什么都没写：原样再要一次，第二回有字就用；两回都空才报错', async () => {
+    let writes = 0;
+    const one = setup((req) => (kindOf(req) === 'dossier' ? dossierReply('阿岚') : (writes += 1) === 1 ? '  ' : '她抬起眼。'));
+    const res = await runTurn(one.deps, { ...one.scope, session: { mode: 'chat', quality: 'fast' }, turns: [userTurn('在吗')], onDelta: () => undefined });
+    expect(res.text).toBe('她抬起眼。');
+    expect(writes).toBe(2);
+    let tries = 0;
+    const two = setup((req) => (kindOf(req) === 'dossier' ? dossierReply('阿岚') : ((tries += 1), '')));
+    await expect(runTurn(two.deps, { ...two.scope, session: { mode: 'story', quality: 'fine' }, turns: [userTurn('夜里', 'premise')], onDelta: () => undefined })).rejects.toMatchObject({ kind: 'empty' });
+    expect(tries).toBe(2);
+  });
+
   it('cleanOutput：去掉开头自加的标题和末尾的「未完待续」', () => {
     expect(cleanOutput('【番外】\n\n正文一\r\n正文二\n（未完待续）')).toBe('正文一\n正文二');
     expect(cleanOutput('## 夜\n正文')).toBe('正文');
@@ -493,6 +506,15 @@ describe('番外先替对方算账（第六轮）', () => {
     expect(last.role).toBe('system');
     expect(last.content).toContain('【写之前替阿岚想过的这一下】\n阿岚不会当场应，先拖着。');
     expectNoSpoiler(requests);
+  });
+
+  // 合并轮挑刺：算账里写了现成的台词，正文逐字照搬（至少 7 段），对方像照稿演。引号里的话不交给写正文的。
+  it('算账里带的引号台词去掉，只留盘算', async () => {
+    const { deps, scope, requests } = weighSetup(() => '阿岚先认下，冷冷回一句：“是我的。你还要怎样？”再拖到明日；嘴上说，「我记下你了」也行。');
+    const res = await runTurn(deps, { ...scope, session: { mode: 'story', quality: 'fine' }, turns: [userTurn('夜里，帐中', 'premise')], onDelta: () => undefined });
+    expect(res.weigh).toBe('阿岚先认下，冷冷回一句再拖到明日；嘴上说也行。');
+    const write = requests.find((r) => kindOf(r) === 'write') as FakeRequest;
+    expect(write.body.messages[write.body.messages.length - 1].content).not.toContain('你还要怎样');
   });
 
   it('算账失败不挡正文：照平常写，落笔提醒里没有那一块', async () => {

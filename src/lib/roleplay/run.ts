@@ -274,21 +274,26 @@ export async function runTurn(deps: RoleplayDeps, p: RunTurnParams): Promise<Run
   const messages = partial ? [...base, ...continueMessages(partial)] : base;
   const model = resolveModel(deps.config, p.session.quality, p.session.mode);
   let started = false;
-  const res = await generate({
-    model,
-    messages,
-    signal: p.signal,
-    fetchStream: deps.fetchStream,
-    fetchPlain: deps.fetchPlain,
-    onWhole: p.onWhole,
-    onDelta: (d) => {
-      if (!started) {
-        started = true;
-        p.onStage?.({ kind: 'writing' });
-      }
-      p.onDelta(d);
-    },
-  });
+  const once = () =>
+    generate({
+      model,
+      messages,
+      signal: p.signal,
+      fetchStream: deps.fetchStream,
+      fetchPlain: deps.fetchPlain,
+      onWhole: p.onWhole,
+      onDelta: (d) => {
+        if (!started) {
+          started = true;
+          p.onStage?.({ kind: 'writing' });
+        }
+        p.onDelta(d);
+      },
+    });
+  let res = await once();
+  // 12-28 合并轮实测：DeepSeek 偶尔把整段正文写进思考、正式输出一个字也没有（番外第二段约 8%，对话也有）。
+  // 一个字都没显示出来时原样再要一次，读者只是多等一会儿；两回都空才报错。接着写的不算（见下）。
+  if (!partial && !started && !cleanOutput(res.content).trim() && !p.signal?.aborted) res = await once();
   const text = partial ? res.content.replace(/\r\n/g, '\n') : cleanOutput(res.content);
   // 接着写时模型认为已经写完、什么都没补，不算错：半截就是全部。
   if (!text.trim() && !partial) throw new RoleplayError('empty', '这一轮没有写出内容');
@@ -299,7 +304,8 @@ export async function runTurn(deps: RoleplayDeps, p: RunTurnParams): Promise<Run
 async function runWeigh(deps: RoleplayDeps, ctx: PromptContext, turns: RoleplayTurn[], signal?: AbortSignal): Promise<string> {
   try {
     const res = await complete({ model: resolveModel(deps.config, 'fast', 'weigh'), messages: weighMessages(ctx, turns), signal, fetchPlain: deps.fetchPlain });
-    return res.content.trim();
+    // 引号里的现成台词不交给写正文的：合并轮挑刺看到正文逐字照搬（至少 7 段），对方像照着稿子演。
+    return res.content.replace(/[：:，,]?\s*[“「"][^”」"\n]*[”」"]/g, '').trim();
   } catch (e) {
     if (signal?.aborted || (e instanceof AiError && e.kind === 'cancelled')) throw e;
     return '';
