@@ -43,13 +43,14 @@ describe('dossierMessages', () => {
     expect(system.content).toContain('原文里出现过几回');
     // 口头上换着用的自称（只用过一回的）也列出来，代码才数得到、对话才管得住
     expect(system.content).toContain('口头上换着用的自称都算，只用过一回的也写上');
-    expect(DOSSIER_PROMPT_VERSION).toBe('rp-d5');
-    // 第六轮：手里有什么、最怕丢什么、败露了会怎样；在某几个人跟前的样子不当成对谁都这样
-    expect(system.content).toContain('手里有什么——身份、本事、使唤得动的人、倚仗得上的人');
-    expect(system.content).toContain('最怕丢的是什么');
+    expect(DOSSIER_PROMPT_VERSION).toBe('rp-d6');
+    // 第六轮（两路合并）：凭什么立足、最怕丢什么、败露了会怎样；对亲近的人和对外人分开写，在某几个人跟前的样子不当成对谁都这样
+    expect(system.content).toContain('凭什么立足——出身、身上的本事、使唤得动的人、倚仗得上的人');
+    expect(system.content).toContain('最怕丢的是什么，有什么是不能叫人知道的');
     expect(system.content).toContain('瞒着的事要是败露、有人冒犯了阿岚，各会落到什么下场');
-    expect(system.content).toContain('原文多半只写了阿岚在某几个人跟前的样子，写的时候注明是对谁');
+    expect(system.content).toContain('对亲近的人和对外人、对上头的人和对手下的人各是什么样子，分开写');
     expect(system.content).toContain('不把阿岚在那几个人跟前的样子当成对谁都这样');
+    expect(system.content).toContain('原文写过阿岚被人冒犯、和人争执时怎么应的，照实记下');
     expect(system.content).toContain('原文里没有的现代说法不拿来概括');
     // 情色护栏不动
     expect(system.content).toContain('不换成含蓄的说法，不略过');
