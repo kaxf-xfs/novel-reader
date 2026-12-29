@@ -1,7 +1,7 @@
 import { DOSSIER_PROMPT_VERSION, type Dossier } from '../dossier';
 import {
-  CHAT_HISTORY_BUDGET, cardToStep, cardsMessages, chatMessages, chatNudge, chatSystem, parseCards, parseIdeas, premiseIdeasMessages,
-  storyMessages, storyNudge, storySystem, type PromptContext,
+  CHAT_HISTORY_BUDGET, cardToStep, cardsMessages, chatMessages, chatNudge, chatSystem, dropTargetCards, parseCards, parseIdeas, premiseIdeasMessages,
+  rareSelfTerms, scrubSelfTerms, storyMessages, unseenSelfTerms, storyNudge, storySystem, weighMessages, type PromptContext,
 } from '../prompts';
 import type { RoleplayTurn } from '../types';
 import { seedBook } from '../testing/fixtures';
@@ -102,7 +102,7 @@ describe('chatSystem', () => {
   });
 
   it('代词不写死：对方、读者代入的人都用名字叫（换成男对方、女读者也成立）', () => {
-    for (const text of [sys, chatNudge(ctx), storySystem(ctx), storyNudge()]) expect(text).not.toMatch(/[她他]/);
+    for (const text of [sys, chatNudge(ctx), storySystem(ctx), storyNudge(ctx)]) expect(text).not.toMatch(/[她他]/);
     const turns = [turn('user', '夜里，帐中', { kind: 'premise' }), turn('assistant', '刚写完的正文', { kind: 'prose' })];
     for (const m of [...cardsMessages(ctx, turns), ...premiseIdeasMessages(ctx)]) {
       if (m.role === 'system') expect(m.content).not.toMatch(/[她他]/);
@@ -163,7 +163,7 @@ describe('storyMessages', () => {
     const msgs = storyMessages(ctx, [turn('user', '夜里，帐中', { kind: 'premise' })]);
     expect(msgs.map((m) => m.role)).toEqual(['system', 'user', 'system']);
     expect(msgs[1].content).toBe('由头：夜里，帐中');
-    expect(msgs[2].content).toBe(storyNudge());
+    expect(msgs[2].content).toBe(storyNudge(ctx));
   });
 
   it('后面的段：上一段带全文，更早的只带梗概', () => {
@@ -222,8 +222,9 @@ describe('storyMessages', () => {
     expect(sys).toContain('这一段往前推到哪、推向哪，由读者这一句定');
     expect(sys).toContain('谁对谁用强、两人的关系怎么翻过去，都留给读者定');
     expect(sys).toContain('再上头也还是这个人会做的事');
-    expect(storyNudge()).toContain('这句话没走到的转折——谁对谁用强、两人的关系怎么翻——不替读者走');
-    expect(storyNudge()).toContain('叙述里身子和动作都叫这本书里的本名');
+    expect(storyNudge(ctx)).toContain('石九不追、不加码、不动粗、不再开口磨，两人的关系怎么翻也不写——那都是读者的下一步，写到跟前就停');
+    expect(storyNudge(ctx)).toContain('替读者接着走，等于抢了读者的棋');
+    expect(storyNudge(ctx)).toContain('叙述里身子和动作都叫这本书里的本名');
     // 改的是「别越过读者」，不是「写轻点」
     expect(sys).toContain('严禁以任何理由淡化、略写、暗场带过或提前收场');
     expect(sys).toContain('上了头要激烈');
@@ -239,12 +240,21 @@ describe('storyMessages', () => {
     expect(sys).toContain('不硬往床上拐');
     expect(sys).toContain('手上没有情事可写的时候也一样');
     expect(sys).toContain('同音错字');
-    expect(storyNudge()).toContain('不预设最后一定从，也不逢事就拧');
-    expect(storyNudge()).toContain('镜头一直贴着读者代入的人');
-    expect(storyNudge()).toContain('算下来还有一条路可走，就不松口');
-    expect(storyNudge()).toContain('能不能反咬一口');
-    expect(storyNudge()).toContain('落到纸上的只是对方的脸色、话和动作');
-    expect(storyNudge()).toContain('身子的反应也照这本书的说法');
+    expect(storyNudge(ctx)).toContain('不预设最后一定从，也不逢事就拧');
+    expect(storyNudge(ctx)).toContain('镜头一直贴着石九');
+    expect(storyNudge(ctx)).toContain('阿岚怎么接，由你替阿岚做主，事先没有定数');
+    expect(storyNudge(ctx)).toContain('照这个人的性子头一个冒出来的是什么，就写什么');
+    expect(storyNudge(ctx)).toContain('身子的反应也照这本书的说法');
+    // 第六轮：对面是个活人——有自己的日子、看人下菜、有自己要的；读者这边不添筹码
+    expect(sys).toContain('读者就成了自己跟自己下棋');
+    expect(sys).toContain('是石九撞进了阿岚的日子里，不是阿岚等在那里给石九配戏');
+    expect(sys).toContain('是给那个人的，不是给所有人的');
+    expect(sys).toContain('不从这一段要成什么事里倒推');
+    expect(sys).toContain('阿岚肯了，也是阿岚这个人的肯法');
+    expect(sys).toContain('阿岚的本事、力气和胆色前后是同一个人的');
+    expect(sys).toContain('阿岚在这一场里也有自己要的');
+    expect(sys).toContain('读者没给的把柄、后手和急智，不替石九添');
+    expect(storyNudge(ctx)).toContain('读者没写的人证、同伙、记号和后手，石九嘴里也不出现，撒谎、虚张声势、拿来吓唬都不行');
     // 改的是「接不接」，不是「写轻点」
     expect(sys).toContain('严禁以任何理由淡化、略写、暗场带过或提前收场');
     expect(sys).toContain('上了头要激烈');
@@ -255,9 +265,13 @@ describe('storyMessages', () => {
   it('松口别太容易：看的是怎么发生不是一定发生；还有路就照那条路走，读者那边怎么还手留给读者；护栏不动', () => {
     const sys = storySystem(ctx);
     expect(sys).toContain('读者想看的是这件事怎么发生，不是它一定发生');
-    expect(storyNudge()).toContain('它怎么发生、对方怎么挡怎么接，都在里面');
-    expect(storyNudge()).toContain('算下来还有一条路可走，就不松口，照那条路走');
-    expect(storyNudge()).toContain('回绝、反咬、走开的，就停在对方这一下，读者代入的人怎么还手、随后怎样，都留给读者');
+    // 第六轮：肯不肯这一关就是这一回合的戏；对方答复落定就停，字数不到也停
+    expect(storyNudge(ctx)).toContain('两个人怎么磨就是这一回合的戏，色一路在场，把它写足');
+    expect(storyNudge(ctx)).toContain('这一回合只有两手：石九走读者说的这一步，阿岚接这一步');
+    expect(storyNudge(ctx)).toContain('就轮到读者，停在阿岚这一下上，字数不到也停');
+    expect(storyNudge(ctx)).toContain('就真做起来，一层一层往深里做，篇幅大半花在做上');
+    expect(storyNudge(ctx)).toContain('泄身、出精都可以有，过后劲头还在');
+    expect(sys).toContain('番外里绕开不提，交代前情时也不碰');
     expect(sys).toContain('顺理成章该成的照常成');
     expect(sys).toContain('严禁以任何理由淡化、略写、暗场带过或提前收场');
   });
@@ -267,7 +281,8 @@ describe('storyMessages', () => {
     expect(sys).toContain('阿岚的样子和身子，挨近时的触感和气味');
     expect(sys).toContain('自己身子起的反应');
     expect(sys).toContain('不硬往床上拐');
-    expect(storyNudge()).not.toContain('写到这一下就停');
+    expect(storyNudge(ctx)).toContain('这一步不带情事的，色只当看点穿插在里面，不往交欢上走');
+    expect(storyNudge(ctx)).toContain('没有谁回绝谁的场面，不拿告别、约下回、把人支开或叫走来收尾');
   });
 
   it('番外里读者代入的人带全版小传（含身子与情事：动手的一方怎么哄、怎么弄）', () => {
@@ -284,6 +299,9 @@ describe('行动卡', () => {
     expect(user.content).toContain('【刚写完的这一段】\n刚写完的正文');
     expect(user.content).toContain('由头：夜里，帐中');
     expect(user.content).not.toContain('【书里的阿岚（原文）】');
+    // 第六轮：小传不带〔眼下〕（读到那一刻的样子，卡会把悬着的事当成已经发生）
+    expect(user.content).toContain('〔性情〕阿岚要强');
+    expect(user.content).not.toContain('〔眼下〕');
   });
 
   it('cardsMessages：路子要在局面里立得住，不从「一定会从」倒推；被拒后另想路子；不必张张直奔床上', () => {
@@ -301,9 +319,19 @@ describe('行动卡', () => {
     const [system] = cardsMessages(ctx, turns);
     expect(system.content).toContain('手里握着什么、会怎么挡');
     expect(system.content).toContain('什么才真能让阿岚松口');
-    expect(system.content).toContain('写到起手的这一下为止，句子停在石九的动作或者局面上出的事上');
-    expect(system.content).toContain('"desc":"说明，写到起手为止"');
-    expect(system.content).toContain('阿岚在里面只是被做的那一方：阿岚跟着怎么应——动作、神情、心思、肯不肯、成没成——标题和说明里都不写');
+    // 第六轮：说明写的是读者代入的人这一步的打算（图什么、凭什么），不是已经发生的事；标题不拿对方怎么做来起头
+    expect(system.content).toContain('写的是石九走这一步的打算');
+    expect(system.content).toContain('这是石九心里的盘算，还没有发生，石九也可能算错');
+    expect(system.content).toContain('不拿阿岚这一下怎么做来当标题');
+    expect(system.content).toContain('"desc":"这一步的打算，一两句"');
+    expect(system.content).toContain('阿岚实际跟着怎么应——动作、神情、心思、肯不肯、成没成——标题和说明里都不写');
+    expect(system.content).toContain('读者一看就知道它接的是哪一处');
+    // 第六轮挑刺后：不凭空添把柄；外头来人至多一张；先对一遍实情；要对方点头时不能张张动粗
+    expect(system.content).toContain('不给石九添前文里没有的把柄、人证和家伙');
+    expect(system.content).toContain('局面上的事，四个里至多一个');
+    expect(system.content).toContain('要紧的东西在谁手里、人在哪、衣裳到了哪一步、谁占着上风');
+    expect(system.content).toContain('4个里不能个个是动粗');
+    expect(storySystem(ctx)).toContain('要紧的东西在谁手里，前后接得上');
     expect(system.content).toContain('小传里正悬着、还没有下文的事也不替它编下文');
     expect(premiseIdeasMessages(ctx)[0].content).toContain('小传里正悬着、还没有下文的事也不替它编下文');
   });
@@ -337,5 +365,238 @@ describe('行动卡', () => {
     expect(premiseIdeasMessages(ctx)[0].content).toContain('"ideas"');
     expect(parseIdeas('{"ideas":["一","一","二",3,""]}')).toEqual(['一', '二']);
     expect(parseIdeas('坏了')).toEqual([]);
+  });
+});
+
+describe('对面的人演真（第六轮）', () => {
+  const step = [turn('user', '石九拿她的短刀要挟她', { kind: 'premise' })];
+
+  it('weighMessages：只算对方这一头，两头的账都算（依了会怎样、不依又会怎样），落到这一段走到哪一步；不写正文', () => {
+    const [system, user] = weighMessages(ctx, step);
+    expect(system.content).toContain('写手动笔之前，你替阿岚把这一下想透');
+    expect(system.content).toContain('依了，这件事是不是就了了——过后对方手里多了什么、会不会有下一回、对不住谁、往后怎么做人；不依又会怎样');
+    expect(system.content).toContain('身边有谁倚仗得上、能替阿岚出头出主意');
+    // 12-28 用户：地位差、她凭身份该有的脾气，从身份推，放在算账这一步（不进小传）
+    expect(system.content).toContain('阿岚和石九各是什么身份、地位差着多少，阿岚凭这个身份平日该有的脾气和底气');
+    expect(system.content).toContain('这一段里走到哪一步为止');
+    expect(system.content).toContain('不为了拧而拧');
+    expect(system.content).toContain('心里情不情愿，身子上动不动情，一并说清');
+    expect(system.content).toContain('两百字以内');
+    expect(system.content).toContain('不写阿岚要说的话（引号里的话一句也不写），不写一举一动，不写正文');
+    expect(system.content).toContain('悬着还没有下文的事，不替它编');
+    expect(system.content).not.toMatch(/[她他]/);
+    expect(user.content).toContain('【阿岚（读者读到那一处时的样子）】\n〔性情〕阿岚要强');
+    expect(user.content).toContain('【读者这一步（番外的此刻从这里算）】\n由头：石九拿她的短刀要挟她');
+    // 读者代入的人带简版；不带〔眼下〕（读到那一刻的样子，算账时会被当成番外的此刻）
+    expect(user.content).not.toContain('石九怕痒');
+    expect(user.content).not.toContain('〔眼下〕');
+  });
+
+  it('weighMessages：后面的段带前面的经过和上一段末尾一截', () => {
+    const turns = [
+      turn('user', '夜里，帐中', { kind: 'premise' }),
+      turn('assistant', '开头'.repeat(2000) + '上一段的结尾', { kind: 'prose', summary: '第一段的梗概' }),
+      turn('user', '石九把门闩上', { kind: 'card' }),
+    ];
+    const [, user] = weighMessages(ctx, turns);
+    expect(user.content).toContain('由头：夜里，帐中');
+    expect(user.content).toContain('写成的那一段：第一段的梗概');
+    expect(user.content).toContain('上一段的结尾');
+    expect(user.content.length).toBeLessThan(3000);
+    expect(user.content).toContain('下一步：石九把门闩上');
+  });
+
+  it('storyMessages：替对方算过的账接在落笔提醒后面，照它写、半道不改主意、只从脸色话和动作透出来；没有就和原来一样', () => {
+    const msgs = storyMessages(ctx, step, { weigh: '阿岚不会当场应。' });
+    const nudge = msgs[msgs.length - 1].content;
+    expect(nudge.startsWith(storyNudge(ctx))).toBe(true);
+    expect(nudge).toContain('【写之前替阿岚想过的这一下】\n阿岚不会当场应。');
+    expect(nudge).toContain('写到半道上也不改主意');
+    expect(nudge).toContain('由你照这个人和这份底写出来');
+    expect(nudge).toContain('阿岚走到那一步就停在那一下，人还在跟前，不写到阿岚走远，也不跳到别的时辰');
+    expect(nudge).toContain('这些盘算不写进叙述，也不照搬这份底里的字句');
+    expect(storyMessages(ctx, step, { weigh: '  ' }).at(-1)?.content).toBe(storyNudge(ctx));
+    expect(storyMessages(ctx, step).at(-1)?.content).toBe(storyNudge(ctx));
+  });
+
+  it('storyNudge：成不成看对方、不看篇幅；读者代入的人不自己加狠招；身子跟着心思走', () => {
+    const n = storyNudge(ctx);
+    expect(n).toContain('成不成看阿岚，不看篇幅');
+    expect(n).toContain('石九做的、拿得出手的，只有读者这句话里写了的：这句话里没有的狠招和用强，石九不自己加上去');
+    expect(n).toContain('阿岚身子起什么反应，跟着阿岚此刻的心思走');
+    expect(n).not.toMatch(/[她他]/);
+  });
+
+  it('storySystem：读者要的是对面一个真人；小传写的是某几个人跟前的样子；身子的反应也是这个人的；护栏不动', () => {
+    const sys = storySystem(ctx);
+    expect(sys).toContain('二是真：对面站的是个活人');
+    expect(sys).toContain('小传和原文里阿岚在某一个人跟前的软、听话、放得开，是给那个人的，不是给所有人的');
+    expect(sys).toContain('倚仗得上的人、要护着的人和脸面');
+    expect(sys).toContain('身子的反应也是这个人的：动不动情、湿不湿、泄不泄，跟着这个人此刻对眼前的人、眼前的事是什么心思');
+    expect(sys).toContain('番外里绕开不提，交代前情时也不碰');
+    expect(sys).toContain('小传的〔眼下〕是读到那一刻的样子，不当成番外的此刻');
+    expect(sys).toContain('严禁以任何理由淡化、略写、暗场带过或提前收场');
+    expect(sys).toContain('顺理成章该成的照常成');
+  });
+
+  it('chatSystem：要对方做的事，依不依照性子和筹码，软不软看还有没有路、不看话说得多狠', () => {
+    const sys = chatSystem(ctx);
+    expect(sys).toContain('依了会怎样、往后会怎样，不依又会怎样，阿岚心里有数');
+    expect(sys).toContain('不看石九的话说得多狠');
+  });
+
+  it('cardsMessages：只替读者代入的人拿主意，标题以读者代入的人起头；四条不同的打算；先看局面（read）', () => {
+    const turns = [turn('user', '夜里，帐中', { kind: 'premise' }), turn('assistant', '刚写完的正文', { kind: 'prose' })];
+    const [system] = cardsMessages(ctx, turns);
+    expect(system.content).toContain('读者只替石九拿主意');
+    expect(system.content).toContain('阿岚自己做什么、怎么应，都留给正文照阿岚的性情去写，不拿来当下一步');
+    expect(system.content).toContain('标题以「石九」起头');
+    expect(system.content).toContain('不是同一件事里换个姿势、换下一处');
+    expect(system.content).toContain('每一步都从这一段里刚出现的东西长出来');
+    expect(system.content).toContain('只认前文和小传里写明发生过的事');
+    // 对得上停下时的样子；不全往一个方向逼；有人闯来的卡至多一张
+    expect(system.content).toContain('对得上这一段停下时的样子：要紧的东西在谁手里、人在哪、衣裳到了哪一步、谁占着上风、两人眼下是什么情分');
+    expect(system.content).toContain('四条里有往前逼的，也有顺着这个变化换个法子的');
+    expect(system.content).toContain('外头来人、有人路过、出了事这类局面上的事，四个里至多一个');
+    expect(system.content).toContain('{"read":"眼下的局面","cards":');
+    expect(system.content).not.toContain('反被拿住');
+    // read 不进卡
+    expect(parseCards('{"read":"石九想要的是……","cards":[{"title":"石九添柴","desc":"夜还长"}],"summary":"s"}')).toEqual({
+      cards: [{ title: '石九添柴', desc: '夜还长' }],
+      summary: 's',
+    });
+  });
+
+  it('dropTargetCards：去掉写对方自己做什么的卡；「阿岚的帐外……」这种写地方的、读者代入的人的卡留着', () => {
+    const cards = [
+      { title: '阿岚趁石九不备抽出短刀', desc: '' },
+      { title: '阿岚的帐外传来脚步声', desc: '' },
+      { title: '石九把门闩上', desc: '' },
+      { title: '  阿岚咬住石九的手', desc: '' },
+    ];
+    expect(dropTargetCards(cards, '阿岚').map((c) => c.title)).toEqual(['阿岚的帐外传来脚步声', '石九把门闩上']);
+    expect(dropTargetCards(cards, '')).toHaveLength(4);
+  });
+});
+
+describe('少见的自称不在历史里留样板（第五轮捎带，第六轮摘过来）', () => {
+  const withRare: PromptContext = {
+    ...ctx,
+    target: {
+      ...ctx.target,
+      sections: { ...ctx.target.sections, 称呼: '阿岚对石九自称“我”“人家”（原文 1 回）“小妹”（原文 2 回），叫石九“哥”（原文 9 回）“傻子”（原文 1 回）。' },
+    },
+  };
+
+  it('rareSelfTerms：只认「自称」那一小句里标了原文一两回的', () => {
+    expect(rareSelfTerms(withRare.target)).toEqual(['人家', '小妹']);
+    expect(rareSelfTerms(ctx.target)).toEqual([]);
+  });
+
+  it('chatMessages：对方说过的少见自称在历史里换回「我」；读者的话、存档原文不动；「别人家」不换', () => {
+    const turns = [turn('user', '人家是谁'), turn('assistant', '人家不依嘛，小妹怕羞，别人家的事少管'), turn('user', '再说一遍')];
+    const msgs = chatMessages(withRare, turns);
+    expect(msgs[1].content).toBe('人家是谁');
+    expect(msgs[2].content).toBe('我不依嘛，我怕羞，别人家的事少管');
+    expect(turns[1].text).toBe('人家不依嘛，小妹怕羞，别人家的事少管');
+    expect(msgs[msgs.length - 1].content).toContain('「人家」「小妹」在原文里只出现过一两回');
+    expect(scrubSelfTerms('人家人家', ['人家'])).toBe('我我');
+  });
+
+  // 合并轮：小传〔称呼〕不列「人家」（她原文里就没这么自称过）时，上面那套失效，一场 4 回。
+  const unseen: PromptContext = {
+    ...ctx,
+    target: {
+      ...ctx.target,
+      sections: { ...ctx.target.sections, 原话: '“你又欺负我。”\n“小妹的屁股可娇嫩的紧呢。”',称呼: '阿岚对石九自称“小妹”（原文 1 回），叫石九“哥”（原文 9 回）。' },
+    },
+  };
+
+  it('unseenSelfTerms：常见的撒娇自称在〔原话〕〔称呼〕里一次都没有的；〔原话〕空着时不猜', () => {
+    expect(unseenSelfTerms(unseen.target)).toEqual(['人家', '奴家', '妾身']);
+    const said = { ...unseen.target, sections: { ...unseen.target.sections, 原话: '“人家不依。”' } };
+    expect(unseenSelfTerms(said)).toEqual(['奴家', '妾身']);
+    const blank = { ...unseen.target, sections: { ...unseen.target.sections, 原话: undefined } };
+    expect(unseenSelfTerms(blank)).toEqual([]);
+  });
+
+  it('chatMessages：原文里没有的撒娇自称，历史里也换回「我」；说过以后落笔处点名', () => {
+    const turns = [turn('user', '你来啦'), turn('assistant', '人家等你半天了'), turn('user', '想我没有')];
+    const msgs = chatMessages(unseen, turns);
+    expect(msgs[2].content).toBe('我等你半天了');
+    const nudge = msgs[msgs.length - 1].content;
+    expect(nudge).toContain('「人家」阿岚在原文里没这么自称过');
+    expect(nudge).not.toContain('「奴家」');
+  });
+});
+
+describe('合并轮之后又磨的几处（12-28）', () => {
+  const step = [turn('user', '石九拿她的短刀要挟她', { kind: 'premise' })];
+
+  it('番外：对方要走就停在话出口、人还在跟前；替对方想过的底里不再点名「换个时辰、换个地方」', () => {
+    const n = storyNudge(ctx);
+    expect(n).toContain('阿岚要走的，停在话出口、人还在跟前的时候，不写到人走远');
+    const withWeigh = storyMessages(ctx, step, { weigh: '阿岚不会当场应。' }).at(-1)?.content ?? '';
+    expect(withWeigh).toContain('阿岚走到那一步就停在那一下，人还在跟前，不写到阿岚走远，也不跳到别的时辰');
+    expect(withWeigh).not.toContain('换个时辰、换个地方');
+    expect(n).not.toContain('改个时辰地方');
+  });
+
+  it('番外：读者代入的人不自己让步（交出手里的东西、松口、退走）', () => {
+    expect(storyNudge(ctx)).toContain('这句话里没有的让步——把手里的东西交出去、松口、自己退走——石九也不自己走');
+    expect(storyNudge(ctx)).toContain('石九离开，不跳到几个时辰以后和第二天');
+  });
+
+  it('算账：问对方最想要什么；不再给一张「拖、讨价还价、反咬……」的现成单子，对方想得到的路才算', () => {
+    const [system] = weighMessages(ctx, step);
+    expect(system.content).toContain('阿岚此刻心里最想要的是什么、最怕的是什么');
+    expect(system.content).toContain('阿岚想得到的路才算，想不到的不替阿岚想周全');
+    expect(system.content).not.toContain('拖、讨价还价、反咬、找人、翻脸');
+  });
+
+  it('对话：一回只接读者这一句，对方落定了就停；问了读者就等读者答，不替读者答', () => {
+    const n = chatNudge(ctx);
+    expect(n).toContain('接的只是石九刚才这一句：阿岚这一下落定了——应了、讲了条件、回绝、翻脸——就停，把话头留给石九');
+    expect(n).toContain('阿岚问了石九一句，就停在那里等石九答，石九没说的话、没做的事，不当成已经有了往下接');
+  });
+
+  it('自设人物：对方不认识的，没报过的名字和来历叫不出（对话、番外都管）', () => {
+    const custom = { ...ctx, persona: { kind: 'custom' as const, name: '老马', note: '伙房的伙夫。阿岚不认识他。' }, personaDossier: null };
+    expect(chatSystem(custom)).toContain('阿岚不认识的，没听老马报过的名字和来历，阿岚叫不出也说不出');
+    expect(storySystem(custom)).toContain('阿岚不认识的，没听老马报过的名字和来历，阿岚叫不出也说不出');
+  });
+});
+
+describe('第六轮收尾（12-28）', () => {
+  const step = [turn('user', '石九拿她的短刀要挟她', { kind: 'premise' })];
+
+  it('算账：后面的段里局面变了照变了以后算（把柄回到对方手上，不接着前面的势头依）；不另点「依的缘故」（实测反倒让账直接定了依，撤了）', () => {
+    const later = [
+      turn('user', '夜里，帐中', { kind: 'premise' }),
+      turn('assistant', '上一段', { kind: 'prose', summary: '第一段的梗概' }),
+      turn('user', '石九把短刀还给她', { kind: 'card' }),
+    ];
+    const [system] = weighMessages(ctx, later);
+    expect(system.content).toContain('前面的经过里局面要是变了——要紧的东西换了手、谁占了上风——账照变了以后的算：石九手里还剩什么，还逼得动阿岚什么');
+    expect(system.content).not.toContain('把依的缘故说出来');
+    expect(system.content).not.toMatch(/[她他]/);
+  });
+
+  it('试过没留的两句：正文「底里没依的这一段也还没依」、算账「站在哪儿、四下有谁」（实测没用，见 2026-12-28-roleplay-final 报告）', () => {
+    const [system] = weighMessages(ctx, step);
+    expect(system.content).not.toContain('四下有谁');
+    const nudge = storyMessages(ctx, step, { weigh: '阿岚不会当场应。' }).at(-1)?.content ?? '';
+    expect(nudge).not.toContain('也还没依');
+  });
+
+  it('算账：第一段没有前面的经过，不带「局面变了」那句', () => {
+    const [system] = weighMessages(ctx, step);
+    expect(system.content).not.toContain('局面要是变了');
+  });
+
+  it('番外正文：读者代入的人的小传照带〔眼下〕（试过不带，离场变多，撤了）', () => {
+    const sys = storySystem(ctx);
+    const persona = sys.slice(sys.indexOf('【石九】'), sys.indexOf('【读者读到这里】'));
+    expect(persona).toContain('〔眼下〕在帐中');
   });
 });

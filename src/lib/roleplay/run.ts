@@ -16,7 +16,7 @@ import { complete, generate, resolveModel } from './engine';
 import { chooseExcerpts, formatExcerpts, readChapterBlocksUpTo, scanCharacterRuns, type NameSet, type PassageRun } from './passages';
 import type { ReadPos } from './position';
 import {
-  cardsMessages, chatMessages, parseCards, parseIdeas, premiseIdeasMessages, storyMessages, tidyNoteMessages, type PromptContext,
+  cardsMessages, chatMessages, dropTargetCards, parseCards, parseIdeas, premiseIdeasMessages, storyMessages, tidyNoteMessages, weighMessages, type PromptContext,
 } from './prompts';
 import type { RoleplayStore } from './store';
 import { RoleplayError, type ActionCard, type Persona, type RoleplayQuality, type RoleplaySession, type RoleplayStage, type RoleplayTurn } from './types';
@@ -245,6 +245,11 @@ export interface RunTurnParams extends PrepareParams {
    * 有它时请求里带上这半截，让模型从断开处往下写；返回的 text 只是新接上的部分（可能为空）。
    */
   partial?: string;
+  /**
+   * 番外：写正文前先替对方把这一下的账算一遍（weighMessages），交给写正文的当底。默认开；
+   * 接着写（partial）时不算——半截正文已经定了方向，再算一遍可能和它对不上。false 只给实测对照用。
+   */
+  weigh?: boolean;
 }
 
 export interface RunTurnResult {
@@ -254,37 +259,72 @@ export interface RunTurnResult {
   /** 这次是整段返回的（没能逐字显示）。 */
   whole: boolean;
   ctx: PromptContext;
+  /** 先替对方算的那笔账（开了 weigh 才有）。 */
+  weigh?: string;
 }
 
 /** 写一轮：对话里是对方的一次回应，番外里是一段正文。 */
 export async function runTurn(deps: RoleplayDeps, p: RunTurnParams): Promise<RunTurnResult> {
   const ctx = await prepareContext(deps, p);
   if (p.signal?.aborted) throw new AiError('cancelled', '已取消');
-  const base = p.session.mode === 'chat' ? chatMessages(ctx, p.turns, p.session.scene) : storyMessages(ctx, p.turns);
   const partial = p.partial?.trim() ? p.partial : '';
+  p.onStage?.({ kind: 'thinking' });
+  const weigh = p.session.mode === 'story' && p.weigh !== false && !partial ? await runWeigh(deps, ctx, p.turns, p.signal) : '';
+  const base = p.session.mode === 'chat' ? chatMessages(ctx, p.turns, p.session.scene) : storyMessages(ctx, p.turns, { weigh });
   const messages = partial ? [...base, ...continueMessages(partial)] : base;
   const model = resolveModel(deps.config, p.session.quality, p.session.mode);
-  p.onStage?.({ kind: 'thinking' });
   let started = false;
-  const res = await generate({
-    model,
-    messages,
-    signal: p.signal,
-    fetchStream: deps.fetchStream,
-    fetchPlain: deps.fetchPlain,
-    onWhole: p.onWhole,
-    onDelta: (d) => {
-      if (!started) {
-        started = true;
-        p.onStage?.({ kind: 'writing' });
-      }
-      p.onDelta(d);
-    },
-  });
+  const once = () =>
+    generate({
+      model,
+      messages,
+      signal: p.signal,
+      fetchStream: deps.fetchStream,
+      fetchPlain: deps.fetchPlain,
+      onWhole: p.onWhole,
+      onDelta: (d) => {
+        if (!started) {
+          started = true;
+          p.onStage?.({ kind: 'writing' });
+        }
+        p.onDelta(d);
+      },
+    });
+  let res = await once();
+  // 12-28 合并轮实测：DeepSeek 偶尔把整段正文写进思考、正式输出一个字也没有（番外第二段约 8%，对话也有）。
+  // 一个字都没显示出来时原样再要一次，读者只是多等一会儿；两回都空才报错。接着写的不算（见下）。
+  if (!partial && !started && !cleanOutput(res.content).trim() && !p.signal?.aborted) res = await once();
   const text = partial ? res.content.replace(/\r\n/g, '\n') : cleanOutput(res.content);
   // 接着写时模型认为已经写完、什么都没补，不算错：半截就是全部。
   if (!text.trim() && !partial) throw new RoleplayError('empty', '这一轮没有写出内容');
-  return { text, cutOff: res.finishReason === 'length', whole: !res.streamed, ctx };
+  return { text, cutOff: res.finishReason === 'length', whole: !res.streamed, ctx, ...(weigh ? { weigh } : {}) };
+}
+
+/**
+ * 算账里引号括着的现成台词去掉，只留盘算：合并轮挑刺看到正文逐字照搬（至少 7 段），对方像照着稿子演。
+ * 点词用的短引号（只肯走到「握手」与「拥抱」之间、以「查营」为由）留着——收尾轮挑刺看到连它们一起删了，
+ * 算账里剩下「只肯走到与之间」这种缺字。算台词的：跟在冒号逗号后面、跟在「道」「说」这类字后面、
+ * 里头带标点、或者长过十个字的。纯函数。
+ */
+export function stripWeighLines(text: string): string {
+  return text
+    .replace(/([：:，,]?)(\s*)([“「『"])([^”」』"\n]*)([”」』"])/g, (all: string, lead: string, _sp: string, _o: string, inner: string, _c: string, offset: number, whole: string) => {
+      const before = whole.slice(0, offset).trimEnd().slice(-1);
+      const spoken = lead !== '' || /[道说問问答骂喝啐笑]/.test(before) || /[，。！？…；,.!?;~～]/.test(inner) || inner.length > 10;
+      return spoken ? '' : all;
+    })
+    .trim();
+}
+
+/** 替对方算账：短活，出错就当没有（照平常写），不挡正文。 */
+async function runWeigh(deps: RoleplayDeps, ctx: PromptContext, turns: RoleplayTurn[], signal?: AbortSignal): Promise<string> {
+  try {
+    const res = await complete({ model: resolveModel(deps.config, 'fast', 'weigh'), messages: weighMessages(ctx, turns), signal, fetchPlain: deps.fetchPlain });
+    return stripWeighLines(res.content);
+  } catch (e) {
+    if (signal?.aborted || (e instanceof AiError && e.kind === 'cancelled')) throw e;
+    return '';
+  }
 }
 
 /**
@@ -338,7 +378,8 @@ export async function runCards(
         fetchPlain: deps.fetchPlain,
         responseFormat: 'json_object',
       });
-      const parsed = parseCards(res.content);
+      const raw = parseCards(res.content);
+      const parsed = { ...raw, cards: dropTargetCards(raw.cards, p.ctx.target.name) };
       if (parsed.cards.length > 0) return parsed;
       if (parsed.summary && !best.summary) best = parsed;
     } catch (e) {

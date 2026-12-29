@@ -42,7 +42,7 @@ function controllerWith(reply: (req: FakeRequest, n: number) => FakeReply, mode:
     const k = kindOf(req);
     if (k === 'dossier') return dossierReply('阿岚');
     if (k === 'write') return reply(req, (writes += 1));
-    if (k === 'cards') return '{"summary":"两人说了话","cards":[{"title":"阿岚起身","desc":"火快灭了"}]}';
+    if (k === 'cards') return '{"summary":"两人说了话","cards":[{"title":"石九拨旺火堆","desc":"火快灭了"}]}';
     return '{}';
   });
   const deps: RoleplayDeps = { fs: b.fs, store, config: TEST_CONFIG, fetchStream: fetch, fetchPlain: fetch, now: () => 1000 };

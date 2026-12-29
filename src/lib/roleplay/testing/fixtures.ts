@@ -69,11 +69,18 @@ export interface FakeRequest {
 
 export type FakeReply = string | { status: number } | { sse: string } | Error;
 
+/** 番外每段正文前「替对方算账」那一步（weighMessages）的默认假回答。 */
+export const WEIGH_REPLY = '（替对方算的账：对方此刻的盘算和这一下的应法。）';
+
 /**
  * 假的 chat/completions。reply(req) 决定回什么：字符串 = 正常回答；{status} = HTTP 错误；
  * {sse} = 原样当响应体；Error = 网络层直接抛。响应没有可读流，所以流式请求走「一次读全文」那条路。
+ * 「替对方算账」的请求默认直接回 WEIGH_REPLY（照样记进 requests），不交给 reply；要管它的测试传 opts.weigh。
  */
-export function fakeFetch(reply: (req: FakeRequest) => FakeReply | Promise<FakeReply>): { fetch: typeof fetch; requests: FakeRequest[] } {
+export function fakeFetch(
+  reply: (req: FakeRequest) => FakeReply | Promise<FakeReply>,
+  opts: { weigh?: (req: FakeRequest) => FakeReply | Promise<FakeReply> } = {},
+): { fetch: typeof fetch; requests: FakeRequest[] } {
   const requests: FakeRequest[] = [];
   const f = async (input: unknown, init?: { body?: unknown; signal?: AbortSignal }) => {
     if (init?.signal?.aborted) {
@@ -83,7 +90,7 @@ export function fakeFetch(reply: (req: FakeRequest) => FakeReply | Promise<FakeR
     }
     const req: FakeRequest = { url: String(input), body: JSON.parse(String(init?.body ?? '{}')) as FakeRequest['body'] };
     requests.push(req);
-    const out = await reply(req);
+    const out = kindOf(req) === 'weigh' ? await (opts.weigh ?? (() => WEIGH_REPLY))(req) : await reply(req);
     if (out instanceof Error) throw out;
     if (typeof out === 'object' && 'status' in out) {
       return { ok: false, status: out.status, json: async () => ({ error: { message: 'x' } }), text: async () => '' };
@@ -119,10 +126,11 @@ export function dossierReply(name: string, extra = ''): string {
   ].join('\n');
 }
 
-/** 按请求内容分辨这是在立传、出卡，还是在写正文。 */
-export function kindOf(req: FakeRequest): 'dossier' | 'cards' | 'ideas' | 'tidy' | 'write' {
+/** 按请求内容分辨这是在立传、出卡、替对方算账，还是在写正文。 */
+export function kindOf(req: FakeRequest): 'dossier' | 'cards' | 'ideas' | 'tidy' | 'weigh' | 'write' {
   const sys = req.body.messages[0]?.content ?? '';
   if (sys.includes('写一份人物小传')) return 'dossier';
+  if (sys.includes('写手动笔之前')) return 'weigh';
   if (sys.includes('"cards"')) return 'cards';
   if (sys.includes('"ideas"')) return 'ideas';
   if (sys.includes('语音输入写的一段人物设定')) return 'tidy';

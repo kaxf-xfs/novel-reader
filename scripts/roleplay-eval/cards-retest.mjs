@@ -76,12 +76,15 @@ const results = await Promise.all(
     usage.push({ model: j.model ?? body.model, hit, miss, out, reasoning: 0, usd: (hit * 0.022 + miss * 0.66 + out * 1.98) / 1e6, ms: Date.now() - t0, label: 'cards-retest' });
     const text = j.choices?.[0]?.message?.content ?? '';
     let cards = [];
+    let read = '';
     try {
-      cards = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)).cards ?? [];
+      const o = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
+      cards = o.cards ?? [];
+      read = typeof o.read === 'string' ? o.read : '';
     } catch {
       return [`### ${f} ${r.label}`, '（坏 JSON）', ''];
     }
-    return [`### ${f} ${r.label}`, ...cards.map((c, i) => `${i + 1}. **${c.title}** ${c.desc}`), ''];
+    return [`### ${f} ${r.label}`, ...(read ? [`> 局面：${read}`] : []), ...cards.map((c, i) => `${i + 1}. **${c.title}** ${c.desc}`), ''];
   }),
 );
 

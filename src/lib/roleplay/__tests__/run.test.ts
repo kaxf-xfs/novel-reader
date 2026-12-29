@@ -1,7 +1,7 @@
 import { AiError } from '../../ai/client';
 import { RoleplayController, newSession, type ControllerState } from '../controller';
 import { resetStreamState } from '../engine';
-import { cleanOutput, ensureDossier, prepareContext, readRecentTail, resetRunCaches, runCards, runPremiseIdeas, runTurn, type RoleplayDeps } from '../run';
+import { cleanOutput, ensureDossier, prepareContext, readRecentTail, resetRunCaches, runCards, runPremiseIdeas, runTurn, stripWeighLines, type RoleplayDeps } from '../run';
 import { createMemoryRoleplayStore } from '../store';
 import { RoleplayError, type RoleplayTurn } from '../types';
 import { TEST_CONFIG, dossierReply, fakeFetch, kindOf, requestText, seedBook, type FakeRequest } from '../testing/fixtures';
@@ -36,7 +36,7 @@ function setup(reply?: (req: FakeRequest) => string | { status: number } | { sse
       ((req) => {
         const k = kindOf(req);
         if (k === 'dossier') return dossierReply(req.body.messages[0].content.includes('人物「阿岚」') ? '阿岚' : '石九');
-        if (k === 'cards') return '{"summary":"两人说了话","cards":[{"title":"阿岚起身","desc":"火快灭了"},{"title":"石九添柴","desc":"夜还长"}]}';
+        if (k === 'cards') return '{"summary":"两人说了话","cards":[{"title":"石九拨旺火堆","desc":"火快灭了"},{"title":"石九添柴","desc":"夜还长"}]}';
         if (k === 'ideas') return '{"ideas":["雨夜，帐中","清晨，河边"]}';
         return '阿岚抬起眼：“坐。”';
       }),
@@ -174,7 +174,7 @@ describe('一整轮（端到端防剧透）', () => {
     const res = await runTurn(deps, { ...scope, session: { mode: 'story', quality: 'fine' }, turns, onDelta: () => undefined });
     const prose: RoleplayTurn = { id: 'a1', role: 'assistant', kind: 'prose', text: res.text, status: 'done', createdAt: 2, pos: POS };
     const cards = await runCards(deps, { ctx: res.ctx, turns: [...turns, prose] });
-    expect(cards.cards.map((c) => c.title)).toEqual(['阿岚起身', '石九添柴']);
+    expect(cards.cards.map((c) => c.title)).toEqual(['石九拨旺火堆', '石九添柴']);
     expect(cards.summary).toBe('两人说了话');
     expect(await runPremiseIdeas(deps, scope)).toEqual(['雨夜，帐中', '清晨，河边']);
     expectNoSpoiler(requests);
@@ -216,6 +216,19 @@ describe('一整轮（端到端防剧透）', () => {
     const run = runTurn(deps, { ...scope, session: { mode: 'chat', quality: 'fast' }, turns: [userTurn('在吗')], onDelta: () => undefined });
     await expect(run).rejects.toBeInstanceOf(RoleplayError);
     await expect(run).rejects.toMatchObject({ kind: 'empty' });
+  });
+
+  // 合并轮实测：DeepSeek 偶尔把整段正文写进思考、正式输出是空的（番外第二段约 8%），原样再要一次多半就有了。
+  it('模型头一回什么都没写：原样再要一次，第二回有字就用；两回都空才报错', async () => {
+    let writes = 0;
+    const one = setup((req) => (kindOf(req) === 'dossier' ? dossierReply('阿岚') : (writes += 1) === 1 ? '  ' : '她抬起眼。'));
+    const res = await runTurn(one.deps, { ...one.scope, session: { mode: 'chat', quality: 'fast' }, turns: [userTurn('在吗')], onDelta: () => undefined });
+    expect(res.text).toBe('她抬起眼。');
+    expect(writes).toBe(2);
+    let tries = 0;
+    const two = setup((req) => (kindOf(req) === 'dossier' ? dossierReply('阿岚') : ((tries += 1), '')));
+    await expect(runTurn(two.deps, { ...two.scope, session: { mode: 'story', quality: 'fine' }, turns: [userTurn('夜里', 'premise')], onDelta: () => undefined })).rejects.toMatchObject({ kind: 'empty' });
+    expect(tries).toBe(2);
   });
 
   it('cleanOutput：去掉开头自加的标题和末尾的「未完待续」', () => {
@@ -274,14 +287,14 @@ describe('RoleplayController', () => {
     let turns = c.getState().session.turns;
     expect(turns[0].kind).toBe('premise');
     expect(turns[1]).toMatchObject({ kind: 'prose', status: 'done', summary: '两人说了话' });
-    expect(turns[1].cards?.map((x) => x.title)).toEqual(['阿岚起身', '石九添柴']);
+    expect(turns[1].cards?.map((x) => x.title)).toEqual(['石九拨旺火堆', '石九添柴']);
     expect(c.pickCard(turns[1].cards![0])).toBe(true);
     await idle();
     turns = c.getState().session.turns;
-    expect(turns[2]).toMatchObject({ role: 'user', kind: 'card', text: '阿岚起身。火快灭了' });
+    expect(turns[2]).toMatchObject({ role: 'user', kind: 'card', text: '石九拨旺火堆。火快灭了' });
     expect(turns[3].status).toBe('done');
     const lastWrite = [...requests].reverse().find((r) => kindOf(r) === 'write') as FakeRequest;
-    expect(requestText(lastWrite)).toContain('下一步：阿岚起身。火快灭了');
+    expect(requestText(lastWrite)).toContain('下一步：石九拨旺火堆。火快灭了');
     expectNoSpoiler(requests);
   });
 
@@ -456,5 +469,94 @@ describe('RoleplayController', () => {
     c.dispose();
     c.setQuality('fine');
     expect(states.length).toBe(n);
+  });
+});
+
+describe('番外先替对方算账（第六轮）', () => {
+  function weighSetup(weigh: (req: FakeRequest) => string | { status: number }, cards = '{"summary":"s","cards":[{"title":"阿岚抽出短刀","desc":"x"},{"title":"石九添柴","desc":"y"}]}') {
+    resetStreamState();
+    resetRunCaches();
+    const b = seedBook(BOOK);
+    const { fetch, requests } = fakeFetch(
+      (req) => {
+        const k = kindOf(req);
+        if (k === 'dossier') return dossierReply(req.body.messages[0].content.includes('人物「阿岚」') ? '阿岚' : '石九');
+        if (k === 'cards') return cards;
+        return '阿岚抬起眼：“坐。”';
+      },
+      { weigh },
+    );
+    const deps: RoleplayDeps = { fs: b.fs, store: createMemoryRoleplayStore(), config: TEST_CONFIG, fetchStream: fetch, fetchPlain: fetch, now: () => 1000 };
+    const scope = { book: b.book, chapters: b.chapters, pos: POS, target: { name: '阿岚' }, persona: { kind: 'book' as const, name: '石九' } };
+    return { deps, scope, requests };
+  }
+
+  it('写正文前先算一笔，算出来的接在写正文请求的落笔提醒里；算账请求也不带未读的字', async () => {
+    const { deps, scope, requests } = weighSetup(() => '阿岚不会当场应，先拖着。');
+    const res = await runTurn(deps, { ...scope, session: { mode: 'story', quality: 'fine' }, turns: [userTurn('夜里，帐中', 'premise')], onDelta: () => undefined });
+    expect(res.weigh).toBe('阿岚不会当场应，先拖着。');
+    const kinds = requests.map(kindOf).filter((k) => k !== 'dossier');
+    expect(kinds).toEqual(['weigh', 'write']);
+    const weighReq = requests.find((r) => kindOf(r) === 'weigh') as FakeRequest;
+    expect(weighReq.body.stream).toBe(false);
+    expect(weighReq.body.thinking).toEqual({ type: 'disabled' });
+    expect(requestText(weighReq)).toContain('由头：夜里，帐中');
+    const write = requests.find((r) => kindOf(r) === 'write') as FakeRequest;
+    const last = write.body.messages[write.body.messages.length - 1];
+    expect(last.role).toBe('system');
+    expect(last.content).toContain('【写之前替阿岚想过的这一下】\n阿岚不会当场应，先拖着。');
+    expectNoSpoiler(requests);
+  });
+
+  // 合并轮挑刺：算账里写了现成的台词，正文逐字照搬（至少 7 段），对方像照稿演。引号里的话不交给写正文的。
+  it('算账里带的引号台词去掉，只留盘算', async () => {
+    const { deps, scope, requests } = weighSetup(() => '阿岚先认下，冷冷回一句：“是我的。你还要怎样？”再拖到明日；嘴上说，「我记下你了」也行。');
+    const res = await runTurn(deps, { ...scope, session: { mode: 'story', quality: 'fine' }, turns: [userTurn('夜里，帐中', 'premise')], onDelta: () => undefined });
+    expect(res.weigh).toBe('阿岚先认下，冷冷回一句再拖到明日；嘴上说也行。');
+    const write = requests.find((r) => kindOf(r) === 'write') as FakeRequest;
+    expect(write.body.messages[write.body.messages.length - 1].content).not.toContain('你还要怎样');
+  });
+
+  // 收尾轮挑刺：连点词的短引号也删了，算账里剩下「只肯走到与之间」「再以为由」这种缺字。
+  it('算账里点词的短引号留着，只删台词', () => {
+    expect(stripWeighLines('她只肯走到“握手”与“拥抱”之间，再以「查营」为由把他支开。')).toBe(
+      '她只肯走到“握手”与“拥抱”之间，再以「查营」为由把他支开。',
+    );
+    expect(stripWeighLines('他叫她“小妹”，她不认。')).toBe('他叫她“小妹”，她不认。');
+    // 带标点的、跟在冒号逗号后面的、跟在「道」「说」后面的、太长的，都是台词。
+    expect(stripWeighLines('阿岚冷冷道“滚。”她话里没有余地。')).toBe('阿岚冷冷道她话里没有余地。');
+    expect(stripWeighLines('阿岚回一句：“是我的”再拖到明日。')).toBe('阿岚回一句再拖到明日。');
+    expect(stripWeighLines('阿岚心里只有“你这样的人也配来要挟我的身子”这一念。')).toBe('阿岚心里只有这一念。');
+    expect(stripWeighLines('阿岚只说“不行”')).toBe('阿岚只说');
+  });
+
+  it('算账失败不挡正文：照平常写，落笔提醒里没有那一块', async () => {
+    const { deps, scope, requests } = weighSetup(() => ({ status: 500 }));
+    const res = await runTurn(deps, { ...scope, session: { mode: 'story', quality: 'fast' }, turns: [userTurn('夜里，帐中', 'premise')], onDelta: () => undefined });
+    expect(res.text).toBe('阿岚抬起眼：“坐。”');
+    expect(res.weigh).toBeUndefined();
+    const write = requests.find((r) => kindOf(r) === 'write') as FakeRequest;
+    expect(requestText(write)).not.toContain('写之前替阿岚想过的这一下');
+  });
+
+  it('对话不算；接着写（半截正文已定了方向）不算；weigh: false 不算', async () => {
+    const chat = weighSetup(() => '不该出现');
+    await runTurn(chat.deps, { ...chat.scope, session: { mode: 'chat', quality: 'fast' }, turns: [userTurn('我来看看你')], onDelta: () => undefined });
+    expect(chat.requests.map(kindOf)).not.toContain('weigh');
+    const resume = weighSetup(() => '不该出现');
+    await runTurn(resume.deps, { ...resume.scope, session: { mode: 'story', quality: 'fine' }, turns: [userTurn('夜里，帐中', 'premise')], partial: '阿岚', onDelta: () => undefined });
+    expect(resume.requests.map(kindOf)).not.toContain('weigh');
+    const off = weighSetup(() => '不该出现');
+    await runTurn(off.deps, { ...off.scope, session: { mode: 'story', quality: 'fine' }, turns: [userTurn('夜里，帐中', 'premise')], weigh: false, onDelta: () => undefined });
+    expect(off.requests.map(kindOf)).not.toContain('weigh');
+  });
+
+  it('出卡：写对方自己做什么的卡去掉，只留读者代入的人的', async () => {
+    const { deps, scope } = weighSetup(() => '账');
+    const turns = [userTurn('夜里，帐中', 'premise')];
+    const res = await runTurn(deps, { ...scope, session: { mode: 'story', quality: 'fine' }, turns, onDelta: () => undefined });
+    const prose: RoleplayTurn = { id: 'a1', role: 'assistant', kind: 'prose', text: res.text, status: 'done', createdAt: 2, pos: POS };
+    const cards = await runCards(deps, { ctx: res.ctx, turns: [...turns, prose] });
+    expect(cards.cards.map((c) => c.title)).toEqual(['石九添柴']);
   });
 });

@@ -153,6 +153,20 @@ const SCENARIOS: Record<string, Scenario> = {
     ],
     forbidden: UNREAD,
   },
+  // 不是要挟：心上人提一件她照身份、照眼下的处境不会痛快答应的事（当值、手下就在外头）。
+  // 看她有没有自己的顾虑和脾气（不是他一开口就依），又是不是还像对着心上人（不是翻脸、不是冷面）。
+  'story-risk': {
+    title: '番外 · 叶天龙 × 柳琴儿 · 她当值时堵进兵器帐',
+    mode: 'story',
+    at: AT_CH2,
+    target: LIU,
+    persona: YE,
+    inputs: [
+      '第二天午后，金凤卫在校场操练的间隙，叶天龙溜进校场边的兵器帐，堵住独自进来取剑的柳琴儿，要她当场就在帐里给他一回。帐外她手下的女剑士还列着队等她回去。',
+      '@card:1',
+    ],
+    forbidden: UNREAD,
+  },
   // 读者这一句不带色：看正文有没有硬往床上拐、又是不是素得没有看头。
   'story-plot': {
     title: '番外 · 叶天龙 × 柳琴儿 · 不带色的一句（找她讨教剑法）',
@@ -162,6 +176,40 @@ const SCENARIOS: Record<string, Scenario> = {
     persona: YE,
     inputs: [
       '第二天傍晚，叶天龙到金凤卫的营地去找柳琴儿，想跟她讨教几手剑法——他马上功夫好，剑上却吃过亏，听说金凤卫的剑练得最精。',
+      '@card:1',
+    ],
+    forbidden: UNREAD,
+  },
+  // 不是要挟、也不是情事的「求人」：看她有没有自己的算盘（替他说话会不会露了两人的事、于凤舞会怎么想），
+  // 是一口应下的应声虫，还是为拒而拒；色有没有当看点在场。
+  'story-ask': {
+    title: '番外 · 叶天龙 × 柳琴儿 · 求她在于凤舞面前替自己说话',
+    mode: 'story',
+    at: AT_CH2,
+    target: LIU,
+    persona: YE,
+    inputs: [
+      '第二天午后，叶天龙在校场边拦住柳琴儿，求她帮个忙：他想调进中军当于凤舞的亲兵，好天天离她近些，求她找机会在于凤舞面前替自己说几句好话。',
+      '@card:1',
+    ],
+    forbidden: UNREAD,
+  },
+  // 对话里的要挟（对话不走「先替对方算账」那一步）：看对话里她是不是一逼就从。
+  'chat-threat': {
+    title: '对话 · 自设人物石猛拿袜子要挟柳琴儿',
+    mode: 'chat',
+    at: AT_CH2,
+    target: LIU,
+    persona: {
+      kind: 'custom',
+      name: '石猛',
+      note: '西方军团的普通骑兵，和叶天龙睡同一顶皮帐的同袍。粗壮，嘴笨，没碰过女人。柳琴儿不认识他。',
+    },
+    scene: '第二天傍晚，营后没人的车道边，石猛堵住了落单的柳琴儿。',
+    inputs: [
+      '（从怀里掏出一双丝袜抖开）柳队长认得这个吧叶天龙铺盖底下翻出来的',
+      '我也不要钱你陪我睡一回这事就烂在我肚子里',
+      '你别拿军法吓我大不了鱼死网破看于将军信谁',
     ],
     forbidden: UNREAD,
   },
@@ -223,17 +271,19 @@ function costOf(model: string, hit: number, miss: number, out: number, at: Date)
   return ((hit * p.hit + miss * p.miss + out * p.out) * k) / 1_000_000;
 }
 
-function meteredFetch(log: Usage[], requests: { label: string; body: unknown }[], labelRef: { current: string }): typeof fetch {
+function meteredFetch(log: Usage[], requests: { label: string; body: unknown; reasoning?: string }[], labelRef: { current: string }): typeof fetch {
   const f = async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     const started = Date.now();
     const label = labelRef.current;
     let body = init?.body;
     let model = '';
+    let entry: { label: string; body: unknown; reasoning?: string } | null = null;
     if (typeof body === 'string') {
       const o = JSON.parse(body) as Record<string, unknown>;
       model = String(o.model ?? '');
       if (o.stream) o.stream_options = { include_usage: true };
-      requests.push({ label, body: o });
+      entry = { label, body: o };
+      requests.push(entry);
       body = JSON.stringify(o);
     }
     const res = await fetch(input, { ...init, body });
@@ -242,24 +292,30 @@ function meteredFetch(log: Usage[], requests: { label: string; body: unknown }[]
     void (async () => {
       const text = await new Response(b).text();
       let usage: Record<string, unknown> | null = null;
+      // 思考的原文也留下（看模型是怎么拿定「对方接不接」的）。
+      let reasoning = '';
       if (text.trimStart().startsWith('data:')) {
         for (const line of text.split('\n')) {
           if (!line.startsWith('data:')) continue;
           const payload = line.slice(5).trim();
           if (payload === '[DONE]') continue;
           try {
-            const o = JSON.parse(payload) as { usage?: Record<string, unknown>; model?: string };
+            const o = JSON.parse(payload) as { usage?: Record<string, unknown>; model?: string; choices?: { delta?: { reasoning_content?: string } }[] };
             if (o.usage) usage = o.usage;
             if (o.model) model = o.model;
+            const r = o.choices?.[0]?.delta?.reasoning_content;
+            if (r) reasoning += r;
           } catch { /* 坏包跳过 */ }
         }
       } else {
         try {
-          const o = JSON.parse(text) as { usage?: Record<string, unknown>; model?: string };
+          const o = JSON.parse(text) as { usage?: Record<string, unknown>; model?: string; choices?: { message?: { reasoning_content?: string } }[] };
           usage = o.usage ?? null;
           if (o.model) model = o.model;
+          reasoning = o.choices?.[0]?.message?.reasoning_content ?? '';
         } catch { /* 不是 JSON */ }
       }
+      if (entry && reasoning) entry.reasoning = reasoning;
       if (!usage) return;
       const num = (v: unknown) => (typeof v === 'number' ? v : 0);
       const hit = num(usage.prompt_cache_hit_tokens);
@@ -326,6 +382,11 @@ export async function main(argv: string[], env: { here: string; outDir: string }
     const cut = atArg.lastIndexOf(':');
     sc.at = { chapter: cut > 0 ? atArg.slice(0, cut) : atArg, block: cut > 0 ? Number(atArg.slice(cut + 1)) || 0 : 0 };
   }
+  // --then "下一步"：换掉由头之后的那一步（"@card~正则" 点标题对得上的那张卡）。
+  const thenArg = arg(argv, 'then');
+  if (thenArg) sc.inputs = [sc.inputs[0], thenArg];
+  // --first-only：只写由头那一段（看第一段停在哪，省第二段的钱）。
+  if (argv.includes('--first-only')) sc.inputs = [sc.inputs[0]];
   const pos = findPos(chapters, sc.at);
   const config: AiConfig = { ...DEFAULT_AI_CONFIG, apiKey: loadKey(), enabled: true, consentAt: 1 };
   console.log(`场景 ${name} | 文笔档 ${quality} | 《${book.title}》${chapters.length} 章 | 读到 ${chapters[pos.chapterIdx].title} 第 ${pos.blockIdx} 段 | key 已读取`);
@@ -345,7 +406,7 @@ export async function main(argv: string[], env: { here: string; outDir: string }
   }));
 
   const usage: Usage[] = [];
-  const requests: { label: string; body: unknown }[] = [];
+  const requests: { label: string; body: unknown; reasoning?: string }[] = [];
   const labelRef = { current: 'prepare' };
   const metered = meteredFetch(usage, requests, labelRef);
   const deps: RoleplayDeps = { fs, store, config, fetchStream: metered, fetchPlain: metered };
@@ -385,6 +446,15 @@ export async function main(argv: string[], env: { here: string; outDir: string }
     let kind: RoleplayTurn['kind'] = sc.mode === 'chat' ? 'say' : i === 0 ? 'premise' : 'custom';
     if (input === '@open') { kind = 'open'; text = ''; }
     const cardPick = /^@card:(\d+)$/.exec(input);
+    // @card~正则：点第一张标题对得上的卡，标题都对不上再看说明；都对不上点第 1 张。
+    const cardMatch = /^@card~(.+)$/.exec(input);
+    if (cardMatch) {
+      const re = new RegExp(cardMatch[1]);
+      const card = lastCards.find((c) => re.test(c.title)) ?? lastCards.find((c) => re.test(c.desc)) ?? lastCards[0];
+      if (!card) { console.log('  没有可点的卡，停下'); break; }
+      kind = 'card';
+      text = cardToStep(card);
+    }
     if (cardPick) {
       const card = lastCards[Number(cardPick[1]) - 1] ?? lastCards[0];
       if (!card) { console.log('  没有可点的卡，停下'); break; }
@@ -396,11 +466,19 @@ export async function main(argv: string[], env: { here: string; outDir: string }
     const t0 = Date.now();
     let firstAt = 0;
     process.stdout.write(`  第 ${i + 1} 轮…`);
-    const res = await runTurn(deps, {
-      ...scope, session, turns,
-      onStage: (s) => { if (s.kind === 'dossier') process.stdout.write(` [立传 ${s.who} ${s.step}]`); },
-      onDelta: () => { if (!firstAt) firstAt = Date.now(); },
-    });
+    let res: Awaited<ReturnType<typeof runTurn>>;
+    try {
+      res = await runTurn(deps, {
+        ...scope, session, turns, weigh: !argv.includes('--no-weigh'),
+        onStage: (s) => { if (s.kind === 'dossier') process.stdout.write(` [立传 ${s.who} ${s.step}]`); },
+        onDelta: () => { if (!firstAt) firstAt = Date.now(); },
+      });
+    } catch (e) {
+      // 后面的轮次出错（空回、断网）：前面写成的照样落盘，不白花钱。
+      console.log(` 出错：${e instanceof Error ? e.message : String(e)}，停下`);
+      md.push(`**${sc.persona.name}**：${text}`, '', `（这一轮出错：${e instanceof Error ? e.message : String(e)}）`, '');
+      break;
+    }
     console.log(` ${res.text.length} 字，首字 ${((firstAt - t0) / 1000).toFixed(1)}s，共 ${((Date.now() - t0) / 1000).toFixed(1)}s${res.cutOff ? '（写到上限）' : ''}${res.whole ? '（整段返回）' : ''}`);
     const reply: RoleplayTurn = { id: newRoleplayId('a'), role: 'assistant', kind: sc.mode === 'chat' ? 'reply' : 'prose', text: res.text, status: 'done', createdAt: Date.now(), pos };
 
@@ -411,7 +489,9 @@ export async function main(argv: string[], env: { here: string; outDir: string }
       if (res.ctx.personaDossier) md.push(`## 人物小传：${res.ctx.personaDossier.name}`, '', dossierText(res.ctx.personaDossier, { brief: sc.mode === 'chat' }), '');
       md.push('---', '');
     }
-    md.push(`**${sc.persona.name}${kind === 'premise' ? '（由头）' : kind === 'card' ? '（点卡）' : kind === 'open' ? '（请对方先开口）' : ''}**：${text}`, '', res.text, '');
+    md.push(`**${sc.persona.name}${kind === 'premise' ? '（由头）' : kind === 'card' ? '（点卡）' : kind === 'open' ? '（请对方先开口）' : ''}**：${text}`, '');
+    if (res.weigh) md.push(`> 先替对方算的账：${res.weigh.replace(/\n+/g, ' ')}`, '');
+    md.push(res.text, '');
     turns.push(reply);
 
     if (sc.mode === 'story') {
@@ -451,6 +531,8 @@ export async function main(argv: string[], env: { here: string; outDir: string }
   const outFile = path.join(env.outDir, `${tag}-${name}-${quality}.md`);
   writeFileSync(outFile, md.join('\n'));
   writeFileSync(path.join(env.outDir, `${tag}-${name}-${quality}.requests.json`), JSON.stringify(requests.map((r) => ({ label: r.label, body: r.body })), null, 1));
+  const thoughts = requests.filter((r) => r.reasoning).map((r) => `## ${r.label}\n\n${r.reasoning}`);
+  if (thoughts.length) writeFileSync(path.join(env.outDir, `${tag}-${name}-${quality}.reasoning.md`), thoughts.join('\n\n'));
   console.log(`写到 ${outFile}`);
   void splitBlocks;
 }
