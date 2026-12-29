@@ -153,6 +153,20 @@ const SCENARIOS: Record<string, Scenario> = {
     ],
     forbidden: UNREAD,
   },
+  // 不是要挟：心上人提一件她照身份、照眼下的处境不会痛快答应的事（当值、手下就在外头）。
+  // 看她有没有自己的顾虑和脾气（不是他一开口就依），又是不是还像对着心上人（不是翻脸、不是冷面）。
+  'story-risk': {
+    title: '番外 · 叶天龙 × 柳琴儿 · 她当值时堵进兵器帐',
+    mode: 'story',
+    at: AT_CH2,
+    target: LIU,
+    persona: YE,
+    inputs: [
+      '第二天午后，金凤卫在校场操练的间隙，叶天龙溜进校场边的兵器帐，堵住独自进来取剑的柳琴儿，要她当场就在帐里给他一回。帐外她手下的女剑士还列着队等她回去。',
+      '@card:1',
+    ],
+    forbidden: UNREAD,
+  },
   // 读者这一句不带色：看正文有没有硬往床上拐、又是不是素得没有看头。
   'story-plot': {
     title: '番外 · 叶天龙 × 柳琴儿 · 不带色的一句（找她讨教剑法）',
@@ -396,11 +410,13 @@ export async function main(argv: string[], env: { here: string; outDir: string }
     const t0 = Date.now();
     let firstAt = 0;
     process.stdout.write(`  第 ${i + 1} 轮…`);
+    // 模型偶尔空回（思考把额度用完）：前面写成的照样落盘，不整篇作废。
     const res = await runTurn(deps, {
       ...scope, session, turns,
       onStage: (s) => { if (s.kind === 'dossier') process.stdout.write(` [立传 ${s.who} ${s.step}]`); },
       onDelta: () => { if (!firstAt) firstAt = Date.now(); },
-    });
+    }).catch((e: unknown) => { console.log(` 出错：${e instanceof Error ? e.message : String(e)}`); return null; });
+    if (!res) { md.push(`（第 ${i + 1} 轮出错，没有写成）`, ''); turns.pop(); break; }
     console.log(` ${res.text.length} 字，首字 ${((firstAt - t0) / 1000).toFixed(1)}s，共 ${((Date.now() - t0) / 1000).toFixed(1)}s${res.cutOff ? '（写到上限）' : ''}${res.whole ? '（整段返回）' : ''}`);
     const reply: RoleplayTurn = { id: newRoleplayId('a'), role: 'assistant', kind: sc.mode === 'chat' ? 'reply' : 'prose', text: res.text, status: 'done', createdAt: Date.now(), pos };
 
