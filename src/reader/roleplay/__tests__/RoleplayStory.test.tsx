@@ -68,7 +68,7 @@ describe('番外', () => {
 
     // 行动卡
     const card = await u.findByTestId('rp-card-0');
-    expect(card).toHaveTextContent('阿岚起身', { exact: false });
+    expect(card).toHaveTextContent('石九拨旺火堆', { exact: false });
     expect(u.getByTestId('rp-card-1')).toHaveTextContent('石九添柴', { exact: false });
     expect(u.queryByTestId('rp-card-0-go')).toBeNull(); // 没点开之前没有实心按钮
     fireEvent.press(card);
@@ -76,7 +76,7 @@ describe('番外', () => {
 
     await waitFor(() => expect(page(u)).toHaveTextContent('往火里添了一把柴', { exact: false }));
     expect(page(u)).toHaveTextContent('你选了', { exact: false });
-    expect(requestText(writes(u)[1] as FakeRequest)).toContain('下一步：阿岚起身。火快灭了');
+    expect(requestText(writes(u)[1] as FakeRequest)).toContain('下一步：石九拨旺火堆。火快灭了');
     for (const r of u.requests) for (const w of UNREAD) expect(requestText(r)).not.toContain(w);
 
     // 默认只排最后一段；往前看能回到第一段
@@ -108,11 +108,11 @@ describe('番外', () => {
     await startStory(u);
     fireEvent.press(await u.findByTestId('rp-card-edit-0'));
     const input = await u.findByTestId('rp-step-input');
-    await waitFor(() => expect(u.getByTestId('rp-step-input').props.value).toBe('阿岚起身。火快灭了'));
-    fireEvent.changeText(input, '阿岚起身，把刀递给石九');
+    await waitFor(() => expect(u.getByTestId('rp-step-input').props.value).toBe('石九拨旺火堆。火快灭了'));
+    fireEvent.changeText(input, '石九拨旺火堆，把刀递给石九');
     fireEvent.press(u.getByTestId('rp-step-submit'));
     await waitFor(() => expect(writes(u)).toHaveLength(2));
-    expect(requestText(writes(u)[1] as FakeRequest)).toContain('下一步：阿岚起身，把刀递给石九');
+    expect(requestText(writes(u)[1] as FakeRequest)).toContain('下一步：石九拨旺火堆，把刀递给石九');
     await waitFor(() => expect(page(u)).toHaveTextContent('你写了', { exact: false }));
 
     fireEvent.press(await u.findByTestId('rp-story-compose'));

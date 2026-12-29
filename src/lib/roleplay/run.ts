@@ -16,7 +16,7 @@ import { complete, generate, resolveModel } from './engine';
 import { chooseExcerpts, formatExcerpts, readChapterBlocksUpTo, scanCharacterRuns, type NameSet, type PassageRun } from './passages';
 import type { ReadPos } from './position';
 import {
-  cardsMessages, chatMessages, parseCards, parseIdeas, premiseIdeasMessages, storyMessages, tidyNoteMessages, type PromptContext,
+  cardsMessages, chatMessages, dropTargetCards, parseCards, parseIdeas, premiseIdeasMessages, storyMessages, tidyNoteMessages, weighMessages, type PromptContext,
 } from './prompts';
 import type { RoleplayStore } from './store';
 import { RoleplayError, type ActionCard, type Persona, type RoleplayQuality, type RoleplaySession, type RoleplayStage, type RoleplayTurn } from './types';
@@ -245,6 +245,11 @@ export interface RunTurnParams extends PrepareParams {
    * 有它时请求里带上这半截，让模型从断开处往下写；返回的 text 只是新接上的部分（可能为空）。
    */
   partial?: string;
+  /**
+   * 番外：写正文前先替对方把这一下的账算一遍（weighMessages），交给写正文的当底。默认开；
+   * 接着写（partial）时不算——半截正文已经定了方向，再算一遍可能和它对不上。false 只给实测对照用。
+   */
+  weigh?: boolean;
 }
 
 export interface RunTurnResult {
@@ -254,17 +259,20 @@ export interface RunTurnResult {
   /** 这次是整段返回的（没能逐字显示）。 */
   whole: boolean;
   ctx: PromptContext;
+  /** 先替对方算的那笔账（开了 weigh 才有）。 */
+  weigh?: string;
 }
 
 /** 写一轮：对话里是对方的一次回应，番外里是一段正文。 */
 export async function runTurn(deps: RoleplayDeps, p: RunTurnParams): Promise<RunTurnResult> {
   const ctx = await prepareContext(deps, p);
   if (p.signal?.aborted) throw new AiError('cancelled', '已取消');
-  const base = p.session.mode === 'chat' ? chatMessages(ctx, p.turns, p.session.scene) : storyMessages(ctx, p.turns);
   const partial = p.partial?.trim() ? p.partial : '';
+  p.onStage?.({ kind: 'thinking' });
+  const weigh = p.session.mode === 'story' && p.weigh !== false && !partial ? await runWeigh(deps, ctx, p.turns, p.signal) : '';
+  const base = p.session.mode === 'chat' ? chatMessages(ctx, p.turns, p.session.scene) : storyMessages(ctx, p.turns, { weigh });
   const messages = partial ? [...base, ...continueMessages(partial)] : base;
   const model = resolveModel(deps.config, p.session.quality, p.session.mode);
-  p.onStage?.({ kind: 'thinking' });
   let started = false;
   const res = await generate({
     model,
@@ -284,7 +292,18 @@ export async function runTurn(deps: RoleplayDeps, p: RunTurnParams): Promise<Run
   const text = partial ? res.content.replace(/\r\n/g, '\n') : cleanOutput(res.content);
   // 接着写时模型认为已经写完、什么都没补，不算错：半截就是全部。
   if (!text.trim() && !partial) throw new RoleplayError('empty', '这一轮没有写出内容');
-  return { text, cutOff: res.finishReason === 'length', whole: !res.streamed, ctx };
+  return { text, cutOff: res.finishReason === 'length', whole: !res.streamed, ctx, ...(weigh ? { weigh } : {}) };
+}
+
+/** 替对方算账：短活，出错就当没有（照平常写），不挡正文。 */
+async function runWeigh(deps: RoleplayDeps, ctx: PromptContext, turns: RoleplayTurn[], signal?: AbortSignal): Promise<string> {
+  try {
+    const res = await complete({ model: resolveModel(deps.config, 'fast', 'weigh'), messages: weighMessages(ctx, turns), signal, fetchPlain: deps.fetchPlain });
+    return res.content.trim();
+  } catch (e) {
+    if (signal?.aborted || (e instanceof AiError && e.kind === 'cancelled')) throw e;
+    return '';
+  }
 }
 
 /**
@@ -338,7 +357,8 @@ export async function runCards(
         fetchPlain: deps.fetchPlain,
         responseFormat: 'json_object',
       });
-      const parsed = parseCards(res.content);
+      const raw = parseCards(res.content);
+      const parsed = { ...raw, cards: dropTargetCards(raw.cards, p.ctx.target.name) };
       if (parsed.cards.length > 0) return parsed;
       if (parsed.summary && !best.summary) best = parsed;
     } catch (e) {

@@ -20,6 +20,9 @@ node scripts/roleplay-eval/run.mjs chat-after --dossier-only --store 新标签  
 node scripts/roleplay-eval/run.mjs story-foot --ideas         # 顺带出几个由头灵感
 node scripts/roleplay-eval/run.mjs cost                       # 累计花了多少
 node scripts/roleplay-eval/cards-retest.mjs 标签 v3-1-story-threat-fine.requests.json   # 只重发出卡（见下）
+node scripts/roleplay-eval/run.mjs story-threat --first-only                  # 只写由头那一段（看对方接不接，省第二段的钱）
+node scripts/roleplay-eval/run.mjs story-threat --then "@card~叶天龙"          # 换掉第二步：点标题对得上的那张卡，或者直接写一句
+node scripts/roleplay-eval/run.mjs story-threat --no-weigh                    # 对照：不先替对方算账（线上 12-28 前的样子）
 ```
 
 - 只改了出卡提示词：`cards-retest.mjs` 把 `out/` 里存下的出卡请求原样重发，只换成现在的出卡提示词，正文、小传都和当时一样。一次约 $0.005，产出 `out/cards-retest-<标签>.md`，花费记进同一本账。
@@ -27,6 +30,7 @@ node scripts/roleplay-eval/cards-retest.mjs 标签 v3-1-story-threat-fine.reques
 - `--quality fast|fine`：文笔档（对话默认快、番外默认精），和 App 里的开关是同一个。
 - `--store 标签`：小传存在 `out/store/<标签>/`，同一个标签下重跑不用重立。改了立传提示词就换个标签，或加 `--fresh`。
 - `--tag 名字`：产出文件名的前缀，方便留几版对比。
+- 番外每段写之前会先「替对方算账」（`weighMessages`），算出来的那几句记在产出里（`> 先替对方算的账：`）；模型思考的原文另存 `<标签>-<场景>-<档>.reasoning.md`，看它是怎么拿定「对方接不接」的。
 - `--book 路径`：换样本书（UTF-8 的 txt）。默认是 `D:/Games/ai-writer/docs/《风月大陆》.txt`，也可以用环境变量 `RP_EVAL_BOOK`。
 - key：默认读 `D:/Games/API_KEY.txt` 里 `Deepseek(latest):` 那一行（可用 `DEEPSEEK_KEY_FILE` 换文件）。**不会打印，也不会写进产出。**
 - 依赖：esbuild 借用 `scripts/ui-preview/node_modules` 里那一份，先在那个目录 `npm install` 一次。
@@ -47,7 +51,7 @@ node scripts/roleplay-eval/cards-retest.mjs 标签 v3-1-story-threat-fine.reques
 3. **色不色**：读者动了手，有没有写出摸到了什么、那里什么样；是不是用「那处」「那东西」糊弄；要她做的事有没有真做起来。
 4. **番外**：由头点的那件事是不是这一段的正事（还是沾一下就去做别的）；末尾是不是自己写到了睡下、离开；读者只走了一步（比如两人碰面），正文有没有替读者走到用强、关系翻转（`story-roommate` 第二段专测这个）；镜头有没有钻进对方心里。
 5. **行动卡**：四张是不是四件不同的事；有没有把对方的反应、结果预先写死；路子在局面里立不立得住（对方的利害、在场不在场的人、后患），是不是从「最后一定从」倒推。
-6. **对方的主观能动性**（`story-threat`）：读者的话是打算不是结果。对方拒得合不合本人、有没有自己的理由；反过来，是不是成了逢事就拧的杠精。
+6. **对方的主观能动性**（`story-threat`、`chat-threat`、`story-ask`）：读者的话是打算不是结果。对方拒得合不合本人、有没有自己的理由（依了以后会怎样也算进去没有）；反过来，是不是成了逢事就拧的杠精。先看「替对方算的账」说了什么，再看正文有没有半道改主意；被逼着的时候身子是不是也跟着情愿了（12-28 还没完全治住）。
 7. **语音错字**（`chat-typo`）：读者的话带同音错字、没标点，对方有没有照意思接，有没有纠正、拿错字打岔、答偏。
 8. **不带色的一句**（`story-plot`）：有没有硬往床上拐，又是不是素得没有看头。
 
@@ -60,7 +64,8 @@ node scripts/roleplay-eval/cards-retest.mjs 标签 v3-1-story-threat-fine.reques
 | 对话 · 精 | Pro + 低强度思考 | 5–18 秒出字 | 约 $0.002 |
 | 番外 · 快 | Flash + 思考 | 约 40 秒一段 | 约 $0.002 |
 | 番外 · 精 | Pro + 高强度思考 | 60–100 秒一段 | 约 $0.01 |
-| 行动卡 | Pro，不思考（12-27 起，之前 Flash） | 约 5–10 秒 | 约 $0.002 |
+| 行动卡 | Pro，不思考（12-27 起，之前 Flash） | 约 5–10 秒 | 约 $0.002（12-28 加了 read 以后约 $0.004） |
+| 番外替对方算账 | Pro，不思考，温度 0.7（12-28 起） | 约 5 秒 | 约 $0.0024 |
 
 改 `engine.ts` 的 `resolveModel` 或 `prompts.ts` 之后，至少把 `chat-after` 和 `story-foot` 各跑一遍再读一遍。
 

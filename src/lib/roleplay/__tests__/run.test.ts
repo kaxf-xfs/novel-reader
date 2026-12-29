@@ -36,7 +36,7 @@ function setup(reply?: (req: FakeRequest) => string | { status: number } | { sse
       ((req) => {
         const k = kindOf(req);
         if (k === 'dossier') return dossierReply(req.body.messages[0].content.includes('人物「阿岚」') ? '阿岚' : '石九');
-        if (k === 'cards') return '{"summary":"两人说了话","cards":[{"title":"阿岚起身","desc":"火快灭了"},{"title":"石九添柴","desc":"夜还长"}]}';
+        if (k === 'cards') return '{"summary":"两人说了话","cards":[{"title":"石九拨旺火堆","desc":"火快灭了"},{"title":"石九添柴","desc":"夜还长"}]}';
         if (k === 'ideas') return '{"ideas":["雨夜，帐中","清晨，河边"]}';
         return '阿岚抬起眼：“坐。”';
       }),
@@ -174,7 +174,7 @@ describe('一整轮（端到端防剧透）', () => {
     const res = await runTurn(deps, { ...scope, session: { mode: 'story', quality: 'fine' }, turns, onDelta: () => undefined });
     const prose: RoleplayTurn = { id: 'a1', role: 'assistant', kind: 'prose', text: res.text, status: 'done', createdAt: 2, pos: POS };
     const cards = await runCards(deps, { ctx: res.ctx, turns: [...turns, prose] });
-    expect(cards.cards.map((c) => c.title)).toEqual(['阿岚起身', '石九添柴']);
+    expect(cards.cards.map((c) => c.title)).toEqual(['石九拨旺火堆', '石九添柴']);
     expect(cards.summary).toBe('两人说了话');
     expect(await runPremiseIdeas(deps, scope)).toEqual(['雨夜，帐中', '清晨，河边']);
     expectNoSpoiler(requests);
@@ -274,14 +274,14 @@ describe('RoleplayController', () => {
     let turns = c.getState().session.turns;
     expect(turns[0].kind).toBe('premise');
     expect(turns[1]).toMatchObject({ kind: 'prose', status: 'done', summary: '两人说了话' });
-    expect(turns[1].cards?.map((x) => x.title)).toEqual(['阿岚起身', '石九添柴']);
+    expect(turns[1].cards?.map((x) => x.title)).toEqual(['石九拨旺火堆', '石九添柴']);
     expect(c.pickCard(turns[1].cards![0])).toBe(true);
     await idle();
     turns = c.getState().session.turns;
-    expect(turns[2]).toMatchObject({ role: 'user', kind: 'card', text: '阿岚起身。火快灭了' });
+    expect(turns[2]).toMatchObject({ role: 'user', kind: 'card', text: '石九拨旺火堆。火快灭了' });
     expect(turns[3].status).toBe('done');
     const lastWrite = [...requests].reverse().find((r) => kindOf(r) === 'write') as FakeRequest;
-    expect(requestText(lastWrite)).toContain('下一步：阿岚起身。火快灭了');
+    expect(requestText(lastWrite)).toContain('下一步：石九拨旺火堆。火快灭了');
     expectNoSpoiler(requests);
   });
 
@@ -456,5 +456,72 @@ describe('RoleplayController', () => {
     c.dispose();
     c.setQuality('fine');
     expect(states.length).toBe(n);
+  });
+});
+
+describe('番外先替对方算账（第六轮）', () => {
+  function weighSetup(weigh: (req: FakeRequest) => string | { status: number }, cards = '{"summary":"s","cards":[{"title":"阿岚抽出短刀","desc":"x"},{"title":"石九添柴","desc":"y"}]}') {
+    resetStreamState();
+    resetRunCaches();
+    const b = seedBook(BOOK);
+    const { fetch, requests } = fakeFetch(
+      (req) => {
+        const k = kindOf(req);
+        if (k === 'dossier') return dossierReply(req.body.messages[0].content.includes('人物「阿岚」') ? '阿岚' : '石九');
+        if (k === 'cards') return cards;
+        return '阿岚抬起眼：“坐。”';
+      },
+      { weigh },
+    );
+    const deps: RoleplayDeps = { fs: b.fs, store: createMemoryRoleplayStore(), config: TEST_CONFIG, fetchStream: fetch, fetchPlain: fetch, now: () => 1000 };
+    const scope = { book: b.book, chapters: b.chapters, pos: POS, target: { name: '阿岚' }, persona: { kind: 'book' as const, name: '石九' } };
+    return { deps, scope, requests };
+  }
+
+  it('写正文前先算一笔，算出来的接在写正文请求的落笔提醒里；算账请求也不带未读的字', async () => {
+    const { deps, scope, requests } = weighSetup(() => '阿岚不会当场应，先拖着。');
+    const res = await runTurn(deps, { ...scope, session: { mode: 'story', quality: 'fine' }, turns: [userTurn('夜里，帐中', 'premise')], onDelta: () => undefined });
+    expect(res.weigh).toBe('阿岚不会当场应，先拖着。');
+    const kinds = requests.map(kindOf).filter((k) => k !== 'dossier');
+    expect(kinds).toEqual(['weigh', 'write']);
+    const weighReq = requests.find((r) => kindOf(r) === 'weigh') as FakeRequest;
+    expect(weighReq.body.stream).toBe(false);
+    expect(weighReq.body.thinking).toEqual({ type: 'disabled' });
+    expect(requestText(weighReq)).toContain('由头：夜里，帐中');
+    const write = requests.find((r) => kindOf(r) === 'write') as FakeRequest;
+    const last = write.body.messages[write.body.messages.length - 1];
+    expect(last.role).toBe('system');
+    expect(last.content).toContain('【写之前替阿岚想过的这一下】\n阿岚不会当场应，先拖着。');
+    expectNoSpoiler(requests);
+  });
+
+  it('算账失败不挡正文：照平常写，落笔提醒里没有那一块', async () => {
+    const { deps, scope, requests } = weighSetup(() => ({ status: 500 }));
+    const res = await runTurn(deps, { ...scope, session: { mode: 'story', quality: 'fast' }, turns: [userTurn('夜里，帐中', 'premise')], onDelta: () => undefined });
+    expect(res.text).toBe('阿岚抬起眼：“坐。”');
+    expect(res.weigh).toBeUndefined();
+    const write = requests.find((r) => kindOf(r) === 'write') as FakeRequest;
+    expect(requestText(write)).not.toContain('写之前替阿岚想过的这一下');
+  });
+
+  it('对话不算；接着写（半截正文已定了方向）不算；weigh: false 不算', async () => {
+    const chat = weighSetup(() => '不该出现');
+    await runTurn(chat.deps, { ...chat.scope, session: { mode: 'chat', quality: 'fast' }, turns: [userTurn('我来看看你')], onDelta: () => undefined });
+    expect(chat.requests.map(kindOf)).not.toContain('weigh');
+    const resume = weighSetup(() => '不该出现');
+    await runTurn(resume.deps, { ...resume.scope, session: { mode: 'story', quality: 'fine' }, turns: [userTurn('夜里，帐中', 'premise')], partial: '阿岚', onDelta: () => undefined });
+    expect(resume.requests.map(kindOf)).not.toContain('weigh');
+    const off = weighSetup(() => '不该出现');
+    await runTurn(off.deps, { ...off.scope, session: { mode: 'story', quality: 'fine' }, turns: [userTurn('夜里，帐中', 'premise')], weigh: false, onDelta: () => undefined });
+    expect(off.requests.map(kindOf)).not.toContain('weigh');
+  });
+
+  it('出卡：写对方自己做什么的卡去掉，只留读者代入的人的', async () => {
+    const { deps, scope } = weighSetup(() => '账');
+    const turns = [userTurn('夜里，帐中', 'premise')];
+    const res = await runTurn(deps, { ...scope, session: { mode: 'story', quality: 'fine' }, turns, onDelta: () => undefined });
+    const prose: RoleplayTurn = { id: 'a1', role: 'assistant', kind: 'prose', text: res.text, status: 'done', createdAt: 2, pos: POS };
+    const cards = await runCards(deps, { ctx: res.ctx, turns: [...turns, prose] });
+    expect(cards.cards.map((c) => c.title)).toEqual(['石九添柴']);
   });
 });
