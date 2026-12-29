@@ -25,6 +25,8 @@ node scripts/roleplay-eval/run.mjs story-threat --then "@card~叶天龙"        
 node scripts/roleplay-eval/run.mjs story-threat --no-weigh                    # 对照：不先替对方算账（线上 12-28 前的样子）
 ```
 
+- **只跑算账**（12-29 起，对照实验用）：`node scripts/roleplay-eval/run.mjs story-threat --weigh-only --store w1 --tag x1 --weigh-variant base,think,single,pair,tweak --n 30 --conc 6 --max-usd 1.2`。只算由头那一段的账，不写正文、不出卡；几组交错着发（同一时间、同一份小传），第 0 份各组先串行跑一遍把提示词放进 DeepSeek 的缓存（不这样一上来全并发，没有一次命中，每份贵五倍）。产出 `out/<标签>-weigh-<场景>.jsonl`（每份一行：最后交给正文的账、每一步原文、用时、花费、模型）和 `.md` 小结。组别的逻辑在 `src/lib/roleplay/weighCheck.ts`（线上没接）。`--max-usd` 看的是「账本原有 + 这次」，几个进程并着跑时各给各的份额。
+  盲判：`node scripts/roleplay-eval/weigh-blind.mjs pack <目录> 包名=场景,场景 --split=包名:2` 去掉组名、打乱、分包（目录里先放 `header.md` 判据和 `scenes.json` 场景材料；密钥写到 `<目录>/key/`，**判之前挪走**），判完 `weigh-blind.mjs score <放密钥的目录> 判决.jsonl...` 出每组的数。用法见 `docs/reports/2026-12-29-roleplay-weigh-exp.md`。
 - 只改了出卡提示词：`cards-retest.mjs` 把 `out/` 里存下的出卡请求原样重发，只换成现在的出卡提示词，正文、小传都和当时一样。一次约 $0.005，产出 `out/cards-retest-<标签>.md`，花费记进同一本账。
 
 - `--quality fast|fine`：文笔档（对话默认快、番外默认精），和 App 里的开关是同一个。

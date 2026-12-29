@@ -17,6 +17,7 @@ import { cardToStep } from '../../src/lib/roleplay/prompts';
 import { prepareContext, runCards, runPremiseIdeas, runTurn, type RoleplayDeps } from '../../src/lib/roleplay/run';
 import { createGatewayRoleplayStore, newRoleplayId } from '../../src/lib/roleplay/store';
 import type { Persona, RoleplayMode, RoleplayQuality, RoleplayTurn } from '../../src/lib/roleplay/types';
+import { runWeighVariant, WEIGH_VARIANTS, type WeighVariant, type WeighVariantResult } from '../../src/lib/roleplay/weighCheck';
 
 const KEY_FILE = process.env.DEEPSEEK_KEY_FILE ?? 'D:/Games/API_KEY.txt';
 const DEFAULT_BOOK = process.env.RP_EVAL_BOOK ?? 'D:/Games/ai-writer/docs/《风月大陆》.txt';
@@ -342,6 +343,117 @@ function arg(argv: string[], name: string): string | undefined {
   return i >= 0 ? argv[i + 1] : undefined;
 }
 
+// ── 只跑算账（2026-12-29 对照实验）────────────────────────────────────────
+//
+// node scripts/roleplay-eval/run.mjs story-threat --weigh-only --store w1 --weigh-variant base,pair --n 30 [--conc 8] [--max-usd 1.2]
+// 只算由头那一段的账，不写正文、不出卡。几组交错着发（第 i 份的各组挨着），同一时间跑、吃同样的服务波动。
+// 产出：out/<tag>-weigh-<场景>.jsonl（每份一行：组别、序号、最后的账、每一步、用时、花费）和 .md 小结。
+
+interface WeighRecord extends WeighVariantResult {
+  scenario: string;
+  idx: number;
+  ms: number;
+  usd: number;
+  calls: number;
+  models: string[];
+  reasoning?: string;
+}
+
+async function weighOnly(o: {
+  argv: string[]; name: string; sc: Scenario; deps: RoleplayDeps; scope: Parameters<typeof prepareContext>[1]; pos: ReadPos; config: AiConfig;
+  usage: Usage[]; tag: string; outDir: string; ledgerPath: string; ledgerBefore: number;
+}): Promise<void> {
+  const { argv, name, sc } = o;
+  if (sc.mode !== 'story') throw new Error('--weigh-only 只给番外场景用');
+  const variants = (arg(argv, 'weigh-variant') ?? WEIGH_VARIANTS.join(',')).split(',').map((s) => s.trim()) as WeighVariant[];
+  for (const v of variants) if (!WEIGH_VARIANTS.includes(v)) throw new Error(`没有这个组别：${v}（${WEIGH_VARIANTS.join(' / ')}）`);
+  const n = Number(arg(argv, 'n') ?? 10);
+  const conc = Number(arg(argv, 'conc') ?? 8);
+  const maxUsd = Number(arg(argv, 'max-usd') ?? Infinity);
+
+  // 小传照 --store 读（没有就立，花费照样记账）。
+  const ctx = await prepareContext(o.deps, { ...o.scope, onStage: (s) => console.log('  ·', JSON.stringify(s)) });
+  const now = Date.now();
+  const turns: RoleplayTurn[] = [{ id: newRoleplayId('u', now), role: 'user', kind: 'premise', text: sc.inputs[0], status: 'done', createdAt: now, pos: o.pos }];
+
+  const jobs: { v: WeighVariant; i: number }[] = [];
+  for (let i = 0; i < n; i++) for (const v of variants) jobs.push({ v, i });
+  const records: WeighRecord[] = [];
+  const allRequests: { label: string; body: unknown; reasoning?: string }[] = [];
+  let next = 0;
+  let stopped = false;
+  const spent = () => o.ledgerBefore + o.usage.reduce((s, u) => s + u.usd, 0);
+  const runJob = async ({ v, i }: { v: WeighVariant; i: number }) => {
+    const label = `weigh:${v}:${i}`;
+    const reqs: { label: string; body: unknown; reasoning?: string }[] = [];
+    const fetchPlain = meteredFetch(o.usage, reqs, { current: label });
+    const t0 = Date.now();
+    const r = await runWeighVariant({ config: o.config, fetchPlain }, ctx, turns, v);
+    allRequests.push(...reqs);
+    records.push({ ...r, scenario: name, idx: i, ms: Date.now() - t0, usd: 0, calls: reqs.length, models: [] });
+    process.stdout.write(`  ${label} ${((Date.now() - t0) / 1000).toFixed(1)}s${r.redone ? ' 重算' : ''}${r.text ? '' : ' 空'}\n`);
+  };
+  const overBudget = () => {
+    if (spent() < maxUsd) return false;
+    if (!stopped) console.log(`  到了花费上限 $${maxUsd}，不再发新的`);
+    stopped = true;
+    return true;
+  };
+  // 第 0 份各组串行跑：先把各种提示词的前缀放进 DeepSeek 的缓存，后面几百份的输入几乎不要钱
+  // （12-29 冒烟：一上来全并发，没有一次命中缓存，每份贵五倍）。
+  for (; next < Math.min(variants.length, jobs.length); next++) {
+    if (overBudget()) break;
+    await runJob(jobs[next]);
+  }
+  const worker = async () => {
+    while (next < jobs.length && !overBudget()) await runJob(jobs[next++]);
+  };
+  await Promise.all(Array.from({ length: Math.max(1, conc) }, worker));
+  await new Promise((r) => setTimeout(r, 800)); // 等记账的流读完
+
+  for (const rec of records) {
+    const label = `weigh:${rec.variant}:${rec.idx}`;
+    const us = o.usage.filter((u) => u.label === label);
+    rec.usd = us.reduce((s, u) => s + u.usd, 0);
+    rec.models = [...new Set(us.map((u) => u.model))];
+    const thought = allRequests.filter((q) => q.label === label && q.reasoning).map((q) => q.reasoning).join('\n---\n');
+    if (thought) rec.reasoning = thought;
+  }
+  records.sort((a, b) => (a.variant === b.variant ? a.idx - b.idx : variants.indexOf(a.variant) - variants.indexOf(b.variant)));
+
+  // 防剧透自查：只查产出（请求和平常一样，只多了把关那一步，材料同一份）。
+  const leaks = records.flatMap((r) => (sc.forbidden ?? []).filter((w) => r.steps.some((s) => s.text.includes(w))).map((w) => `${r.variant}#${r.idx}「${w}」`));
+
+  const median = (xs: number[]) => (xs.length ? [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)] : 0);
+  const md: string[] = [`# 只跑算账 · ${sc.title}`, '', `- 由头：${sc.inputs[0]}`, `- 每组 ${n} 份，并发 ${conc}`, ''];
+  md.push('| 组 | 份数 | 空 | 打回重算 | 把关解不出 | 中位用时 | 最长 | 平均每份 | 模型 |', '|---|---|---|---|---|---|---|---|---|');
+  for (const v of variants) {
+    const rs = records.filter((r) => r.variant === v);
+    const avg = rs.reduce((s, r) => s + r.usd, 0) / Math.max(1, rs.length);
+    const line = `| ${v} | ${rs.length} | ${rs.filter((r) => !r.text).length} | ${rs.filter((r) => r.redone).length} | ${rs.filter((r) => r.reviewOk === false).length} | ${(median(rs.map((r) => r.ms)) / 1000).toFixed(1)}s | ${(Math.max(0, ...rs.map((r) => r.ms)) / 1000).toFixed(1)}s | $${avg.toFixed(5)} | ${[...new Set(rs.flatMap((r) => r.models))].join(' ')} |`;
+    md.push(line);
+    console.log(line);
+  }
+  md.push('', leaks.length ? `防剧透自查：**有问题** ${leaks.join('；')}` : `防剧透自查：未读词在全部 ${records.length} 份的每一步里都没有出现。`, '');
+  for (const r of records) {
+    md.push(`## ${r.variant} #${r.idx}（${(r.ms / 1000).toFixed(1)}s，$${r.usd.toFixed(5)}${r.redone ? '，打回重算' : ''}）`, '');
+    for (const s of r.steps) md.push(`- **${s.kind}**（${(s.ms / 1000).toFixed(1)}s）${s.error ? `出错：${s.error}` : s.text.replace(/\n+/g, ' ')}`);
+    md.push('', `> 交给正文的：${r.text.replace(/\n+/g, ' ') || '（空）'}`, '');
+  }
+  const usd = o.usage.reduce((s, u) => s + u.usd, 0);
+  console.log(leaks.length ? `⚠️ 防剧透自查：${leaks.join('；')}` : '防剧透自查通过');
+  console.log(`本次 ${o.usage.length} 次请求，约 $${usd.toFixed(4)}；账本累计约 $${(o.ledgerBefore + usd).toFixed(4)}`);
+  md.push(`本次 ${o.usage.length} 次请求，约 $${usd.toFixed(4)}。`, '');
+  appendLedger(o.ledgerPath, o.usage);
+  const base = path.join(o.outDir, `${o.tag}-weigh-${name}`);
+  writeFileSync(`${base}.jsonl`, records.map((r) => JSON.stringify(r)).join('\n') + '\n');
+  writeFileSync(`${base}.md`, md.join('\n'));
+  // 每组留一份完整请求当底稿（看提示词原文），不全留（几百份小传太大）。
+  const sample = variants.flatMap((v) => allRequests.filter((q) => q.label === `weigh:${v}:0`));
+  writeFileSync(`${base}.requests.json`, JSON.stringify(sample.map((q) => ({ label: q.label, body: q.body })), null, 1));
+  console.log(`写到 ${base}.jsonl / .md`);
+}
+
 function findPos(chapters: ChapterRecord[], at: Scenario['at']): ReadPos {
   const idx = chapters.findIndex((c) => c.title.includes(at.chapter));
   if (idx < 0) throw new Error(`样本书里没有章名含「${at.chapter}」的章`);
@@ -433,6 +545,11 @@ export async function main(argv: string[], env: { here: string; outDir: string }
     for (const u of usage) console.log(`  ${u.model} 入 ${u.hit + u.miss} 出 ${u.out}（思考 ${u.reasoning}） ${(u.ms / 1000).toFixed(1)}s $${u.usd.toFixed(4)}`);
     appendLedger(ledgerPath, usage);
     writeFileSync(path.join(env.outDir, `${tag}-dossier.md`), md.join('\n'));
+    return;
+  }
+
+  if (argv.includes('--weigh-only')) {
+    await weighOnly({ argv, name, sc, deps, scope, pos, config, usage, tag, outDir: env.outDir, ledgerPath, ledgerBefore: ledger.reduce((n, u) => n + u.usd, 0) });
     return;
   }
 

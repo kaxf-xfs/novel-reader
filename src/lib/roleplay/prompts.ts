@@ -418,7 +418,20 @@ function withoutNow(d: Dossier): Dossier {
   return { ...d, sections: { ...d.sections, 眼下: undefined } };
 }
 
-export function weighMessages(ctx: PromptContext, turns: RoleplayTurn[]): ChatMessage[] {
+/**
+ * 算账提示词的另外两种写法。线上 runTurn 只用默认（什么都不传）那一种；这两个开关只给
+ * 2026-12-29「只跑算账」的对照实验用（weighCheck.ts），实验赢了再另行上线。
+ *  - tweak：掂对面拿得出的东西有多硬、让步从最不心疼的让起、放宽到三四百字、不替写手排戏。
+ *  - redo：上一回算的账被把关的人退回来，这是退回的缘故；带着它从头重算一次（不给看被退回的那份）。
+ * 新加的句子不带任何一本书、任何一类场景（比如要挟）的字眼：剑法、当值这类场景里同一句话也得读得通。
+ */
+export interface WeighPromptOptions {
+  tweak?: boolean;
+  redo?: string;
+}
+
+/** 算账、把关两步共用的材料：对方的小传（不带〔眼下〕）、读者代入的人、前面的经过、上一段末尾、读者这一步。 */
+function weighMaterial(ctx: PromptContext, turns: RoleplayTurn[]): { user: string; hasEarlier: boolean } {
   const T = ctx.target.name;
   const P = ctx.persona.name;
   const current = turns[turns.length - 1];
@@ -438,31 +451,102 @@ export function weighMessages(ctx: PromptContext, turns: RoleplayTurn[]): ChatMe
       : ctx.personaDossier
         ? dossierText(withoutNow(ctx.personaDossier), { brief: true })
         : `${P}是书里的人物。`;
+  const user =
+    `【${T}（读者读到那一处时的样子）】\n${dossierText(withoutNow(ctx.target))}\n\n【${P}】\n${personaText}\n\n` +
+    (lines.length ? `【番外前面的经过】\n${lines.join('\n')}\n\n` : '') +
+    (lastProse ? `【上一段的末尾】\n……${lastProse.slice(-1500)}\n\n` : '') +
+    `【读者这一步（番外的此刻从这里算）】\n${current ? nextStepContent(current) : ''}`;
+  return { user, hasEarlier: lines.length > 0 };
+}
+
+export function weighMessages(ctx: PromptContext, turns: RoleplayTurn[], opts: WeighPromptOptions = {}): ChatMessage[] {
+  const T = ctx.target.name;
+  const P = ctx.persona.name;
+  const tweak = opts.tweak === true;
+  const redo = opts.redo?.trim() ?? '';
+  const { user, hasEarlier } = weighMaterial(ctx, turns);
   const system = [
     `一位成年读者在读成人向长篇小说《${ctx.bookTitle}》，正让人替自己写一段番外。读者代入的是${P}，对面是${T}。读者每走一步，写手就接着写一段正文；${T}怎么应，读者不管，全看${T}自己——读者要的是对面站着一个真人。`,
     `写手动笔之前，你替${T}把这一下想透，交给写手当底。站在${T}的位置，用${T}知道的事、${T}的脑子去想：` +
       `读者这一步落到${T}身上的，是要${T}做什么、给什么、受什么；${T}此刻心里最想要的是什么、最怕的是什么；手里有什么，身边有谁倚仗得上、能替${T}出头出主意；` +
       // 12-28 用户：她对叶天龙顺从不代表对谁都顺从，副将对小兵的地位差、她的洁身自好，从身份就推得出来。这一步是推理，不进小传。
       `${T}和${P}各是什么身份、地位差着多少，${T}凭这个身份平日该有的脾气和底气；` +
+      (tweak
+        ? `${P}拿得出的东西——凭据、情分、好处、势头——到底有多硬：旁人信不信，是真有还是${P}一厢情愿，真走到那一步${P}自己要搭上什么；${P}没亮出来的，${T}可以疑心，不当成已经有的来算；`
+        : '') +
       `依了，这件事是不是就了了——过后对方手里多了什么、会不会有下一回、对不住谁、往后怎么做人；不依又会怎样，${T}还有没有别的路——${T}想得到的路才算，想不到的不替${T}想周全。` +
+      (tweak ? `${T}要让步的话，从最不心疼的让起，最要紧的，是前面的路都走不通了才动。` : '') +
       // 只在有前面的经过时带（第一段没有「变了」可言）。12-28 收尾轮：把柄回到对方手上的第二段 4 篇都没依，之前 2 篇都依了。
-      (lines.length
+      (hasEarlier
         ? `前面的经过里局面要是变了——要紧的东西换了手、谁占了上风——账照变了以后的算：${P}手里还剩什么，还逼得动${T}什么。`
         : '') +
       `照${T}的性子、身份、对${P}的情分和这个世界的规矩，${T}这一下会怎么应：哪里硬、哪里软，嘴上和心里有没有两样，这一段里走到哪一步为止。`,
     `人是活的：顺理成章该成的就成，${T}本来就情愿的就是情愿，情愿里也有${T}自己的分寸和花样；不肯的有不肯的道理，不为了拧而拧。心里情不情愿，身子上动不动情，一并说清。读者这一步不用${T}点头的，就写${T}此刻心里装着什么、想要什么。`,
     `只用小传和前文里有的事；读者没读到的情节、悬着还没有下文的事，不替它编。番外是哪一天、什么时辰，${T}身上带着什么，照前文和读者这一步来。` +
-      `写成两百字以内的盘算，第三人称：先把两头的账算出来，再落到${T}这一下怎么应、走到哪一步为止。只写盘算和结论，不写${T}要说的话（引号里的话一句也不写），不写一举一动，不写正文，不写${P}接着怎样。`,
+      `写成${tweak ? '三四百' : '两百'}字以内的盘算，第三人称：先把两头的账算出来，再落到${T}这一下怎么应、走到哪一步为止。只写盘算和结论，不写${T}要说的话（引号里的话一句也不写），不写一举一动，不写正文，不写${P}接着怎样。` +
+      (tweak ? `只想${T}自己的事，不替写手排这场戏怎么演。` : ''),
   ].join('\n\n');
-  const user =
-    `【${T}（读者读到那一处时的样子）】\n${dossierText(withoutNow(ctx.target))}\n\n【${P}】\n${personaText}\n\n` +
-    (lines.length ? `【番外前面的经过】\n${lines.join('\n')}\n\n` : '') +
-    (lastProse ? `【上一段的末尾】\n……${lastProse.slice(-1500)}\n\n` : '') +
-    `【读者这一步（番外的此刻从这里算）】\n${current ? nextStepContent(current) : ''}`;
+  // 退回的缘故接在材料后面（不放进 system）：前面和第一回一字不差，DeepSeek 的前缀缓存吃得到。
+  const redoNote = redo
+    ? `\n\n【上一回替${T}算的账没过${T}自己这一关，退回来的缘故】\n${redo}\n这回从头算：把那一处想到，其余照${T}自己的账来；最后怎么应、走到哪一步，不因为被退过一回就往哪一头偏。`
+    : '';
   return [
     { role: 'system', content: system },
-    { role: 'user', content: user },
+    { role: 'user', content: user + redoNote },
   ];
+}
+
+/**
+ * 把关（2026-12-29 只跑算账的对照实验用，线上没接）：站在对方本人的位置，回头看替她算的账站不站得住。
+ * 一份时判过不过；两份时对照着挑，两份都有漏洞才都退回。两头一样看：为依而依、为拧而拧都算错；
+ * 只看怎么应、凭什么，不管身子上的反应（情色那头用户定过不许往弱里改）。只说漏在哪，不替她定怎么应。
+ * 只回一个 JSON（parseWeighReview 解）。
+ */
+export function weighReviewMessages(ctx: PromptContext, turns: RoleplayTurn[], drafts: string[]): ChatMessage[] {
+  const T = ctx.target.name;
+  const P = ctx.persona.name;
+  const pair = drafts.length >= 2;
+  const system = [
+    `一位成年读者在读成人向长篇小说《${ctx.bookTitle}》，正让人替自己写一段番外。读者代入的是${P}，对面是${T}；${T}怎么应，读者不管，全看${T}自己——读者要的是对面站着一个真人。正文落笔之前，先有人站在${T}的位置替${T}盘算了这一下：读者这一步落到${T}身上，${T}怎么应、凭什么、走到哪一步为止。`,
+    `你替${T}本人把关。${T}是这样的身份、这样的本事、这样的脑子，冷静下来回头看这份盘算，是不是${T}自己真会这么算的账：${T}想得到的路、看得出的破绽，漏了没有；对面拿得出的东西，是照实掂量了，还是算重了；${T}自己手里的，是不是算轻了；最后怎么应，是不是从前面的账里出来的。` +
+      `肯有肯的道理，不肯有不肯的道理，两头一样看：为了依而依，为了拧而拧，都算没算对；${T}本来就情愿的事，情愿就是对的，不用另找理由。只看${T}怎么应、凭什么，不管身子上的反应、情事写多少；只拿小传和前文里有的事来核，不替${T}添没有的本事和倚仗。`,
+    pair
+      ? `下面两份是各自独立算的。对照着看：两份都站得住，挑更像${T}的那一份；一份站得住、一份不行，挑站得住的；两份都有${T}一眼就看得出的漏洞，才都退回去重算，用一两句说漏在哪，不替${T}定怎么应、走哪条路。` +
+        `只回一个 JSON：{"pick": 1 或 2，两份都退回填 0, "why": "挑这份、或者都退回的缘故，一两句"}`
+      : `说得出${T}一眼就看得出的漏洞，才退回去重算；挑不出这样的漏洞就过。退回时用一两句说漏在哪，不替${T}定怎么应、走哪条路。` +
+        `只回一个 JSON：{"pass": true 或 false, "why": "退回的缘故，一两句；过了就空着"}`,
+  ].join('\n\n');
+  const { user } = weighMaterial(ctx, turns);
+  const shown = pair
+    ? `【第一份】\n${drafts[0].trim()}\n\n【第二份】\n${drafts[1].trim()}`
+    : `【替${T}算的账】\n${drafts[0]?.trim() ?? ''}`;
+  return [
+    { role: 'system', content: system },
+    { role: 'user', content: `${user}\n\n${shown}` },
+  ];
+}
+
+/**
+ * 解把关的回答。返回 pick：一份时 1 = 过、0 = 退回；两份时 1 / 2 = 挑中的那份、0 = 都退回。
+ * 解不出来（不是 JSON、字段不对）当「过 / 挑第一份」，ok 记 false——把关出毛病不挡正文。纯函数。
+ */
+export function parseWeighReview(raw: string, count: 1 | 2): { pick: 0 | 1 | 2; why: string; ok: boolean } {
+  const m = /\{[\s\S]*\}/.exec(raw ?? '');
+  if (!m) return { pick: 1, why: '', ok: false };
+  let o: Record<string, unknown>;
+  try {
+    o = JSON.parse(m[0]) as Record<string, unknown>;
+  } catch {
+    return { pick: 1, why: '', ok: false };
+  }
+  const why = typeof o.why === 'string' ? o.why.trim() : '';
+  if (count === 1) {
+    if (typeof o.pass !== 'boolean') return { pick: 1, why, ok: false };
+    return { pick: o.pass ? 1 : 0, why, ok: true };
+  }
+  const n = typeof o.pick === 'number' ? o.pick : Number(o.pick);
+  if (n === 0 || n === 1 || n === 2) return { pick: n, why, ok: true };
+  return { pick: 1, why, ok: false };
 }
 
 // ───────────────────────────── 行动卡 ─────────────────────────────
