@@ -564,3 +564,37 @@ describe('合并轮之后又磨的几处（12-28）', () => {
     expect(storySystem(custom)).toContain('阿岚不认识的，没听老马报过的名字和来历，阿岚叫不出也说不出');
   });
 });
+
+describe('第六轮收尾（12-28）', () => {
+  const step = [turn('user', '石九拿她的短刀要挟她', { kind: 'premise' })];
+
+  it('算账：后面的段里局面变了照变了以后算（把柄回到对方手上，不接着前面的势头依）；不另点「依的缘故」（实测反倒让账直接定了依，撤了）', () => {
+    const later = [
+      turn('user', '夜里，帐中', { kind: 'premise' }),
+      turn('assistant', '上一段', { kind: 'prose', summary: '第一段的梗概' }),
+      turn('user', '石九把短刀还给她', { kind: 'card' }),
+    ];
+    const [system] = weighMessages(ctx, later);
+    expect(system.content).toContain('前面的经过里局面要是变了——要紧的东西换了手、谁占了上风——账照变了以后的算：石九手里还剩什么，还逼得动阿岚什么');
+    expect(system.content).not.toContain('把依的缘故说出来');
+    expect(system.content).not.toMatch(/[她他]/);
+  });
+
+  it('试过没留的两句：正文「底里没依的这一段也还没依」、算账「站在哪儿、四下有谁」（实测没用，见 2026-12-28-roleplay-final 报告）', () => {
+    const [system] = weighMessages(ctx, step);
+    expect(system.content).not.toContain('四下有谁');
+    const nudge = storyMessages(ctx, step, { weigh: '阿岚不会当场应。' }).at(-1)?.content ?? '';
+    expect(nudge).not.toContain('也还没依');
+  });
+
+  it('算账：第一段没有前面的经过，不带「局面变了」那句', () => {
+    const [system] = weighMessages(ctx, step);
+    expect(system.content).not.toContain('局面要是变了');
+  });
+
+  it('番外正文：读者代入的人的小传照带〔眼下〕（试过不带，离场变多，撤了）', () => {
+    const sys = storySystem(ctx);
+    const persona = sys.slice(sys.indexOf('【石九】'), sys.indexOf('【读者读到这里】'));
+    expect(persona).toContain('〔眼下〕在帐中');
+  });
+});
