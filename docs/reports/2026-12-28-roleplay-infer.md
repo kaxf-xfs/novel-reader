@@ -2,6 +2,8 @@
 
 分支 `agent/nr-rp-infer`，从 `agent/nr-rp-final`（`185a926`）起；**没有 push、没有合 main**。上一份报告：[`2026-12-28-roleplay-final.md`](2026-12-28-roleplay-final.md)。
 
+> **上线（2026-12-29 10:3x PST，用户读完样章点头）**：已合并 main（merge commit `e3c9c88`；上文「没有 push、没有合 main」是提交时的状态），CI 绿（tsc + 1654 条测试 + Metro 导出），OTA 已发（EAS update group `7f99385b-bd17-49d5-b20c-fce873391dfd`，2026-12-29 18:36 UTC）；版本 tag `roleplay-r6`。
+
 - 样本书、位置照旧：《风月大陆》第二章「大帐春色」第 8 段。番外全是 `--quality fine`。
 - 新版用新立的 rp-d7 小传（`--store i7` 要挟场景 / `i7ye` 叶柳场景）；旧版对照用 `185a926` 的三个文件 + 原来的 rp-d6 小传（`c6`），**同一时间跑**。
 - 花费 **$0.92**（账本 80 次请求，全部 DeepSeek；上限 $2.5）。
