@@ -45,6 +45,7 @@ SIZE=375x667 ./shot.sh reader-dark-bar           # 换一台手机的尺寸 → 
 | `aierror-<主题>` | 问书面板出错卡（返回的是网页），「详情」已展开 |
 | `aierror-<主题>-bad` | 同上，「返回的内容无法识别」+ 流式 / 普通请求两段诊断 |
 | `aisettings-<主题>[-fallback\|-page]` | AI 设置，已点过「测试连接」：正常 / 流式失败改用整段 / 地址是网页 |
+| `aisync-<主题>[-fail\|-busy\|-never]` | AI 设置滚到底的「数据同步」一节：刚同步成功 / 没同步上 / 正在同步 / 还没同步过 |
 
 ### 「入戏」的场景（`roleplayScenes.tsx`）
 
