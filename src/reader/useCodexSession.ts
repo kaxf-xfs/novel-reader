@@ -2,7 +2,9 @@
  * 已读图鉴在阅读页里的会话状态：
  *  - 即开即看：第一次需要时先把本地缓存的图鉴读出来立刻显示，不用等任何网络请求；
  *  - 打开弹窗（且已配置、已同意）时在后台做增量更新，已有内容始终可见；
- *  - 关掉弹窗整理继续进行，再打开能看到进度；离开阅读页（卸载）才中止——有检查点，下次接着来。
+ *  - 整理任务本身住在 codexJobs（模块级）：关掉弹窗、离开阅读页都照跑，这里只是挂上去看；
+ *    回到这本书能看到它还在跑、还能按停。只有 cancel（图鉴里的「停止」）才真的停；
+ *    按过停之后，这次进书期间不再因为「打开图鉴」自动开始，要用户自己点整理。
  *
  * 返回的是「裸」图鉴（可能含读者还没读到的内容）。纪律不变：只有阅读页用 codexForCutoff
  * 过滤之后才能交给界面，本 hook 不做展示。
@@ -14,15 +16,20 @@ import type { BookRecord, BookRepository, ChapterRecord } from '../lib/import/re
 import type { ChatMessage, ChatResult } from '../lib/ai/client';
 import { EMPTY_CODEX, type Codex } from '../lib/ai/codex';
 import type { PolishChatFn } from '../lib/ai/codexPolish';
-import { CODEX_PROMPT_VERSION, ensureCodex, type CodexPhase } from '../lib/ai/ensureCodex';
-import { aiErrorText } from '../lib/ai/errorText';
+import { CODEX_PROMPT_VERSION } from '../lib/ai/ensureCodex';
 import type { SummarizeFn } from '../lib/ai/summarize';
+import {
+  getCodexJobState,
+  startCodexJob,
+  stopCodexJob,
+  subscribeCodexJob,
+  updateCodexJobEnv,
+  type CodexJobEnv,
+  type CodexJobState,
+  type CodexProgress,
+} from './codexJobs';
 
-export interface CodexProgress {
-  done: number;
-  total: number;
-  phase?: CodexPhase;
-}
+export type { CodexProgress };
 
 export interface UseCodexSessionParams {
   repo: BookRepository;
@@ -56,27 +63,36 @@ export interface CodexSession {
   error: string | null;
   /** 还有多少章读完的内容没整理进图鉴。 */
   pendingChapters: number;
-  /** 手动触发整理（forceRebuild = 重建）。 */
+  /** 手动触发整理（forceRebuild = 重建）。已经在跑就什么都不做。 */
   ensure: (forceRebuild: boolean) => void;
+  /** 用户按停：真的停下（已经做完的在存档里）。 */
   cancel: () => void;
 }
 
+function envOf(cur: UseCodexSessionParams): CodexJobEnv | null {
+  if (!cur.book || !cur.chapters) return null;
+  return {
+    deps: { chat: cur.chat, polishChat: cur.polishChat, summarizeChat: cur.summarizeChat, fs: cur.fs, repo: cur.repo },
+    book: cur.book,
+    chapters: cur.chapters,
+    model: cur.model,
+    autoOn: cur.autoOn,
+  };
+}
+
 export function useCodexSession(p: UseCodexSessionParams): CodexSession {
-  const { repo, book, chapters, currentChapterIndex, model, wantCache, active } = p;
+  const { repo, book, chapters, currentChapterIndex, wantCache, active } = p;
   const [codex, setCodex] = useState<Codex>(EMPTY_CODEX);
   const [loaded, setLoaded] = useState(false);
   const [coveredUptoIdx, setCoveredUptoIdx] = useState(-1);
   const [versionMismatch, setVersionMismatch] = useState(false);
-  /** 最近一次整理给出的「是否追上进度」结论，以及它对应的 cutoff。 */
-  const [ensured, setEnsured] = useState<{ cutoff: number; complete: boolean } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [progress, setProgress] = useState<CodexProgress | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const bookId = book?.id ?? null;
+  const [job, setJob] = useState<CodexJobState | null>(() => (bookId ? getCodexJobState(bookId, repo) : null));
 
-  const abortRef = useRef<AbortController | null>(null);
-  const runningRef = useRef(false);
   const mountedRef = useRef(true);
   const cacheReadForRef = useRef<string | null>(null);
+  /** 任务收场后的结果已经写进界面：之后才回来的旧缓存不许盖掉它。 */
+  const settledAppliedRef = useRef(false);
   // 整理可能跑很久；用 ref 取最新参数，回调保持稳定。
   const latest = useRef(p);
   latest.current = p;
@@ -84,14 +100,25 @@ export function useCodexSession(p: UseCodexSessionParams): CodexSession {
   useEffect(() => {
     mountedRef.current = true;
     return () => {
+      // 离开阅读页：只是不再看着，整理任务照跑（要停得按「停止」）。
       mountedRef.current = false;
-      // 离开阅读页：别再往外发书的内容，也放开这本书的整理锁。
-      abortRef.current?.abort();
     };
   }, []);
 
   const cutoff = currentChapterIndex - 1;
-  const bookId = book?.id ?? null;
+
+  // 挂到这本书的整理任务上（可能是上次离开时还在跑的那一个）。
+  useEffect(() => {
+    if (!bookId) return;
+    setJob(getCodexJobState(bookId, repo));
+    return subscribeCodexJob(bookId, setJob);
+  }, [bookId, repo]);
+
+  // 页面挂着时把最新的环境（模型、key、开关）放进任务：重试、回前台续跑用新的。
+  useEffect(() => {
+    const env = envOf(latest.current);
+    if (env) updateCodexJobEnv(env);
+  }, [p.chat, p.polishChat, p.summarizeChat, p.model, p.autoOn, p.fs, repo, book, chapters]);
 
   // 读本地缓存（一次）。
   useEffect(() => {
@@ -102,8 +129,8 @@ export function useCodexSession(p: UseCodexSessionParams): CodexSession {
       .getCodex(bookId)
       .then((record) => {
         if (cancelled || !mountedRef.current) return;
-        // 整理已经在跑并先一步写回了结果时，不用旧缓存覆盖它。
-        if (record && !runningRef.current) {
+        // 任务已经先一步收场并把结果写进界面时，不用旧缓存覆盖它。
+        if (record && !settledAppliedRef.current) {
           try {
             setCodex(JSON.parse(record.json) as Codex);
             setCoveredUptoIdx(record.coveredUptoIdx);
@@ -122,81 +149,89 @@ export function useCodexSession(p: UseCodexSessionParams): CodexSession {
     };
   }, [wantCache, bookId, repo]);
 
-  const ensure = useCallback((forceRebuild: boolean) => {
-    const cur = latest.current;
-    if (!cur.book || !cur.chapters || runningRef.current) return;
-    const runCutoff = cur.currentChapterIndex - 1;
-    if (runCutoff < 0) return;
-    runningRef.current = true;
-    setBusy(true);
-    setError(null);
-    setProgress(null);
-    const ctrl = new AbortController();
-    abortRef.current = ctrl;
-    ensureCodex(
-      { chat: cur.chat, polishChat: cur.polishChat, summarizeChat: cur.summarizeChat, fs: cur.fs, repo: cur.repo },
-      {
-        book: cur.book,
-        chapters: cur.chapters,
-        cutoff: runCutoff,
-        model: cur.model,
-        autoOn: cur.autoOn,
-        forceRebuild,
-        signal: ctrl.signal,
-        onProgress: (done, total, phase) => {
-          if (mountedRef.current && !ctrl.signal.aborted) setProgress({ done, total, phase });
-        },
-      },
-    )
-      .then((res) => {
-        if (!mountedRef.current) return;
-        setCodex(res.codex);
-        setCoveredUptoIdx(res.coveredUptoIdx);
-        setVersionMismatch(res.versionMismatch);
-        setEnsured({ cutoff: runCutoff, complete: res.complete });
-        setLoaded(true);
-      })
-      .catch(async (e) => {
-        if (!mountedRef.current) return;
-        if (!ctrl.signal.aborted) setError(aiErrorText(e));
-        // 中途停下 / 出错：把已经保存的检查点读回来，别让界面停在更旧的状态。
+  // 任务收场（跑完 / 按停 / 报错）：跑完用它的结果；停下或出错就把已经保存的检查点读回来，
+  // 别让界面停在更旧的状态。
+  const settled = job?.settled ?? 0;
+  const seenSettledRef = useRef<{ bookId: string | null; settled: number } | null>(null);
+  useEffect(() => {
+    const seen = seenSettledRef.current;
+    seenSettledRef.current = { bookId, settled };
+    // 只处理「挂着的时候发生的收场」；刚挂上来时已经收过场的，读缓存那一步会拿到。
+    if (!bookId || !seen || seen.bookId !== bookId || seen.settled === settled) return;
+    const state = getCodexJobState(bookId, repo);
+    if (!state || state.busy) return;
+    if (state.result) {
+      settledAppliedRef.current = true;
+      setCodex(state.result.res.codex);
+      setCoveredUptoIdx(state.result.res.coveredUptoIdx);
+      setVersionMismatch(state.result.res.versionMismatch);
+      setLoaded(true);
+      return;
+    }
+    repo
+      .getCodex(bookId)
+      .then((record) => {
+        if (!mountedRef.current || !record) return;
         try {
-          const record = await cur.repo.getCodex(cur.book!.id);
-          if (record && mountedRef.current) {
-            setCodex(JSON.parse(record.json) as Codex);
-            setCoveredUptoIdx(record.coveredUptoIdx);
-          }
+          const parsed = JSON.parse(record.json) as Codex;
+          settledAppliedRef.current = true;
+          setCodex(parsed);
+          setCoveredUptoIdx(record.coveredUptoIdx);
         } catch {
           // 读不回来就保持现状。
         }
       })
-      .finally(() => {
-        runningRef.current = false;
-        if (abortRef.current === ctrl) abortRef.current = null;
-        if (mountedRef.current) {
-          setBusy(false);
-          setProgress(null);
-        }
-      });
+      .catch(() => {});
+  }, [bookId, settled, repo]);
+
+  /** 用户按过「停止」：之后不再因为「打开图鉴」自动开始，要他自己点整理才重新开始。 */
+  const userStoppedRef = useRef(false);
+
+  const start = useCallback((forceRebuild: boolean) => {
+    const cur = latest.current;
+    const env = envOf(cur);
+    if (!env) return;
+    startCodexJob(env, { cutoff: cur.currentChapterIndex - 1, forceRebuild });
   }, []);
 
+  const ensure = useCallback(
+    (forceRebuild: boolean) => {
+      userStoppedRef.current = false;
+      start(forceRebuild);
+    },
+    [start],
+  );
+
   const cancel = useCallback(() => {
-    abortRef.current?.abort();
+    userStoppedRef.current = true;
+    const id = latest.current.book?.id;
+    if (id) stopCodexJob(id);
   }, []);
 
   // 弹窗打开（且门控通过）时自动做一次增量更新；缓存读完之后才开始，避免空白一闪。
   const hasBook = !!book && !!chapters;
   useEffect(() => {
-    if (active && loaded && hasBook) ensure(false);
+    if (active && loaded && hasBook && !userStoppedRef.current) start(false);
     // 只在「打开」这个动作上触发；翻页不触发。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, loaded, hasBook]);
 
+  const busy = !!job?.busy;
+  const ensured = job?.result ? { cutoff: job.result.cutoff, complete: job.result.res.complete } : null;
   const complete =
     cutoff < 0 ? true : ensured && ensured.cutoff === cutoff ? ensured.complete : coveredUptoIdx >= cutoff;
   const pendingChapters = cutoff < 0 ? 0 : Math.max(0, cutoff - coveredUptoIdx);
 
   return {
-    codex, loaded, complete, versionMismatch, busy, progress, error, pendingChapters, ensure, cancel,
+    codex,
+    loaded,
+    complete,
+    versionMismatch,
+    busy,
+    progress: busy ? (job?.progress ?? null) : null,
+    error: job?.error ?? null,
+    pendingChapters,
+    ensure,
+    cancel,
   };
 }

@@ -424,3 +424,130 @@ describe('ensureCodex — end-to-end: extract -> merge (containment collapse) ->
     expect(lateBio[0].idx).toBeLessThanOrEqual(29);
   });
 });
+
+// 2026-12-30「开始了就一直跑」：批内提前存。一批 5 块（75 章）里，连续做完的块先落库，
+// 中途停下 / 出错最多重做 1 块，不再整批重来；一口气跑完的结果不变。
+describe('ensureCodex — 批内提前存（最多重做 15 章）', () => {
+  /** 75 章都已有摘要（摘要里带章号，方便从请求里认出是哪一块），autoOn=false 只跑抽人物。 */
+  async function seeded(count: number) {
+    const s = await setup(count);
+    for (let i = 0; i < count; i++) {
+      await s.repo.putSummary({ bookId: 'b1', level: 0, idx: i, model: 'm', promptVersion: 'v2', summary: `摘要#${i}#`, createdAt: 1 });
+    }
+    return s;
+  }
+  /** 这次请求是从第几章开始的那一块（15 章一块）。 */
+  const blockStart = (messages: ChatMessage[]): number => {
+    const m = /摘要#(\d+)#/.exec(JSON.stringify(messages));
+    return m ? Number(m[1]) : -1;
+  };
+  const okChat = (onCall?: (start: number) => void) =>
+    jest.fn(async (messages: ChatMessage[], _signal?: AbortSignal): Promise<ChatResult> => {
+      const start = blockStart(messages);
+      onCall?.(start);
+      return {
+        content: JSON.stringify({ characters: [{ name: `角色${start}`, identity: ['少年'] }], terms: [], relations: [] }),
+        finishReason: 'stop',
+      };
+    });
+
+  it('出错：前面连续做完的两块已经存下（coveredUptoIdx=29），重来只做剩下的', async () => {
+    const { repo, fs, book, chapters } = await seeded(75);
+    const chat = okChat((start) => {
+      if (start === 30) throw new AiError('network', '断网');
+    });
+    const deps = { chat, summarizeChat: jest.fn(async () => 'S'), polishChat: defaultPolishChat(), fs, repo };
+    await expect(ensureCodex(deps, { book, chapters, cutoff: 74, model: 'm', autoOn: false })).rejects.toMatchObject({ kind: 'network' });
+
+    const stored = await repo.getCodex('b1');
+    expect(stored?.coveredUptoIdx).toBe(29); // 第 0、1 块连续做完；第 2 块失败，后面的不许跳过它算数
+    expect((JSON.parse(stored!.json) as { characters: { name: string }[] }).characters.map((c) => c.name)).toEqual(['角色0', '角色15']);
+
+    const starts: number[] = [];
+    const chat2 = okChat((start) => starts.push(start));
+    const res = await ensureCodex({ ...deps, chat: chat2 }, { book, chapters, cutoff: 74, model: 'm', autoOn: false });
+    expect(starts.sort((a, b) => a - b)).toEqual([30, 45, 60]); // 前 30 章不重做
+    expect(res.coveredUptoIdx).toBe(74);
+    expect(res.codex.characters.map((c) => c.name)).toEqual(['角色0', '角色15', '角色30', '角色45', '角色60']);
+  });
+
+  it('按停：同样先把连续做完的块存下再退出', async () => {
+    const { repo, fs, book, chapters } = await seeded(75);
+    const ctrl = new AbortController();
+    const chat = okChat((start) => {
+      if (start === 30) {
+        ctrl.abort();
+        throw new AiError('cancelled', 'AI 已取消');
+      }
+    });
+    await expect(
+      ensureCodex(
+        { chat, summarizeChat: jest.fn(async () => 'S'), polishChat: defaultPolishChat(), fs, repo },
+        { book, chapters, cutoff: 74, model: 'm', autoOn: false, signal: ctrl.signal },
+      ),
+    ).rejects.toMatchObject({ kind: 'cancelled' });
+    expect((await repo.getCodex('b1'))?.coveredUptoIdx).toBe(29);
+  });
+
+  it('一口气跑完：结果和「整批一次合并」一样，每块看到的名册也没变（都是这一批开始时的）', async () => {
+    const { repo, fs, book, chapters } = await seeded(75);
+    const rosters: string[] = [];
+    const chat = jest.fn(async (messages: ChatMessage[]): Promise<ChatResult> => {
+      const start = blockStart(messages);
+      rosters.push(JSON.stringify(messages).includes('罕见名') ? 'has-roster' : 'empty');
+      return {
+        content: JSON.stringify({ characters: [{ name: `罕见名${start}`, identity: ['少年'] }], terms: [], relations: [] }),
+        finishReason: 'stop',
+      };
+    });
+    const res = await ensureCodex(
+      { chat, summarizeChat: jest.fn(async () => 'S'), polishChat: defaultPolishChat(), fs, repo },
+      { book, chapters, cutoff: 74, model: 'm', autoOn: false },
+    );
+    expect(rosters).toEqual(['empty', 'empty', 'empty', 'empty', 'empty']); // 批内提前存不改正在跑的这一批的名册
+    expect(res.coveredUptoIdx).toBe(74);
+    const stored = await repo.getCodex('b1');
+    expect(stored?.coveredUptoIdx).toBe(74);
+    expect(JSON.parse(stored!.json)).toEqual(JSON.parse(JSON.stringify(res.codex)));
+  });
+
+  it('进度按章数报，从已经存好的位置数起，不从 0 数', async () => {
+    const { repo, fs, book, chapters } = await seeded(75);
+    await repo.putCodex({ bookId: 'b1', coveredUptoIdx: 29, model: 'm', promptVersion: CODEX_PROMPT_VERSION, json: JSON.stringify({ characters: [], terms: [], relations: [] }), updatedAt: 1 });
+    const seen: { done: number; total: number }[] = [];
+    const checkpoints: number[] = [];
+    await ensureCodex(
+      { chat: okChat(), summarizeChat: jest.fn(async () => 'S'), polishChat: defaultPolishChat(), fs, repo },
+      {
+        book, chapters, cutoff: 74, model: 'm', autoOn: false,
+        onProgress: (_d, _t, phase, ch) => {
+          if (phase === 'extract' && ch) seen.push(ch);
+        },
+        onCheckpoint: (upto) => checkpoints.push(upto),
+      },
+    );
+    expect(seen[0]).toEqual({ done: 45, total: 75 }); // 已存 30 章 + 刚做完的一块 15 章
+    expect(seen[seen.length - 1]).toEqual({ done: 75, total: 75 });
+    expect(seen.every((s, i) => i === 0 || s.done >= seen[i - 1].done)).toBe(true);
+    expect(checkpoints[checkpoints.length - 1]).toBe(74);
+  });
+
+  it('autoOn：梳理章节的进度也从已有摘要数起', async () => {
+    const { repo, fs, book, chapters } = await setup(10);
+    for (let i = 0; i < 6; i++) {
+      await repo.putSummary({ bookId: 'b1', level: 0, idx: i, model: 'm', promptVersion: 'v2', summary: `s${i}`, createdAt: 1 });
+    }
+    const seen: { done: number; total: number }[] = [];
+    await ensureCodex(
+      { chat: fakeCodexChat(), summarizeChat: jest.fn(async () => 'S'), polishChat: defaultPolishChat(), fs, repo },
+      {
+        book, chapters, cutoff: 9, model: 'm', autoOn: true,
+        onProgress: (_d, _t, phase, ch) => {
+          if (phase === 'summarize' && ch) seen.push(ch);
+        },
+      },
+    );
+    expect(seen[0]).toEqual({ done: 7, total: 10 });
+    expect(seen[seen.length - 1]).toEqual({ done: 10, total: 10 });
+  });
+});

@@ -57,6 +57,7 @@ import { BookmarksSheet } from '../reader/BookmarksSheet';
 import { AiPanel, type AiSuggestion } from '../reader/AiPanel';
 import { useAiChat, type AiChatRunParams, type AiChatRunResult } from '../reader/useAiChat';
 import { useCodexSession } from '../reader/useCodexSession';
+import { stopAllCodexJobs } from '../reader/codexJobs';
 import { useReadingSession } from '../reader/useReadingSession';
 import { useAutoSummarize } from '../reader/useAutoSummarize';
 import {
@@ -580,8 +581,8 @@ export function ReaderScreen({ repo, fs, bookId, onBack, chatStore, roleplayStor
   const aiConfigured = aiConfig.enabled && aiConfig.apiKey.length > 0;
   const aiConsented = aiConfig.consentAt !== null;
 
-  // 已读图鉴：打开即显示本地缓存；弹窗开着（且过了门）时自动增量更新。关掉弹窗整理照常
-  // 进行（弹窗里明说了、也能停），离开阅读页才中止——有检查点，下次接着来。
+  // 已读图鉴：打开即显示本地缓存；弹窗开着（且过了门）时自动增量更新。整理任务住在
+  // reader/codexJobs（模块级）：关掉弹窗、离开阅读页都照跑，只有弹窗里的「停止」才停。
   // 同意门仍然在前：没同意时 active=false，不会在同意页出现之前悄悄发请求；读者在弹窗里
   // 点「同意并继续」后 active 变 true，立刻开始，不用关掉重开。
   const codexSession = useCodexSession({
@@ -598,6 +599,12 @@ export function ReaderScreen({ repo, fs, bookId, onBack, chatStore, roleplayStor
     polishChat,
     summarizeChat: aiChat,
   });
+
+  // 关了 AI / 撤了同意：正在跑的整理（不管哪本书）都停下，别还拿着开始时的旧配置往外发。
+  // 等配置读出来（ready）再判断：刚挂载时 aiConfig 还是默认值（关着），不能那时就停。
+  useEffect(() => {
+    if (aiConfigReady && (!aiConfigured || !aiConsented)) stopAllCodexJobs();
+  }, [aiConfigReady, aiConfigured, aiConsented]);
 
   // 防剧透的唯一展示门：裸图鉴只在这里按「读完的最后一章」过滤一次，之后所有界面
   // （图鉴弹窗、建议问题、本章出场）都只拿过滤后的结果。

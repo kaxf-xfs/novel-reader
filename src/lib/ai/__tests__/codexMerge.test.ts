@@ -121,3 +121,66 @@ describe('mergeCodex — containment near-dup guard', () => {
     expect(merged.characters[0].identity).toHaveLength(1);
   });
 });
+
+// 2026-12-30：整理改成「批内连续做完的块先存」。中途停下再接着来 = 先合前几块、存档、
+// 读回来再合后几块。这里证明分两次合并和一次合并结果一样（经过 JSON 存档来回也一样）。
+describe('mergeCodex — 分批合并与一次合并等价', () => {
+  const blocks: CodexBlockResult[] = [
+    {
+      maxIdx: 14,
+      partial: {
+        characters: [
+          char({ name: '小明', identity: [{ text: '山村少年', idx: 14 }], firstChapterIdx: 14 }),
+          char({ name: '老张', groups: [{ name: '青云宗', idx: 14 }], firstChapterIdx: 14 }),
+        ],
+        terms: [term({ name: '青云诀', category: '功法', def: [{ text: '入门吐纳法', idx: 14 }], firstChapterIdx: 14 })],
+        relations: [{ from: '小明', to: '老张', kind: '师徒', idx: 14 }],
+      },
+    },
+    {
+      maxIdx: 29,
+      partial: {
+        characters: [
+          char({ name: '玄天真人', aliases: [{ text: '小明', idx: 29 }], identity: [{ text: '青云宗弟子', idx: 29 }], firstChapterIdx: 29 }),
+          char({ name: '阿岚', firstChapterIdx: 29, events: [{ text: '下山', idx: 29 }] }),
+        ],
+        terms: [term({ name: '青云诀', category: '境界', def: [{ text: '实为仙法', idx: 29 }], firstChapterIdx: 29 })],
+        relations: [{ from: '阿岚', to: '小明', kind: '同门', idx: 29 }],
+      },
+    },
+    {
+      maxIdx: 44,
+      partial: {
+        characters: [char({ name: '老张', identity: [{ text: '宗门长老', idx: 44 }], firstChapterIdx: 44 })],
+        terms: [term({ name: '灵石', category: '物品', def: [{ text: '修炼用的石头', idx: 44 }], firstChapterIdx: 44 })],
+        relations: [
+          { from: '小明', to: '老张', kind: '师徒', idx: 44 }, // 重复的关系不该多出一条
+          { from: '老张', to: '阿岚', kind: '师徒', idx: 44 },
+        ],
+      },
+    },
+    {
+      maxIdx: 59,
+      partial: {
+        characters: [char({ name: '阿岚', identity: [{ text: '剑修', idx: 59 }], firstChapterIdx: 59 })],
+        terms: [],
+        relations: [{ from: '阿岚', to: '老张', kind: '反目', idx: 59 }],
+      },
+    },
+  ];
+  const viaStorage = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
+
+  it.each([1, 2, 3])('前 %i 块先合并存档，剩下的再合并 = 四块一次合并', (cut) => {
+    const once = mergeCodex(EMPTY_CODEX, blocks);
+    const first = viaStorage(mergeCodex(EMPTY_CODEX, blocks.slice(0, cut)));
+    const twice = mergeCodex(first, blocks.slice(cut));
+    expect(viaStorage(twice)).toEqual(viaStorage(once));
+  });
+
+  it('在已有图鉴上也一样（接着上一批往后整理）', () => {
+    const base = mergeCodex(EMPTY_CODEX, blocks.slice(0, 1));
+    const once = mergeCodex(base, blocks.slice(1));
+    const twice = mergeCodex(mergeCodex(base, blocks.slice(1, 3)), blocks.slice(3));
+    expect(twice).toEqual(once);
+  });
+});

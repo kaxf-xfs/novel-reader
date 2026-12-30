@@ -9,7 +9,7 @@ import { resolveTheme } from '../lib/settings/styles';
 import { useSettings } from '../settings/SettingsContext';
 import { CodexCharacterCard } from './CodexCharacterCard';
 import { CodexCharacterList } from './CodexCharacterList';
-import { CodexStatusBar } from './CodexStatusBar';
+import { CodexStatusBar, type CodexStatusBarProps } from './CodexStatusBar';
 import { CodexTermsTab, type TermFilter } from './CodexTermsTab';
 import { RelationRoster } from './RelationRoster';
 
@@ -27,7 +27,7 @@ export interface CodexModalProps {
   versionMismatch: boolean;
   currentChapterLabel: string;
   busy: boolean;
-  progress: { done: number; total: number; phase?: 'summarize' | 'extract' | 'polish' } | null;
+  progress: CodexStatusBarProps['progress'];
   error: string | null;
   onComplete: () => void;
   onRebuild: () => void;
