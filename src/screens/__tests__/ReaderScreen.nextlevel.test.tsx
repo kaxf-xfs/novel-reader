@@ -131,7 +131,8 @@ describe('ReaderScreen × 长卷', () => {
     expect(saveSpy).not.toHaveBeenCalledWith(expect.objectContaining({ chapterIndex: 2 })); // 预览不动进度
 
     fireEvent.press(getByTestId('atlas-jump'));
-    await waitFor(() => expect(queryByTestId('book-atlas')).toBeNull());
+    // 等消失用 not.toBeOnTheScreen()，别写 toBeNull()：东西还在时 jest 会把整棵树打印一遍（几秒、同步），堵住定时器。见 docs/reports/2026-12-30-roleplay-layers-flake.md
+    await waitFor(() => expect(queryByTestId('book-atlas')).not.toBeOnTheScreen());
     expect((await findAllByText('第三章 结局')).length).toBeGreaterThanOrEqual(1);
     await waitFor(() => expect(saveSpy).toHaveBeenCalledWith(expect.objectContaining({ chapterIndex: 2 })));
   });
@@ -144,7 +145,7 @@ describe('ReaderScreen × 长卷', () => {
     fireEvent.press(getByTestId('atlas-open'));
     fireEvent.press(await findByTestId('atlas-continue'));
 
-    await waitFor(() => expect(queryByTestId('book-atlas')).toBeNull());
+    await waitFor(() => expect(queryByTestId('book-atlas')).not.toBeOnTheScreen());
     expect(getAllByText('第一章 开始').length).toBeGreaterThanOrEqual(1);
   });
 });

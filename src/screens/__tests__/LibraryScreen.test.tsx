@@ -83,7 +83,8 @@ describe('LibraryScreen', () => {
     const { findByText, queryByText } = renderLib(repo, fs);
 
     fireEvent(await findByText('删除我'), 'longPress');
-    await waitFor(() => expect(queryByText('删除我')).toBeNull());
+    // 等消失用 not.toBeOnTheScreen()，别写 toBeNull()：东西还在时 jest 会把整棵树打印一遍（几秒、同步），堵住定时器。见 docs/reports/2026-12-30-roleplay-layers-flake.md
+    await waitFor(() => expect(queryByText('删除我')).not.toBeOnTheScreen());
     expect(await repo.listBooks()).toHaveLength(0);
   });
 
@@ -124,7 +125,7 @@ describe('LibraryScreen', () => {
     expect(await findByText('继续阅读')).toBeTruthy();
     fireEvent.press(getByText('卡片'));
 
-    await waitFor(() => expect(queryByText('继续阅读')).toBeNull());
+    await waitFor(() => expect(queryByText('继续阅读')).not.toBeOnTheScreen());
     expect(getByText('测试小说')).toBeTruthy(); // still shown, as a card
     await waitFor(async () => {
       expect((await loadSettings(gateway)).libraryLayout).toBe('cards');

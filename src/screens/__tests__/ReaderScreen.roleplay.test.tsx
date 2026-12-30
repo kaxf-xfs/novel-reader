@@ -197,7 +197,8 @@ describe('ReaderScreen · 入戏', () => {
     // 从这里返回是入戏的首页；关掉之后从底栏再进，不再带着预选
     fireEvent.press(u.getByTestId('nav-back'));
     fireEvent.press(await u.findByTestId('rp-close'));
-    await waitFor(() => expect(u.queryByTestId('rp-modal')).toBeNull());
+    // 等消失用 not.toBeOnTheScreen()，别写 toBeNull()：东西还在时 jest 会把整棵树打印一遍（几秒、同步），堵住定时器。见 docs/reports/2026-12-30-roleplay-layers-flake.md
+    await waitFor(() => expect(u.queryByTestId('rp-modal')).not.toBeOnTheScreen());
     await openRoleplay(u);
     expect(await u.findByTestId('rp-home')).toBeTruthy();
   });

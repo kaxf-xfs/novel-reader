@@ -127,7 +127,8 @@ describe('ReaderScreen · AI', () => {
     fireEvent.press(await u.findByTestId('ai-cite-0'));
 
     // 面板关掉、落在第一章、出现「回去」胶囊
-    await waitFor(() => expect(u.queryByTestId('ai-panel')).toBeNull());
+    // 等消失用 not.toBeOnTheScreen()，别写 toBeNull()：东西还在时 jest 会把整棵树打印一遍（几秒、同步），堵住定时器。见 docs/reports/2026-12-30-roleplay-layers-flake.md
+    await waitFor(() => expect(u.queryByTestId('ai-panel')).not.toBeOnTheScreen());
     expect(await u.findByText(/韩立拜入七玄门/)).toBeTruthy();
     expect(await u.findByTestId('reader-return')).toHaveTextContent('回到刚才读的位置', { exact: false });
     await waitFor(async () => expect((await u.repo.getProgress('cite1'))?.chapterIndex).toBe(0));
@@ -135,7 +136,7 @@ describe('ReaderScreen · AI', () => {
     // 回去
     fireEvent.press(u.getByTestId('reader-return'));
     expect(await u.findByText(/内容三还没读到这里/)).toBeTruthy();
-    await waitFor(() => expect(u.queryByTestId('reader-return-pill')).toBeNull());
+    await waitFor(() => expect(u.queryByTestId('reader-return-pill')).not.toBeOnTheScreen());
     await waitFor(async () => expect((await u.repo.getProgress('cite1'))?.chapterIndex).toBe(2));
 
     // 再跳一次，这回不点「回去」直接退出：进度不能停在第一章
@@ -158,7 +159,7 @@ describe('ReaderScreen · AI', () => {
     fireEvent.press(u.getByTestId('ai-submit'));
     fireEvent.press(await u.findByTestId('ai-cite-0'));
     fireEvent.press(await u.findByTestId('reader-return-dismiss'));
-    await waitFor(() => expect(u.queryByTestId('reader-return-pill')).toBeNull());
+    await waitFor(() => expect(u.queryByTestId('reader-return-pill')).not.toBeOnTheScreen());
     u.unmount();
     expect((await u.repo.getProgress('cite2'))?.chapterIndex).toBe(0);
   });
@@ -232,7 +233,7 @@ describe('ReaderScreen · AI', () => {
     expect(await u.findByTestId('ai-consent-gate')).toBeTruthy();
     expect(u.queryByTestId('ai-ask-input')).toBeNull();
     fireEvent.press(u.getByTestId('ai-close'));
-    await waitFor(() => expect(u.queryByTestId('ai-panel')).toBeNull());
+    await waitFor(() => expect(u.queryByTestId('ai-panel')).not.toBeOnTheScreen());
     tapSurface(u.getByTestId('reader-surface')); // 工具栏在点开面板时收起了，再叫出来
     fireEvent.press(await u.findByText('图鉴'));
     expect(await u.findByTestId('codex-consent-gate')).toBeTruthy();

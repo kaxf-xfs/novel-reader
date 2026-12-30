@@ -344,7 +344,8 @@ describe('修改行动卡（2026-12-26：和网页端「编辑此选项」一样
     expect(screen.getByText('修改这个选项')).toBeTruthy();
     fireEvent.changeText(input, '改过的标题\n\n改过的描述');
     fireEvent.press(screen.getByTestId('card-edit-cancel'));
-    await waitFor(() => expect(screen.queryByTestId('card-edit-input')).toBeNull(), LONG);
+    // 等消失用 not.toBeOnTheScreen()，别写 toBeNull()：东西还在时 jest 会把整棵树打印一遍（几秒、同步），堵住定时器。见 docs/reports/2026-12-30-roleplay-layers-flake.md
+    await waitFor(() => expect(screen.queryByTestId('card-edit-input')).not.toBeOnTheScreen(), LONG);
     // 原卡不动，没选中，也没发请求
     expect(screen.getByText('夜探书房')).toBeTruthy();
     expect(screen.getByTestId('card-0').props.accessibilityState).toMatchObject({ selected: false });
@@ -357,7 +358,7 @@ describe('修改行动卡（2026-12-26：和网页端「编辑此选项」一样
     fireEvent.press(await screen.findByTestId('card-edit-0', {}, LONG));
     fireEvent.changeText(await screen.findByTestId('card-edit-input', {}, LONG), '夜探书房·改\n\n摸进书房，先找抽屉背板。\n第二段补一句。');
     fireEvent.press(screen.getByTestId('card-edit-cancel'));
-    await waitFor(() => expect(screen.queryByTestId('card-edit-input')).toBeNull(), LONG);
+    await waitFor(() => expect(screen.queryByTestId('card-edit-input')).not.toBeOnTheScreen(), LONG);
     // 同一批卡里再打开：草稿还在
     fireEvent.press(screen.getByTestId('card-edit-0'));
     const again = await screen.findByTestId('card-edit-input', {}, LONG);
@@ -405,7 +406,7 @@ describe('修改行动卡（2026-12-26：和网页端「编辑此选项」一样
     fireEvent.press(await screen.findByTestId('card-edit-0', {}, LONG));
     fireEvent.changeText(await screen.findByTestId('card-edit-input', {}, LONG), '改过的草稿\n\n不该带到下一批');
     fireEvent.press(screen.getByTestId('card-edit-cancel'));
-    await waitFor(() => expect(screen.queryByTestId('card-edit-input')).toBeNull(), LONG);
+    await waitFor(() => expect(screen.queryByTestId('card-edit-input')).not.toBeOnTheScreen(), LONG);
     fireEvent.press(screen.getByTestId('regen'));
     fireEvent.press(await screen.findByTestId('compose-submit', {}, LONG));
     expect(await screen.findByText('夜探书房·新', {}, LONG)).toBeTruthy();

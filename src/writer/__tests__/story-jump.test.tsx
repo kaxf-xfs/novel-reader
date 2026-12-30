@@ -255,7 +255,8 @@ describe('跳了能回去：「回到刚才」', () => {
     scrollTo(400);
     expect(screen.getByTestId('jump-back')).toBeTruthy(); // 还不到一屏
     scrollTo(800);
-    await waitFor(() => expect(screen.queryByTestId('jump-back')).toBeNull());
+    // 等消失用 not.toBeOnTheScreen()，别写 toBeNull()：东西还在时 jest 会把整棵树打印一遍（几秒、同步），堵住定时器。见 docs/reports/2026-12-30-roleplay-layers-flake.md
+    await waitFor(() => expect(screen.queryByTestId('jump-back')).not.toBeOnTheScreen());
   });
 
   it('跳过去后读者拖了一下（没满一屏）再连着跳：「回到刚才」不会被新列表落下的第一下滚动误收（评审第 1 条）', async () => {
