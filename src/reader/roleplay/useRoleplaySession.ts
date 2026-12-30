@@ -31,7 +31,7 @@ export function useRoleplaySession(session: RoleplaySession, env: ControllerEnv)
         book: env.book,
         chapters: env.chapters,
         getLimit: () => envRef.current.getLimit?.(),
-        codexNotesFor: (name, pos) => envRef.current.codexNotesFor?.(name, pos),
+        codexNotesFor: (name, pos, wholeChapter) => envRef.current.codexNotesFor?.(name, pos, wholeChapter),
         now: env.now,
         flushMs: env.flushMs,
       },

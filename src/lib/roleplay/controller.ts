@@ -18,9 +18,9 @@ import { AiError } from '../ai/client';
 import { aiErrorNeedsSettings, aiErrorText } from '../ai/errorText';
 import type { BookRecord, ChapterRecord } from '../import/repository';
 import type { NameSet } from './passages';
-import { clampPos, comparePos, posLE, type ReadPos } from './position';
+import { clampPos, comparePos, posLE, samePos, type ReadPos } from './position';
 import { cardToStep, type PromptContext } from './prompts';
-import { joinContinuation, prepareContext, runCards, runTurn, type RoleplayDeps } from './run';
+import { joinContinuation, prepareContext, runCards, runTurn, type PreparedContext, type RoleplayDeps } from './run';
 import { newRoleplayId } from './store';
 import {
   RoleplayError, type ActionCard, type RoleplayQuality, type RoleplaySession, type RoleplayStage, type RoleplayTurn, type TurnKind,
@@ -36,8 +36,11 @@ export interface ControllerEnv {
    * 万一存档文件里的时间点坏了、比读到的还靠后，按它夹回来，没读过的内容不进请求。
    */
   getLimit?: () => ReadPos | null | undefined;
-  /** 图鉴里记的这个人的事，只给到 pos（这场戏的时间点）为止的。 */
-  codexNotesFor?: (name: string, pos: ReadPos) => string | undefined;
+  /**
+   * 图鉴里记的这个人的事，只给到 pos（这场戏的时间点）为止的。
+   * wholeChapter：pos 正好是那一章的最后一段，那一章算整章读完（见 codexCutoff）。
+   */
+  codexNotesFor?: (name: string, pos: ReadPos, wholeChapter?: boolean) => string | undefined;
   now?: () => number;
   /** 出字时多久通知一次界面（毫秒）。 */
   flushMs?: number;
@@ -181,13 +184,17 @@ export class RoleplayController {
     return limit && comparePos(at, limit) > 0 ? clampPos(limit, count) : at;
   }
 
-  /** 这一轮实际用的小传记到存档上：之后一直用这两份。 */
-  private notePins(ctx: PromptContext): void {
+  /**
+   * 这一轮实际用的小传记到存档上：之后一直用这两份。
+   * 顶着用的（该重立、没立成，见 EnsuredDossier.fallback）不记：记了就被当成这一档的小传、再也不判过期，
+   * 一次断网会把一份过期的锁死。不记的话下一轮照旧按节流重试，立成了那一轮再钉。
+   */
+  private notePins(ctx: PreparedContext): void {
     const session = this.state.session;
     const before = session.dossiers ?? {};
-    const target = ctx.target.id || before.target;
+    const target = (!ctx.fallback?.target && ctx.target.id) || before.target;
     // 读者代入的人的小传这次没备成（null）：原来钉着的留着。
-    const persona = session.persona.kind === 'book' ? ctx.personaDossier?.id || before.persona : undefined;
+    const persona = session.persona.kind === 'book' ? (!ctx.fallback?.persona && ctx.personaDossier?.id) || before.persona : undefined;
     if (target === before.target && persona === before.persona) return;
     const dossiers = { ...(target ? { target } : {}), ...(persona ? { persona } : {}) };
     this.set({ session: { ...session, dossiers } });
@@ -370,35 +377,46 @@ export class RoleplayController {
     const next = clampPos(pos, this.env.chapters.length);
     if (comparePos(next, this.pos()) <= 0) return false;
     const session = this.state.session;
-    const restore = { at: session.at, dossiers: session.dossiers, keptAt: session.keptAt };
-    const { dossiers: _d, keptAt: _k, ...rest } = session;
+    const restore = { at: session.at, dossiers: session.dossiers, keptAt: session.keptAt, atEnd: session.atEnd, quiet: session.quiet };
+    const { dossiers: _d, keptAt: _k, atEnd: _e, quiet: _q, ...rest } = session;
     this.set({ session: { ...rest, at: next } });
-    void this.prepare({ force: false, restore, done: '好了，TA 现在知道后来的事了。', failed: '没换成，TA 还是原来的样子' });
+    void this.prepare({
+      force: false,
+      restore,
+      done: '好了，TA 现在知道后来的事了。',
+      // 时间点已经挪过去了，后来读到的原文也带上了；只是按新位置的小传没立成，这一份不钉，之后的轮次会再试。
+      stale: 'TA 知道后来的事了，但新小传这次没立成：先用旧的加上后来读到的原文顶着，过一会儿接着聊时会自己再试。',
+      failed: '没换成，TA 还是原来的样子',
+    });
     return true;
   }
 
   /**
    * 读者被问「要不要让 TA 知道后来的事」，选了不换：记下那时读到的位置（pos），读得更远了才再问。
+   * 以前已经选过一次不换、这是第二次：这一档之后不再主动问（quiet）。
    * 只是记一笔，不动时间点和小传。
    */
   declineAdvance(pos: ReadPos): void {
     const kept = clampPos(pos, this.env.chapters.length);
     const old = this.state.session.keptAt;
     if (comparePos(kept, this.pos()) <= 0 || (old && comparePos(kept, old) <= 0)) return;
-    this.set({ session: { ...this.state.session, keptAt: kept } });
+    this.set({ session: { ...this.state.session, keptAt: kept, ...(old ? { quiet: true as const } : {}) } });
     if (this.turns.length > 0) this.persist();
   }
 
   // ── 生成 ────────────────────────────────────────────────────────────────
 
   private scope(pos: ReadPos) {
+    const { at, atEnd } = this.state.session;
+    const notes = this.env.codexNotesFor;
     return {
       book: this.env.book,
       chapters: this.env.chapters,
       pos,
       target: this.target,
       persona: this.state.session.persona,
-      codexNotesFor: this.env.codexNotesFor,
+      // 「读完这一章」只对存档自己的时间点成立；被夹过（章数变少、超过最远处）就按没读完算。
+      codexNotesFor: notes ? (name: string, p: ReadPos) => notes(name, p, !!atEnd && samePos(p, at)) : undefined,
       pins: this.state.session.dossiers,
     };
   }
@@ -406,8 +424,15 @@ export class RoleplayController {
   /**
    * 备小传，不写正文（rebuildDossier / advanceTo 共用）。
    * @param restore 没备成时把时间点和小传退回这个样子。
+   * @param stale   对方那份小传只是顶着用的（该重立、没立成）时说的话；不给就用 done。
    */
-  private async prepare(opts: { force: boolean; restore?: Pick<RoleplaySession, 'at' | 'dossiers' | 'keptAt'>; done: string; failed: string }): Promise<void> {
+  private async prepare(opts: {
+    force: boolean;
+    restore?: Pick<RoleplaySession, 'at' | 'dossiers' | 'keptAt' | 'atEnd' | 'quiet'>;
+    done: string;
+    stale?: string;
+    failed: string;
+  }): Promise<void> {
     this.running = true;
     this.cancelCards();
     this.lastCtx = null;
@@ -416,9 +441,11 @@ export class RoleplayController {
     let notice: string | null = null;
     const rollback = () => {
       if (!opts.restore) return;
-      const { dossiers: _d, keptAt: _k, ...rest } = this.state.session;
-      const { at, dossiers, keptAt } = opts.restore;
-      this.set({ session: { ...rest, at, ...(dossiers ? { dossiers } : {}), ...(keptAt ? { keptAt } : {}) } });
+      const { dossiers: _d, keptAt: _k, atEnd: _e, quiet: _q, ...rest } = this.state.session;
+      const { at, dossiers, keptAt, atEnd, quiet } = opts.restore;
+      this.set({
+        session: { ...rest, at, ...(dossiers ? { dossiers } : {}), ...(keptAt ? { keptAt } : {}), ...(atEnd ? { atEnd } : {}), ...(quiet ? { quiet } : {}) },
+      });
     };
     try {
       this.set({ busy: true, preparing: true, stage: null, waitingWhole: false, notice: null });
@@ -435,7 +462,7 @@ export class RoleplayController {
       } else {
         this.lastCtx = ctx;
         this.notePins(ctx);
-        notice = opts.done;
+        notice = ctx.fallback && opts.stale ? opts.stale : opts.done;
       }
     } catch (e) {
       rollback();
@@ -596,6 +623,10 @@ export function newSession(p: {
   quality: RoleplayQuality;
   /** 这场戏的时间点：对方只知道书里到这里为止的事。 */
   at: ReadPos;
+  /** 时间点正好是那一章的最后一段（挑的是「读完这一章的时候」）。 */
+  atEnd?: boolean;
+  /** 读者故意挑了比眼下早的时间点：这一档不主动问要不要挪。 */
+  quiet?: boolean;
   now?: number;
 }): RoleplaySession {
   const now = p.now ?? Date.now();
@@ -613,5 +644,7 @@ export function newSession(p: {
     at: { chapterIdx: p.at.chapterIdx, blockIdx: p.at.blockIdx },
   };
   if (p.scene?.trim()) session.scene = p.scene.trim();
+  if (p.atEnd) session.atEnd = true;
+  if (p.quiet) session.quiet = true;
   return session;
 }

@@ -70,13 +70,19 @@ export interface EnsuredDossier {
   fresh: PassageRun[];
   /** 这次是不是新立的（花了一次模型调用）。 */
   built: boolean;
+  /**
+   * 这一份已经过期、该重立，但重立没成（或刚失败过、还在等下次再试）：先拿它加上新读到的原文顶着。
+   * 顶着用的不能往存档上钉——钉了就不再判过期，一次断网会把一份过期的小传锁死。
+   */
+  fallback?: true;
 }
 
 /**
  * 取这个人的小传。
  *  - 存档钉着一份（pinnedId）：就用它。这场戏从头到尾是同一个人，不因为别处又立了新的而换底。
  *  - 没钉：取不晚于 pos 的最近一份；没有、或者它之后到 pos 之间又有不少他的戏，就按 pos 重立。
- *    重立失败而手里有旧的，先用旧的（加上新读到的原文），不让一次失败挡住整场。
+ *    重立失败而手里有旧的，先用旧的（加上新读到的原文），不让一次失败挡住整场——
+ *    这时带上 fallback 标记：只是顶一下，调用方不能把它当成「这一档的小传」钉住，过一阵还要再试。
  *  - force：读者要重立，直接立。
  */
 export async function ensureDossier(deps: RoleplayDeps, p: EnsureDossierParams): Promise<EnsuredDossier> {
@@ -124,13 +130,14 @@ export async function ensureDossier(deps: RoleplayDeps, p: EnsureDossierParams):
     if (pinned || !isDossierStale(current, pos, fresh)) return { dossier: current, fresh, built: false };
     // 这个位置刚重立失败过：先用旧的，隔一阵再试，不让每一轮都白等一分钟、白花一次钱。
     const failedAt = rebuildFailed.get(posKey);
-    if (failedAt !== undefined && now() - failedAt < REBUILD_RETRY_MS) return { dossier: current, fresh, built: false };
+    if (failedAt !== undefined && now() - failedAt < REBUILD_RETRY_MS) return { dossier: current, fresh, built: false, fallback: true };
   }
 
   p.onStage?.({ kind: 'dossier', who: who.name, step: 'scan' });
   const scan = await scanCharacterRuns(deps, { book, chapters, pos, target: who, focus: p.focus, budgetMs: p.scanBudgetMs, signal });
   if (signal?.aborted) throw new AiError('cancelled', '已取消');
   if (scan.runs.length === 0) {
+    // 扫不到新段落时旧的本来就不算过期，不是顶着用（不带 fallback）。
     if (current) return { dossier: current, fresh, built: false };
     throw new RoleplayError('not-found', `读过的部分里还没有写到${who.name}`);
   }
@@ -174,7 +181,7 @@ export async function ensureDossier(deps: RoleplayDeps, p: EnsureDossierParams):
     const cancelled = signal?.aborted || (e instanceof AiError && e.kind === 'cancelled');
     if (current && !cancelled) {
       remember(rebuildFailed, posKey, now());
-      return { dossier: current, fresh, built: false };
+      return { dossier: current, fresh, built: false, fallback: true };
     }
     throw e;
   }
@@ -233,8 +240,14 @@ export interface PrepareParams extends BookScope {
   force?: boolean;
 }
 
+/** 备好的底子，外加「哪一份小传只是顶着用的」。 */
+export interface PreparedContext extends PromptContext {
+  /** 重立没成、先拿旧的顶着的那几份（见 EnsuredDossier.fallback）。存档不钉它们。 */
+  fallback?: { target?: true; persona?: true };
+}
+
 /** 备好这一轮要用的全部底子：对方的小传、读者代入的人的小传（书里的人才有）、读到这里。 */
-export async function prepareContext(deps: RoleplayDeps, p: PrepareParams): Promise<PromptContext> {
+export async function prepareContext(deps: RoleplayDeps, p: PrepareParams): Promise<PreparedContext> {
   const { book, chapters, pos, target, persona, signal } = p;
   const personaNames: NameSet | null = persona.kind === 'book' ? { name: persona.name, aliases: persona.aliases } : null;
   const targetJob = ensureDossier(deps, {
@@ -261,7 +274,11 @@ export async function prepareContext(deps: RoleplayDeps, p: PrepareParams): Prom
       recent = `（上面的小传写成之后，读者又读到了这些）\n${freshText}\n\n${recent}`;
     }
   }
-  return { bookTitle: book.title, chapters, target: t.dossier, persona, personaDossier: pd?.dossier ?? null, recent };
+  const fallback = { ...(t.fallback ? { target: true as const } : {}), ...(pd?.fallback ? { persona: true as const } : {}) };
+  return {
+    bookTitle: book.title, chapters, target: t.dossier, persona, personaDossier: pd?.dossier ?? null, recent,
+    ...(fallback.target || fallback.persona ? { fallback } : {}),
+  };
 }
 
 /** 模型偶尔会在开头加个标题、在末尾加一句「未完待续」：去掉。 */
@@ -297,7 +314,7 @@ export interface RunTurnResult {
   cutOff: boolean;
   /** 这次是整段返回的（没能逐字显示）。 */
   whole: boolean;
-  ctx: PromptContext;
+  ctx: PreparedContext;
   /** 先替对方算的那笔账（开了 weigh 才有）。 */
   weigh?: string;
 }

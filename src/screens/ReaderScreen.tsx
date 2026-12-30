@@ -328,7 +328,8 @@ export function ReaderScreen({ repo, fs, bookId, onBack, chatStore, roleplayStor
 
         const savedBlock = progress?.charOffset ?? 0;
         currentBlockIndexRef.current = savedBlock;
-        furthestRef.current.note({ chapterIdx: startIndex, blockIdx: savedBlock });
+        // 刚打开书：在这儿待够一阵才算「读到过」（上次可能只是跳过来看了一眼就退出了）。
+        furthestRef.current.land({ chapterIdx: startIndex, blockIdx: savedBlock });
         if (savedBlock > 0) {
           // Mid-chapter position: mask the surface and let the restore effect
           // scroll to the block once it is rendered (no visible scroll journey).
@@ -486,7 +487,8 @@ export function ReaderScreen({ repo, fs, bookId, onBack, chatStore, roleplayStor
       setHi(indices[indices.length - 1]);
       setCurrentChapterIndex(clamped);
       currentBlockIndexRef.current = targetBlockIndex;
-      furthestRef.current.note({ chapterIdx: clamped, blockIdx: targetBlockIndex });
+      // 跳过去的（目录 / 搜索 / 书签 / 上下章）不直接算读到：待够一阵才记，看一眼就走的不抬高上限。
+      furthestRef.current.land({ chapterIdx: clamped, blockIdx: targetBlockIndex });
       repo.saveProgress({
         bookId,
         chapterIndex: clamped,

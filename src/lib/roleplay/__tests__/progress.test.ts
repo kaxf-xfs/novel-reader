@@ -542,3 +542,328 @@ describe('读到过的最远的地方', () => {
     expect(maxPos(null, undefined)).toBeNull();
   });
 });
+
+// ── 复审后补的（2026-12-29 复审清单 B1 / S2 / S3 / S4） ──────────────────────
+
+/** 小传请求能开关成失败的假模型；时钟自己拨（过不过「重立失败后隔一阵再试」的节流）。 */
+function flaky() {
+  const state = { fail: false, built: 0, clock: 1000 };
+  const s = setup((req) => {
+    if (kindOf(req) === 'dossier') {
+      if (state.fail) return { status: 500 };
+      state.built += 1;
+      return dossierReply(req.body.messages[0].content.includes('人物「阿岚」') ? '阿岚' : '石九', `立传第${state.built}次。`);
+    }
+    return '阿岚抬起眼：“坐。”';
+  });
+  s.deps.now = () => state.clock;
+  return { ...s, state, later: () => (state.clock += 11 * 60_000) };
+}
+
+describe('立新小传没成、先拿旧的顶着（B1）', () => {
+  it('ensureDossier：顶着用的带 fallback 标记；没扫到新段落、旧的本来就不过期的不带', async () => {
+    const s = flaky();
+    await s.store.putDossier('book-1', plant('阿岚', '石九', P1));
+    const params = { book: s.b.book, chapters: s.b.chapters, who: { name: '阿岚' }, focus: { name: '石九' } };
+    s.state.fail = true;
+    const stale = await ensureDossier(s.deps, { ...params, pos: P3 });
+    expect(stale.fallback).toBe(true);
+    expect(stale.built).toBe(false);
+    expect(stale.dossier.at).toEqual(P1);
+    expect(stale.fresh.length).toBeGreaterThan(0); // 后来读到的原文照样带上
+    // 节流期内不再发请求，仍然是顶着用
+    const calls = s.dossierCalls().length;
+    expect((await ensureDossier(s.deps, { ...params, pos: P3 })).fallback).toBe(true);
+    expect(s.dossierCalls()).toHaveLength(calls);
+    // 就停在立传的位置：不过期，不算顶着用
+    const sameSpot = await ensureDossier(s.deps, { ...params, pos: P1 });
+    expect(sameSpot.fallback).toBeUndefined();
+    expect(sameSpot.built).toBe(false);
+  });
+
+  it('新开一档时重立失败：这一轮照常写完，但旧的那份不钉；过一阵再聊会重立，立成了才钉', async () => {
+    const s = flaky();
+    const old = plant('阿岚', '石九', P1);
+    const oldMe = plant('石九', '阿岚', P1);
+    await s.store.putDossier('book-1', old);
+    await s.store.putDossier('book-1', oldMe);
+    s.state.fail = true;
+    const { c, say } = s.open(s.fresh(P3));
+    await say('在吗');
+    const first = c.getState().session;
+    expect(first.turns[first.turns.length - 1].status).toBe('done');
+    expect(first.dossiers).toBeUndefined(); // 两份都是顶着用的：一份都不钉
+    expect((await s.store.loadSession('book-1', first.id))?.dossiers).toBeUndefined();
+    expect((await s.store.listSessions('book-1'))[0].dossierIds).toEqual([]);
+    // 顶着的这一轮：旧小传 + 后来读到的原文
+    const req = requestText(s.writes()[0]);
+    expect(req).toContain('阿岚的性情');
+    expect(req).toContain('阿岚没有喝');
+
+    // 节流期内再聊：不白等、不白花钱，也还是不钉
+    s.state.fail = false;
+    const tried = s.dossierCalls().length;
+    await say('后来呢');
+    expect(s.dossierCalls()).toHaveLength(tried);
+    expect(c.getState().session.dossiers).toBeUndefined();
+
+    // 过了节流时间：重立，这回成了，钉上按第三章立的那两份
+    s.later();
+    await say('再后来');
+    const pins = c.getState().session.dossiers;
+    expect(pins?.target).toBeTruthy();
+    expect(pins?.target).not.toBe(old.id);
+    expect(pins?.persona).not.toBe(oldMe.id);
+    expect((await s.store.loadDossier('book-1', pins?.target ?? ''))?.at).toEqual(P3);
+    expect((await s.store.loadSession('book-1', first.id))?.dossiers).toEqual(pins);
+    expect(requestText(s.writes()[s.writes().length - 1])).toContain('立传第');
+    // 钉上之后不再立
+    const settled = s.dossierCalls().length;
+    await say('嗯');
+    expect(s.dossierCalls()).toHaveLength(settled);
+    expectNone(s.requests, ['公主', '跪下']);
+  });
+
+  it('让 TA 知道后来的事时重立失败：不说「好了」，说实话；时间点挪过去、旧小传不钉，之后重立成了才钉', async () => {
+    const s = flaky();
+    const { c, say, idle } = s.open(s.fresh(P1));
+    await say('在吗');
+    const before = c.getState().session.dossiers;
+    expect(before?.target).toBeTruthy();
+
+    s.state.fail = true;
+    expect(c.advanceTo(P3)).toBe(true);
+    await idle();
+    const moved = c.getState();
+    expect(moved.notice).toContain('新小传这次没立成');
+    expect(moved.notice).not.toContain('好了');
+    expect(moved.session.at).toEqual(P3);
+    expect(moved.session.dossiers).toBeUndefined(); // 第一章那两份没有被当成第三章的钉上
+    expect((await s.store.loadSession('book-1', moved.session.id))?.dossiers).toBeUndefined();
+
+    // 接着聊：先按旧的加后来的原文顶着
+    await say('后来呢');
+    expect(requestText(s.writes()[s.writes().length - 1])).toContain('阿岚没有喝');
+    expect(c.getState().session.dossiers).toBeUndefined();
+
+    s.state.fail = false;
+    s.later();
+    await say('再后来');
+    const pins = c.getState().session.dossiers;
+    expect(pins?.target).toBeTruthy();
+    expect(pins?.target).not.toBe(before?.target);
+    expect((await s.store.loadDossier('book-1', pins?.target ?? ''))?.at).toEqual(P3);
+    expectNone(s.requests, ['公主', '跪下']);
+  });
+
+  it('只有代入的人那份没立成：对方那份照钉，代入的人那份不钉旧的', async () => {
+    const s = setup((req) => {
+      if (kindOf(req) === 'dossier') return req.body.messages[0].content.includes('人物「阿岚」') ? dossierReply('阿岚') : { status: 500 };
+      return '阿岚抬起眼：“坐。”';
+    });
+    const oldMe = plant('石九', '阿岚', P1);
+    await s.store.putDossier('book-1', oldMe);
+    const { c, say } = s.open(s.fresh(P3));
+    await say('在吗');
+    const pins = c.getState().session.dossiers;
+    expect((await s.store.loadDossier('book-1', pins?.target ?? ''))?.at).toEqual(P3);
+    expect(pins?.persona).toBeUndefined();
+  });
+
+  it('已经钉着的档不受影响：别处重立失败过，这一档照旧用钉着的那份', async () => {
+    const s = flaky();
+    const { c, say } = s.open(s.fresh(P1));
+    await say('在吗');
+    const pins = c.getState().session.dossiers;
+    s.state.fail = true;
+    await say('后来呢');
+    expect(c.getState().session.dossiers).toEqual(pins);
+    expect(c.getState().session.turns[c.getState().session.turns.length - 1].status).toBe('done');
+  });
+});
+
+describe('「读完这一章的时候」（S2）', () => {
+  it('时间点是一章的最后一段：读书笔记按「这一章已读完」取；没有这个标记、被夹过、挪过之后都按「没读完」取', async () => {
+    const seen: [string, ReadPos, boolean | undefined][] = [];
+    const notes = (name: string, pos: ReadPos, whole?: boolean) => {
+      seen.push([name, pos, whole]);
+      return undefined;
+    };
+    const s = setup();
+    const whole = s.open(s.fresh(P1, { atEnd: true }), { codexNotesFor: notes });
+    expect(whole.c.getState().session.atEnd).toBe(true);
+    await whole.say('在吗');
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every(([, pos, w]) => w === true && pos.chapterIdx === 0)).toBe(true);
+    expect((await s.store.loadSession('book-1', whole.c.getState().session.id))?.atEnd).toBe(true);
+
+    // 挪了时间点：不再是「读完那一章」
+    seen.length = 0;
+    expect(whole.c.advanceTo({ chapterIdx: 2, blockIdx: 1 })).toBe(true);
+    await whole.idle();
+    expect(whole.c.getState().session.atEnd).toBeUndefined();
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every(([, , w]) => w === false)).toBe(true);
+
+    // 眼下新开的（没有标记）
+    seen.length = 0;
+    const s2 = setup();
+    await s2.open(s2.fresh(P3), { codexNotesFor: notes }).say('在吗');
+    expect(seen.every(([, , w]) => w === false)).toBe(true);
+
+    // 标记还在，但时间点被「读到过的最远处」夹回去了：不算读完
+    seen.length = 0;
+    const s3 = setup();
+    await s3.open(s3.fresh(P3, { atEnd: true }), { codexNotesFor: notes, getLimit: () => ({ chapterIdx: 2, blockIdx: 1 }) }).say('在吗');
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every(([, , w]) => w === false)).toBe(true);
+  });
+
+  it('挪到一半被停下：退回原来的时间点，「读完这一章」「不主动问」的标记也回来', async () => {
+    let hang = false;
+    const s = setup();
+    const pending: (() => void)[] = [];
+    const slow = fakeFetch(async (req) => {
+      if (kindOf(req) === 'dossier' && hang) await new Promise<void>((r) => pending.push(r));
+      if (kindOf(req) === 'dossier') return dossierReply(req.body.messages[0].content.includes('人物「阿岚」') ? '阿岚' : '石九');
+      return '阿岚抬起眼：“坐。”';
+    });
+    s.deps.fetchPlain = slow.fetch;
+    s.deps.fetchStream = slow.fetch;
+    const { c, say, idle } = s.open(s.fresh(P1, { atEnd: true, quiet: true }));
+    await say('在吗');
+    const before = c.getState().session;
+    hang = true;
+    expect(c.advanceTo(P3)).toBe(true);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(c.getState().session.at).toEqual(P3);
+    expect(c.getState().session.atEnd).toBeUndefined();
+    expect(c.getState().session.quiet).toBeUndefined();
+    c.stop();
+    pending.forEach((r) => r());
+    await idle();
+    const after = c.getState().session;
+    expect(after.at).toEqual(P1);
+    expect(after.atEnd).toBe(true);
+    expect(after.quiet).toBe(true);
+    expect(after.dossiers).toEqual(before.dossiers);
+  });
+});
+
+describe('那一问问几次（S3）', () => {
+  it('第一次选了不换只记位置；第二次再选不换，这一档记成不再问；真挪了就都清掉', async () => {
+    const s = setup();
+    const { c, say, idle } = s.open(s.fresh(P1));
+    await say('在吗');
+    c.declineAdvance({ chapterIdx: 1, blockIdx: 1 });
+    expect(c.getState().session.keptAt).toEqual({ chapterIdx: 1, blockIdx: 1 });
+    expect(c.getState().session.quiet).toBeUndefined();
+    c.declineAdvance({ chapterIdx: 1, blockIdx: 0 }); // 不比上次靠后：不算又一次
+    expect(c.getState().session.quiet).toBeUndefined();
+    c.declineAdvance(P3);
+    expect(c.getState().session.keptAt).toEqual(P3);
+    expect(c.getState().session.quiet).toBe(true);
+    await new Promise((r) => setTimeout(r, 30)); // 落盘是排队写的
+    expect((await s.store.loadSession('book-1', c.getState().session.id))?.quiet).toBe(true);
+
+    expect(c.advanceTo(P3)).toBe(true);
+    await idle();
+    expect(c.getState().session.quiet).toBeUndefined();
+    expect(c.getState().session.keptAt).toBeUndefined();
+    expect((await s.store.loadSession('book-1', c.getState().session.id))?.quiet).toBeUndefined();
+  });
+
+  it('newSession / 读回来：标记只认 true', () => {
+    const s = setup();
+    const made = s.fresh(P1, { atEnd: true, quiet: true });
+    expect(made.atEnd).toBe(true);
+    expect(made.quiet).toBe(true);
+    expect(s.fresh(P1).quiet).toBeUndefined();
+    expect(s.fresh(P1, { atEnd: false, quiet: false })).not.toHaveProperty('quiet');
+    const back = sanitizeSession(JSON.parse(JSON.stringify(made)));
+    expect(back?.atEnd).toBe(true);
+    expect(back?.quiet).toBe(true);
+    const odd = sanitizeSession({ ...JSON.parse(JSON.stringify(made)), atEnd: 'yes', quiet: 1 });
+    expect(odd?.atEnd).toBeUndefined();
+    expect(odd?.quiet).toBeUndefined();
+  });
+});
+
+describe('读到过的最远的地方：看一眼不算（S4）', () => {
+  const tracker = (dwell = 25_000) => {
+    const notes: ReadPos[] = [];
+    const t = createFurthestTracker({ noteFurthest: async (_b, pos) => void notes.push(pos) }, 'b1', 1000, dwell);
+    return { t, notes };
+  };
+
+  it('跳过去看一眼就跳走：不记；跳过去待够了才记，记的是那时读到的地方', () => {
+    jest.useFakeTimers();
+    try {
+      const { t, notes } = tracker();
+      t.note({ chapterIdx: 3, blockIdx: 5 });
+      // 从目录跳到第 80 章，翻了两屏，10 秒后跳回来
+      t.land({ chapterIdx: 80, blockIdx: 0 });
+      t.note({ chapterIdx: 80, blockIdx: 12 });
+      jest.advanceTimersByTime(10_000);
+      t.land({ chapterIdx: 3, blockIdx: 5 });
+      jest.advanceTimersByTime(60_000);
+      expect(notes).toEqual([{ chapterIdx: 3, blockIdx: 5 }]);
+      // 回到读过的范围里接着往下读：照常直接记
+      t.note({ chapterIdx: 3, blockIdx: 9 });
+      jest.advanceTimersByTime(1000);
+      expect(notes[notes.length - 1]).toEqual({ chapterIdx: 3, blockIdx: 9 });
+
+      // 点「下一章」接着读：待够了才算
+      t.land({ chapterIdx: 4, blockIdx: 0 });
+      jest.advanceTimersByTime(20_000);
+      t.note({ chapterIdx: 4, blockIdx: 7 });
+      expect(notes).toHaveLength(2);
+      jest.advanceTimersByTime(5000 + 1000);
+      expect(notes[notes.length - 1]).toEqual({ chapterIdx: 4, blockIdx: 7 });
+      // 待够之后顺着读的直接记
+      t.note({ chapterIdx: 4, blockIdx: 30 });
+      t.flush();
+      expect(notes[notes.length - 1]).toEqual({ chapterIdx: 4, blockIdx: 30 });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('跳过去没待够就退出阅读页：不记；刚打开书也要待够才记', () => {
+    jest.useFakeTimers();
+    try {
+      const { t, notes } = tracker();
+      t.land({ chapterIdx: 80, blockIdx: 0 });
+      t.note({ chapterIdx: 80, blockIdx: 3 });
+      jest.advanceTimersByTime(24_000);
+      t.flush();
+      jest.advanceTimersByTime(60_000);
+      expect(notes).toEqual([]);
+      // 下次打开书（进度停在偷看的那一章）：还是要待够
+      const again = tracker();
+      again.t.land({ chapterIdx: 80, blockIdx: 3 });
+      jest.advanceTimersByTime(24_000);
+      expect(again.notes).toEqual([]);
+      jest.advanceTimersByTime(1000 + 1000);
+      expect(again.notes).toEqual([{ chapterIdx: 80, blockIdx: 3 }]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('连着跳：每跳一次重新计时，只认最后落脚、待够了的地方', () => {
+    jest.useFakeTimers();
+    try {
+      const { t, notes } = tracker();
+      t.land({ chapterIdx: 50, blockIdx: 0 });
+      jest.advanceTimersByTime(20_000);
+      t.land({ chapterIdx: 60, blockIdx: 0 });
+      jest.advanceTimersByTime(20_000);
+      t.land({ chapterIdx: 10, blockIdx: 0 });
+      jest.advanceTimersByTime(30_000);
+      expect(notes).toEqual([{ chapterIdx: 10, blockIdx: 0 }]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});

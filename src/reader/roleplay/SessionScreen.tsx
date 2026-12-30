@@ -34,6 +34,9 @@ import { stopAndSettle } from './liveSessions';
 import { chapterTitleAt, stageLine } from './stageText';
 import { useRoleplaySession } from './useRoleplaySession';
 
+/** 问过、选了不换之后，要再多读这么多章才问第二次（第二次也不换，这一档就不再问）。 */
+export const ASK_AGAIN_CHAPTERS = 3;
+
 /** 一个浮层收起、另一个升起之间留的时间（两个原生浮层不同时可见）。 */
 const SHEET_SWAP_MS = 300;
 
@@ -94,7 +97,8 @@ export interface SessionViewProps extends SessionCommon {
   onDelete: () => void;
   /**
    * 读者读远了再点开这一档时，顶上问一句要不要让 TA 知道后来的事。刚新开的档不问（时间点是他刚挑的）；
-   * 问过、选了不换的，读到更后面的章才再问。「更多」里的入口不受这个影响。默认问。
+   * 故意挑了早的时间点新开的档一直不问（session.quiet）；问过、选了不换的，又多读了几章才问第二次，
+   * 第二次也不换就不再问。「更多」里的入口不受这个影响。默认问。
    */
   askAhead?: boolean;
   /** 截图预览用。 */
@@ -109,6 +113,11 @@ export function advanceTarget(session: Pick<RoleplaySession, 'at' | 'turns'>, no
   const at = clampPos(session.at, chapterCount);
   const target = maxPos(clampPos(now, chapterCount), ...session.turns.map((t) => clampPos(t.pos, chapterCount)));
   return target && comparePos(target, at) > 0 ? target : null;
+}
+
+/** 问过一次、选了不换之后，还没再多读够 ASK_AGAIN_CHAPTERS 章：先不问第二次。纯函数。 */
+export function askedRecently(keptAt: ReadPos | undefined, ahead: ReadPos | null): boolean {
+  return !!ahead && !!keptAt && ahead.chapterIdx < keptAt.chapterIdx + ASK_AGAIN_CHAPTERS;
 }
 
 export function SessionView({ state, actions, book, chapters, getPos, store, onOpenSettings, onQualityChange, onBack, onDelete, askAhead = true, preset }: SessionViewProps) {
@@ -126,10 +135,13 @@ export function SessionView({ state, actions, book, chapters, getPos, store, onO
   /** 这一档里晚于时间点的前文（老版本留下的）：TA 眼下不记得，请求里不带。 */
   const hidden = useMemo(() => session.turns.length - turnsWithin(session.turns, at).length, [session.turns, at.chapterIdx, at.blockIdx]); // eslint-disable-line react-hooks/exhaustive-deps
   const [askDismissed, setAskDismissed] = useState(false);
-  // 同一章里多读了几段不主动问（「更多」里照样能点）；隔了章才问。问过、选了不换的：读到更后面的章才再问。
+  // 同一章里多读了几段不主动问（「更多」里照样能点）；隔了章才问。问过、选了不换的：又多读了几章才问第二次，
+  // 第二次也不换就不再问。故意挑了早的时间点新开的档、不再问的档（quiet）一直不问。
   const canAdvance = !!ahead && !busy && !state.cardsBusy && session.turns.length > 0;
-  const askedBefore = !!ahead && !!session.keptAt && ahead.chapterIdx <= session.keptAt.chapterIdx;
-  const showAsk = askAhead && canAdvance && !askDismissed && !askedBefore && (ahead.chapterIdx > at.chapterIdx || hidden > 0);
+  const askedBefore = askedRecently(session.keptAt, ahead);
+  const showAsk = askAhead && !session.quiet && canAdvance && !askDismissed && !askedBefore && (ahead.chapterIdx > at.chapterIdx || hidden > 0);
+  /** 以前问过一次、选了不换：这是第二次问，再不换就不问了。 */
+  const lastAsk = !!session.keptAt;
   const declineAsk = () => {
     setAskDismissed(true);
     if (ahead) actions.declineAdvance(ahead);
@@ -203,7 +215,8 @@ export function SessionView({ state, actions, book, chapters, getPos, store, onO
             hint={
               (hidden > 0
                 ? `这一档里有 ${hidden} 条是后来在「${aheadTitle}」聊的，${session.target}眼下不记得。`
-                : `你已经读到「${aheadTitle}」。${session.target}还是那时候的 TA，不知道后来的事。`) + '不换就一直是这样。'
+                : `你已经读到「${aheadTitle}」。${session.target}还是那时候的 TA，不知道后来的事。`) +
+              (lastAsk ? '不换就一直是这样，这次关掉以后不再问（「更多」里随时能换）。' : '不换就一直是这样。')
             }
             action={{ label: `让 TA 知道后来的事`, onPress: confirmAdvance }}
             onDismiss={declineAsk}

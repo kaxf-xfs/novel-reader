@@ -368,3 +368,33 @@ describe('读到过的最远的地方', () => {
     expect(await store.loadFurthest('b1')).toEqual({ chapterIdx: 80, blockIdx: 0 });
   });
 });
+
+describe('存档列表文件坏了的时候（复审 S1）', () => {
+  it('被存档钉着的小传不能被清掉：列表解析不了 / 不是数组，都当「不知道谁在用」，只加不丢', async () => {
+    for (const broken of ['[{"id":', '{"oops":1}', 'null']) {
+      const { files, store } = fileStore();
+      const pinned = dossier('阿岚', 2, { createdAt: 1 });
+      const oldPinned = dossier('阿岚', 5, { promptVersion: 'rp-d1' });
+      await store.putDossier('b1', pinned);
+      await store.putDossier('b1', oldPinned);
+      await store.saveSession(session('s1', { dossiers: { target: pinned.id, persona: oldPinned.id } }));
+      // 列表写到一半被杀
+      files.set(indexFileName('b1'), broken);
+      // 同位置又立了一份（平时会把没人用的那份换掉）、再立一份别处的（平时会清旧版废档）
+      await store.putDossier('b1', dossier('阿岚', 2, { createdAt: 9, sections: { 性情: '后来重立的' } }));
+      await store.putDossier('b1', dossier('阿岚', 8, { createdAt: 10 }));
+      expect(await store.loadDossier('b1', pinned.id)).not.toBeNull();
+      expect(await store.loadDossier('b1', oldPinned.id)).not.toBeNull();
+      // 存档本身还读得到，钉子还在
+      expect((await store.loadSession('b1', 's1'))?.dossiers).toEqual({ target: pinned.id, persona: oldPinned.id });
+    }
+  });
+
+  it('列表文件根本不在（这本书还没有存档）：照常清理没人用的', async () => {
+    const { store } = fileStore();
+    const loose = dossier('阿岚', 3, { promptVersion: 'rp-d1' });
+    await store.putDossier('b1', loose);
+    await store.putDossier('b1', dossier('阿岚', 9));
+    expect(await store.loadDossier('b1', loose.id)).toBeNull();
+  });
+});

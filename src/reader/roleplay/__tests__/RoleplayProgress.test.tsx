@@ -11,6 +11,7 @@ import type { ReadPos } from '../../../lib/roleplay/position';
 import { createMemoryRoleplayStore, type RoleplayStore } from '../../../lib/roleplay/store';
 import { kindOf, requestText, type FakeRequest } from '../../../lib/roleplay/testing/fixtures';
 import type { RoleplaySession } from '../../../lib/roleplay/types';
+import { ASK_AGAIN_CHAPTERS, askedRecently } from '../SessionScreen';
 import { CODEX, POS, UNREAD, setupRoleplay } from '../testing/harness';
 
 configure({ asyncUtilTimeout: 8000 });
@@ -118,20 +119,81 @@ describe('读远了再点开旧存档', () => {
     await waitFor(() => expect(u.queryByTestId('rp-advance-ask')).toBeNull());
     fireEvent.press(u.getByTestId('rp-more'));
     expect(await u.findByTestId('rp-more-advance')).toHaveTextContent('挪到你读到的「第二章 夜谈」', { exact: false });
-    // 选了不换记在存档上：回首页再点开不再问（读到更后面的章才再问）
+    // 选了不换记在存档上：回首页再点开不再问（又多读了几章才问第二次）
     await waitFor(async () => expect((await u.store.loadSession('book-1', s.id))?.keptAt).toEqual(POS));
+    expect((await u.store.loadSession('book-1', s.id))?.quiet).toBeUndefined(); // 第一次不换：以后还会问一次
   });
 
-  it('问过、选了不换：再点开不问；读到更后面的章才再问', async () => {
+  it('问过、选了不换：再点开不问，只多读了一章也不问（不是每读一章问一次）；多读够几章才问第二次', async () => {
     const s = saved(P1, { keptAt: POS });
     const u = setupRoleplay({ store: await withSaved(s) });
     fireEvent.press(await u.findByTestId(`rp-save-${s.id}`));
     await u.findByTestId('rp-session-chat');
     expect(u.queryByTestId('rp-advance-ask')).toBeNull();
     fireEvent.press(u.getByTestId('nav-back'));
-    // 读到了第三章
+    // 读到了第三章：才多读一章，不问
     u.update({ getPos: () => ({ chapterIdx: 2, blockIdx: 1 }), currentChapterLabel: '第三章 未读' });
     fireEvent.press(await u.findByTestId(`rp-save-${s.id}`));
+    await u.findByTestId('rp-session-chat');
+    expect(u.queryByTestId('rp-advance-ask')).toBeNull();
+    fireEvent.press(u.getByTestId('rp-more'));
+    expect(await u.findByTestId('rp-more-advance')).toBeTruthy(); // 想换随时能换
+    // 门槛本身
+    const kept = { chapterIdx: 50, blockIdx: 0 };
+    expect(askedRecently(kept, { chapterIdx: 51, blockIdx: 9 })).toBe(true);
+    expect(askedRecently(kept, { chapterIdx: 50 + ASK_AGAIN_CHAPTERS - 1, blockIdx: 0 })).toBe(true);
+    expect(askedRecently(kept, { chapterIdx: 50 + ASK_AGAIN_CHAPTERS, blockIdx: 0 })).toBe(false);
+    expect(askedRecently(undefined, { chapterIdx: 51, blockIdx: 0 })).toBe(false);
+  });
+
+  it('记成「不再问」的档（两次都选了不换，见 progress.test）：读远了点开也不问，「更多」里还在', async () => {
+    const s = saved(P1, { quiet: true });
+    const u = setupRoleplay({ store: await withSaved(s) });
+    fireEvent.press(await u.findByTestId(`rp-save-${s.id}`));
+    await u.findByTestId('rp-session-chat');
+    expect(u.queryByTestId('rp-advance-ask')).toBeNull();
+    fireEvent.press(u.getByTestId('rp-more'));
+    expect(await u.findByTestId('rp-more-advance')).toBeTruthy();
+  });
+
+  it('故意挑了早的时间点新开的档：退出再点开也不问（不是每读一章问一次），读得再远也不问；「更多」里能换', async () => {
+    const u = setupRoleplay();
+    fireEvent.press(await u.findByTestId('rp-entry-chat'));
+    fireEvent.press(await u.findByTestId('rp-when'));
+    fireEvent.press(await u.findByTestId('rp-when-chapter-0'));
+    fireEvent.press(await u.findByTestId('rp-target-chip-阿岚'));
+    fireEvent.press(u.getByTestId('rp-start'));
+    await u.findByTestId('rp-session-chat');
+    await say(u, '在吗');
+    const meta = (await u.store.listSessions('book-1'))[0];
+    expect((await u.store.loadSession('book-1', meta.id))?.quiet).toBe(true);
+    // 回首页，第二次点开（不再是刚新开的）：不问
+    fireEvent.press(u.getByTestId('nav-back'));
+    fireEvent.press(await u.findByTestId(`rp-save-${meta.id}`));
+    await u.findByTestId('rp-session-chat');
+    expect(u.queryByTestId('rp-advance-ask')).toBeNull();
+    // 又读了一章再点开：还是不问
+    fireEvent.press(u.getByTestId('nav-back'));
+    u.update({ getPos: () => ({ chapterIdx: 2, blockIdx: 1 }), currentChapterLabel: '第三章 未读' });
+    fireEvent.press(await u.findByTestId(`rp-save-${meta.id}`));
+    await u.findByTestId('rp-session-chat');
+    expect(u.queryByTestId('rp-advance-ask')).toBeNull();
+    fireEvent.press(u.getByTestId('rp-more'));
+    expect(await u.findByTestId('rp-more-advance')).toBeTruthy();
+  });
+
+  it('在眼下新开的档不算故意挑早：以后读远了照常问', async () => {
+    const u = setupRoleplay();
+    fireEvent.press(await u.findByTestId('rp-entry-chat'));
+    fireEvent.press(await u.findByTestId('rp-target-chip-阿岚'));
+    fireEvent.press(u.getByTestId('rp-start'));
+    await u.findByTestId('rp-session-chat');
+    await say(u, '在吗');
+    const meta = (await u.store.listSessions('book-1'))[0];
+    expect((await u.store.loadSession('book-1', meta.id))?.quiet).toBeUndefined();
+    fireEvent.press(u.getByTestId('nav-back'));
+    u.update({ getPos: () => ({ chapterIdx: 2, blockIdx: 1 }), currentChapterLabel: '第三章 未读' });
+    fireEvent.press(await u.findByTestId(`rp-save-${meta.id}`));
     expect(await u.findByTestId('rp-advance-ask')).toHaveTextContent('你已经读到「第三章 未读」', { exact: false });
   });
 
@@ -311,7 +373,7 @@ describe('新开一档：从哪里起', () => {
     await waitFor(() => expect(u.getByTestId('rp-start-hint')).toHaveTextContent('那个时候书里还没写到老马', { exact: false }));
     expect(u.getByTestId('rp-start').props.accessibilityState.disabled).toBe(true);
     expect(u.queryByTestId('rp-target-chip-老马')).toBeNull();
-    // 换成那时已经出场的人就能开始；立传时的读书笔记按那个时间点取（读完的最后一章 = 第一章之前）
+    // 换成那时已经出场的人就能开始；立传时的读书笔记按那个时间点取（读完了第一章：给到第一章）
     fireEvent.press(u.getByTestId('rp-target-chip-阿岚'));
     fireEvent.press(u.getByTestId('rp-start'));
     await u.findByTestId('rp-session-chat');
@@ -319,7 +381,86 @@ describe('新开一档：从哪里起', () => {
     const notes = requestText(dossierCalls(u).find((r) => r.body.messages[0].content.includes('人物「阿岚」')) as FakeRequest);
     expect(notes).toContain('刚入营的新兵');
     expect(notes).not.toContain('营里的人');
-    expect(codexAt.mock.calls.every(([cutoff]) => cutoff === -1)).toBe(true);
+    expect(codexAt.mock.calls.every(([cutoff]) => cutoff === 0)).toBe(true);
+  });
+
+  it('挑「读完第一章的时候」：第一章才出场的人能选，立传的读书笔记带上第一章记的事（这一章已经整章读过）', async () => {
+    // 第一章之前（cutoff < 0）：阿岚还没出场。读完第一章（cutoff = 0）就有她了。
+    const before: Codex = { ...CODEX, characters: CODEX.characters.filter((c) => c.name !== '阿岚') };
+    const codexAt = jest.fn((cutoff: number): Codex => (cutoff < 0 ? before : CODEX));
+    const u = setupRoleplay({ props: { codexAt } });
+    fireEvent.press(await u.findByTestId('rp-entry-chat'));
+    fireEvent.press(await u.findByTestId('rp-target-chip-阿岚'));
+    fireEvent.press(u.getByTestId('rp-when'));
+    fireEvent.press(await u.findByTestId('rp-when-chapter-0'));
+    await waitFor(() => expect(u.getByTestId('rp-when-title')).toHaveTextContent('第一章 初见'));
+    // 没被拦：名单里有她，能开始
+    await waitFor(() => expect(u.getByTestId('rp-target-chip-阿岚')).toBeTruthy());
+    expect(u.getByTestId('rp-start-hint')).not.toHaveTextContent('还没写到', { exact: false });
+    expect(u.getByTestId('rp-start').props.accessibilityState.disabled).toBe(false);
+    fireEvent.press(u.getByTestId('rp-start'));
+    await u.findByTestId('rp-session-chat');
+    await say(u, '在吗');
+    const notes = requestText(dossierCalls(u).find((r) => r.body.messages[0].content.includes('人物「阿岚」')) as FakeRequest);
+    expect(notes).toContain('营里的人');
+    expect(codexAt.mock.calls.length).toBeGreaterThan(0);
+    expect(codexAt.mock.calls.every(([cutoff]) => cutoff === 0)).toBe(true);
+    const meta = (await u.store.listSessions('book-1'))[0];
+    expect((await u.store.loadSession('book-1', meta.id))?.atEnd).toBe(true);
+    expectNone(u.requests, [...CH2_READ, ...UNREAD]);
+  });
+
+  it('挑读到过的最远那一章（只读到一半）：不算整章读完，图鉴还是给到前一章', async () => {
+    const store = createMemoryRoleplayStore();
+    await store.noteFurthest('book-1', POS);
+    const codexAt = jest.fn((_cutoff: number): Codex => CODEX);
+    const u = setupRoleplay({ store, props: { codexAt, getPos: () => ({ chapterIdx: 0, blockIdx: 2 }), currentChapterLabel: '第一章 初见' } });
+    fireEvent.press(await u.findByTestId('rp-entry-chat'));
+    fireEvent.press(await u.findByTestId('rp-when'));
+    fireEvent.press(await u.findByTestId('rp-when-chapter-1'));
+    await waitFor(() => expect(u.getByTestId('rp-when-title')).toHaveTextContent('第二章 夜谈'));
+    fireEvent.press(u.getByTestId('rp-target-chip-阿岚'));
+    fireEvent.press(u.getByTestId('rp-start'));
+    await u.findByTestId('rp-session-chat');
+    await say(u, '在吗');
+    expect(codexAt.mock.calls.length).toBeGreaterThan(0);
+    expect(codexAt.mock.calls.every(([cutoff]) => cutoff === 0)).toBe(true);
+    const meta = (await u.store.listSessions('book-1'))[0];
+    expect((await u.store.loadSession('book-1', meta.id))?.atEnd).toBeUndefined();
+  });
+
+  it('连着挑两次：先挑「读完某一章」（要读一遍那一章，慢），马上又改回「眼下」——以后挑的为准，慢的那次不盖回来', async () => {
+    const u = setupRoleplay();
+    // 把读章节拖住
+    const realRead = u.seeded.fs.readRange.bind(u.seeded.fs);
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((r) => (release = r));
+    u.seeded.fs.readRange = (async (...args: Parameters<typeof realRead>) => {
+      await gate;
+      return realRead(...args);
+    }) as typeof realRead;
+    fireEvent.press(await u.findByTestId('rp-entry-chat'));
+    fireEvent.press(await u.findByTestId('rp-when'));
+    fireEvent.press(await u.findByTestId('rp-when-chapter-0'));
+    fireEvent.press(await u.findByTestId('rp-when'));
+    fireEvent.press(await u.findByTestId('rp-when-now'));
+    await waitFor(() => expect(u.getByTestId('rp-when-title')).toHaveTextContent('眼下 · 第二章 夜谈'));
+    release();
+    await new Promise((r) => setTimeout(r, 80));
+    expect(u.getByTestId('rp-when-title')).toHaveTextContent('眼下 · 第二章 夜谈');
+    u.seeded.fs.readRange = realRead;
+  });
+
+  it('打开入戏不把眼下的位置记成「读到过的最远处」（可能只是跳过来看一眼）；已有的存档、小传的位置照补', async () => {
+    const u = setupRoleplay();
+    await u.findByTestId('rp-entry-chat');
+    await new Promise((r) => setTimeout(r, 50));
+    expect(await u.store.loadFurthest('book-1')).toBeNull();
+    u.unmount();
+    const s = saved(P1);
+    const u2 = setupRoleplay({ store: await withSaved(s) });
+    await u2.findByTestId(`rp-save-${s.id}`);
+    await waitFor(async () => expect(await u2.store.loadFurthest('book-1')).toEqual(P1));
   });
 
   it('切回「眼下」：回到默认', async () => {

@@ -21,7 +21,11 @@ import { NavBar, SectionLabel, Tap, usePalette } from '../../writer/ui';
 import { chapterTitleAt } from './stageText';
 
 /** 读者挑的时间点。now = 跟着眼下；point = 一份立过的小传的位置；chapter = 读完某一章的时候。 */
-export type When = { kind: 'now' } | { kind: 'point'; at: ReadPos } | { kind: 'chapter'; at: ReadPos };
+export type When =
+  | { kind: 'now' }
+  | { kind: 'point'; at: ReadPos }
+  /** whole：at 正好是这一章的最后一段，这一章整章读完了（图鉴、读书笔记给到这一章）。 */
+  | { kind: 'chapter'; at: ReadPos; whole?: boolean };
 
 export type WhenChoice = { kind: 'now' } | { kind: 'point'; at: ReadPos } | { kind: 'chapter'; chapterIdx: number };
 

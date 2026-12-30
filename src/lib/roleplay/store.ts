@@ -180,6 +180,8 @@ export function sanitizeSession(raw: unknown): RoleplaySession | null {
   if (dossiers) session.dossiers = dossiers;
   const keptAt = sanitizePos(r.keptAt);
   if (keptAt) session.keptAt = keptAt;
+  if (r.atEnd === true) session.atEnd = true;
+  if (r.quiet === true) session.quiet = true;
   return session;
 }
 
@@ -361,10 +363,26 @@ export function createGatewayRoleplayStore(gatewayFor: (fileName: string) => Set
     }
     return { ...d, id: dossierId };
   };
-  /** 存档列表里记着的、正在用的小传编号。存档列表没读成返回 null（不知道谁在用）。 */
+  /**
+   * 存档列表里记着的、正在用的小传编号。不知道谁在用就返回 null（调用方只加不丢）：
+   * 列表没读成、或者内容坏了（写到一半被杀，解析不了 / 不是数组）都算——坏了的列表读出来像是
+   * 「一个存档都没有」，照着它清会把存档钉着的小传清掉。列表文件根本不在（这本书还没有存档）才算没人用。
+   */
   const referencedDossiers = async (bookId: string): Promise<Set<string> | null> => {
-    const raw = await readJsonStrict(gatewayFor(indexFileName(bookId)));
-    if (raw === READ_FAILED) return null;
+    let text: string | null;
+    try {
+      text = await gatewayFor(indexFileName(bookId)).read();
+    } catch {
+      return null;
+    }
+    if (!text) return new Set();
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text) as unknown;
+    } catch {
+      return null;
+    }
+    if (!Array.isArray(raw)) return null;
     return new Set(sanitizeIndex(raw).flatMap((m) => m.dossierIds));
   };
 

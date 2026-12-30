@@ -21,7 +21,7 @@ import type { FileGateway } from '../../lib/import/importBook';
 import type { BookRecord, ChapterRecord } from '../../lib/import/repository';
 import { codexNotes } from '../../lib/roleplay/codexNotes';
 import { defaultRoleplayStore } from '../../lib/roleplay/expoRoleplayStore';
-import { clampPos, maxPos, samePos, type ReadPos } from '../../lib/roleplay/position';
+import { clampPos, codexCutoff, maxPos, samePos, type ReadPos } from '../../lib/roleplay/position';
 import type { RoleplayDeps } from '../../lib/roleplay/run';
 import { metaOf, type RoleplayStore } from '../../lib/roleplay/store';
 import type { RoleplayMode, RoleplayQuality, RoleplaySession, SessionMeta } from '../../lib/roleplay/types';
@@ -111,7 +111,11 @@ function RoleplayBody(props: RoleplayModalProps & { backRef: { current: () => vo
     codexCache.current = { source: at, cutoff, codex: made };
     return made;
   }, []);
-  const codexNotesFor = useCallback((name: string, pos: ReadPos) => codexNotes(codexAt(pos.chapterIdx - 1), name), [codexAt]);
+  // 外面没给按章过滤的图鉴时不带读书笔记：眼下的图鉴可能比这场戏的时间点靠后，宁可不给。
+  const codexNotesFor = useCallback(
+    (name: string, pos: ReadPos, wholeChapter?: boolean) => (latest.current.codexAt ? codexNotes(codexAt(codexCutoff(pos, wholeChapter)), name) : undefined),
+    [codexAt],
+  );
   const furthestRef = useRef<ReadPos | null>(null);
   const getLimit = useCallback(() => furthestRef.current, []);
   const env = useMemo(() => ({ getDeps, codexNotesFor, getLimit }), [getDeps, codexNotesFor, getLimit]);
@@ -137,9 +141,12 @@ function RoleplayBody(props: RoleplayModalProps & { backRef: { current: () => vo
   const reload = useCallback(async () => {
     const [list, saved, metas] = await Promise.all([store.listSessions(book.id), store.loadFurthest(book.id), store.listDossiers(book.id)]);
     const now = clampPos(getPos(), chapters.length);
-    const far = clampPos(maxPos(furthestRef.current, saved, now, ...metas.map((m) => m.at), ...list.map((m) => m.at)) ?? now, chapters.length);
+    // 写回盘上的只有读过的凭据（记着的 + 存档和小传盖着的）：眼下的位置可能只是从目录跳过来看一眼，
+    // 它够不够格算「读到过」由阅读页的停留规则定（furthest.ts），这里不替它记，不然一打开入戏就永久抬高了。
+    const proven = maxPos(saved, ...metas.map((m) => m.at), ...list.map((m) => m.at));
+    const far = clampPos(maxPos(furthestRef.current, proven, now) ?? now, chapters.length);
     furthestRef.current = far;
-    void store.noteFurthest(book.id, far);
+    if (proven) void store.noteFurthest(book.id, clampPos(proven, chapters.length));
     if (!alive.current) return;
     setSessions(list);
     setFurthest((cur) => (samePos(cur, far) ? cur : far));
