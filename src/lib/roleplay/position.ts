@@ -27,6 +27,13 @@ export function samePos(a: ReadPos, b: ReadPos): boolean {
   return comparePos(a, b) === 0;
 }
 
+/** 几个位置里最靠后的那个（null / undefined 跳过）；一个都没有返回 null。 */
+export function maxPos(...list: (ReadPos | null | undefined)[]): ReadPos | null {
+  let best: ReadPos | null = null;
+  for (const p of list) if (p && (!best || comparePos(p, best) > 0)) best = p;
+  return best ? { ...best } : null;
+}
+
 /** 把任意来源的位置收成合法值（负数、小数、越界章号都夹回去）。 */
 export function clampPos(pos: ReadPos, chapterCount: number): ReadPos {
   const last = Math.max(0, chapterCount - 1);

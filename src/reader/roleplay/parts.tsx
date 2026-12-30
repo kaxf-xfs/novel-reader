@@ -36,13 +36,16 @@ export const QUALITY_COPY: Record<RoleplayQuality, { label: string; hint: string
   fine: { label: '精', hint: 'DeepSeek Pro，跟网页写正文同一个模型；对话十几秒一条，番外一段一两分钟' },
 };
 
-/** 导航栏标题下面那一行：读到哪、你是谁。整行都在页边距以内，章名太长时从尾巴省略。 */
-export function ScopeLine({ lead, chapter, testID }: { lead: string; chapter: string; testID?: string }) {
+/**
+ * 导航栏标题下面那一行：读到哪、你是谁。整行都在页边距以内，章名太长时从尾巴省略。
+ * verb：章名前面的两个字。首页、新开一档说的是读者眼下「读到」哪；存档页说的是这场戏「停在」哪。
+ */
+export function ScopeLine({ lead, chapter, verb = '读到', testID }: { lead: string; chapter: string; verb?: string; testID?: string }) {
   const p = usePalette();
   return (
     <View style={styles.scope}>
       <Text style={[styles.scopeText, { color: p.muted }]} numberOfLines={1} testID={testID}>
-        {`${lead} · 读到 ${chapter}`}
+        {`${lead} · ${verb} ${chapter}`}
       </Text>
     </View>
   );

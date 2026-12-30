@@ -131,6 +131,7 @@ const CARDS = [
 ];
 
 const DOSSIER: Dossier = {
+  id: 'd-preview',
   name: '柳照影',
   focus: '沈砚',
   at: POS,
@@ -171,12 +172,13 @@ function makeSession(mode: RoleplaySession['mode'], turns: RoleplayTurn[], extra
     createdAt: NOW,
     updatedAt: NOW,
     turns,
+    at: POS,
     ...extra,
   };
 }
 
 function st(session: RoleplaySession, patch: Partial<ControllerState> = {}): ControllerState {
-  return { session, busy: false, stage: null, cardsBusy: false, waitingWhole: false, notice: null, ...patch };
+  return { session, busy: false, stage: null, cardsBusy: false, waitingWhole: false, preparing: false, notice: null, ...patch };
 }
 
 const CHAT_TURNS = () => [
@@ -256,9 +258,9 @@ function storyState(arg?: string): ControllerState {
 }
 
 const METAS: SessionMeta[] = [
-  { id: 'a', mode: 'chat', target: '柳照影', persona: { kind: 'book', name: '沈砚' }, createdAt: NOW, updatedAt: NOW - 4 * 60_000, rounds: 12, preview: '“路过。”她把这两个字在唇间又念了一遍，像是在尝它的真假。', at: POS },
-  { id: 'b', mode: 'story', target: '柳照影', persona: { kind: 'book', name: '沈砚' }, createdAt: NOW, updatedAt: NOW - 26 * 3_600_000, rounds: 2, preview: '雨是入夜后才密起来的。柳照影撑着那柄青竹伞站在廊下，伞沿的水珠连成了线。', at: POS },
-  { id: 'c', mode: 'chat', target: '陆青崖', persona: { kind: 'custom', name: '过路的书生' }, createdAt: NOW, updatedAt: NOW - 3 * 86_400_000, rounds: 3, preview: '陆青崖把灯笼往上提了提，照清了来人的脸，这才松了按剑的手。', at: POS },
+  { id: 'a', mode: 'chat', target: '柳照影', persona: { kind: 'book', name: '沈砚' }, createdAt: NOW, updatedAt: NOW - 4 * 60_000, rounds: 12, preview: '“路过。”她把这两个字在唇间又念了一遍，像是在尝它的真假。', at: POS, dossierIds: [] },
+  { id: 'b', mode: 'story', target: '柳照影', persona: { kind: 'book', name: '沈砚' }, createdAt: NOW, updatedAt: NOW - 26 * 3_600_000, rounds: 2, preview: '雨是入夜后才密起来的。柳照影撑着那柄青竹伞站在廊下，伞沿的水珠连成了线。', at: POS, dossierIds: [] },
+  { id: 'c', mode: 'chat', target: '陆青崖', persona: { kind: 'custom', name: '过路的书生' }, createdAt: NOW, updatedAt: NOW - 3 * 86_400_000, rounds: 3, preview: '陆青崖把灯笼往上提了提，照清了来人的脸，这才松了按剑的手。', at: POS, dossierIds: [] },
 ];
 
 // ── 外壳 ───────────────────────────────────────────────────────────────────
@@ -318,13 +320,13 @@ function scrollToEnd(testId: string) {
 
 const noop = () => {};
 const store = createMemoryRoleplayStore();
-const common = { book: SEEDED.book, chapters: SEEDED.chapters, getPos: () => POS, store, chapterLabel: CHAPTER, onOpenSettings: noop };
+const common = { book: SEEDED.book, chapters: SEEDED.chapters, getPos: () => POS, store, onOpenSettings: noop };
 
-function Session({ state, preset, after }: { state: ControllerState; preset?: Parameters<typeof SessionView>[0]['preset']; after?: () => void }) {
+function Session({ state, preset, after, now }: { state: ControllerState; preset?: Parameters<typeof SessionView>[0]['preset']; after?: () => void; now?: typeof POS }) {
   useAfterRender(() => after?.());
   return (
     <Frame>
-      <SessionView {...common} state={state} actions={NOOP_ACTIONS} onBack={noop} onDelete={noop} preset={{ startedAt: Date.now() - 23_000, ...preset }} />
+      <SessionView {...common} getPos={() => now ?? POS} state={state} actions={NOOP_ACTIONS} onBack={noop} onDelete={noop} preset={{ startedAt: Date.now() - 23_000, ...preset }} />
     </Frame>
   );
 }
@@ -339,6 +341,8 @@ function NewScene({ mode, preset, scroll }: { mode: 'chat' | 'story'; preset?: N
     <Frame>
       <NewSessionScreen
         {...common}
+        chapterLabel={CHAPTER}
+        furthest={{ chapterIdx: 2, blockIdx: 1 }}
         codex={CODEX}
         presentNames={PRESENT}
         getDeps={getDeps}
@@ -488,6 +492,7 @@ function HomeScene({ arg }: { arg?: string }) {
     <Frame>
       <RoleplayHome
         chapterLabel={CHAPTER}
+        chapterTitle={(idx) => SEEDED.chapters[idx]?.title ?? ''}
         theme={rs.theme}
         sessions={sessions}
         brokenId={arg === 'broken' ? 'b' : null}
@@ -528,8 +533,19 @@ export function RoleplayScene({ scene, arg }: { scene: string; arg?: string }) {
         return <NewScene mode="chat" scroll={340} preset={{ target: '柳照影', personaMode: 'custom', customName: '过路的书生', customNote: done ? tidied : raw, tidyBefore: done ? raw : undefined, tidyBusy: arg === 'customtidying' }} />;
       }
       if (arg === 'blank') return <NewScene mode="chat" />;
+      // 从哪里起：挑时间点的那一页 / 挑了更早的一章之后
+      if (arg === 'when') return <NewScene mode="chat" preset={{ target: '柳照影', showWhen: true }} />;
+      if (arg === 'early') return <NewScene mode="chat" scroll={120} preset={{ target: '柳照影', when: { kind: 'chapter', at: { chapterIdx: 0, blockIdx: 2 } } }} />;
       return <NewScene mode="chat" preset={{ target: '柳照影' }} />;
     case 'rpchat':
+      // 读远了再点开旧存档：这场戏停在第十一章，眼下读到第十二章
+      if (arg === 'ask' || arg === 'askmore') {
+        const old = makeSession('chat', CHAT_TURNS().map((t) => ({ ...t, pos: { chapterIdx: 0, blockIdx: 2 } })), { at: { chapterIdx: 0, blockIdx: 2 } });
+        return <Session state={st(old)} after={arg === 'askmore' ? () => click('rp-more') : undefined} />;
+      }
+      if (arg === 'preparing') {
+        return <Session state={st(makeSession('chat', CHAT_TURNS()), { busy: true, preparing: true, stage: { kind: 'dossier', who: '柳照影', step: 'write' } })} />;
+      }
       return <Session state={chatState(arg)} after={() => (arg === 'more' ? click('rp-more') : scrollToEnd('rp-chat-list'))} />;
     case 'rpstory':
       if (arg === 'cards') {

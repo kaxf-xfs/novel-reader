@@ -10,7 +10,7 @@ const b = seedBook([{ title: '第一章 初见', blocks: ['阿岚掀开帐帘。
 
 function dossier(name: string, focus: string, text: string): Dossier {
   return {
-    name, focus, at: { chapterIdx: 0, blockIdx: 2 },
+    id: `d-${name}`, name, focus, at: { chapterIdx: 0, blockIdx: 2 },
     sections: { 性情: `${name}要强`, 身子与情事: `${name}怕痒`, 眼下: '在帐中' },
     quotes: name === '阿岚' ? ['你来做什么？'] : [],
     runs: [{ chapterIdx: 0, startBlock: 1, endBlock: 1, text, score: 1, together: true, first: true, latest: true }],

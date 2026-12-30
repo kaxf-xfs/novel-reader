@@ -21,7 +21,7 @@ import type { FileGateway } from '../../lib/import/importBook';
 import type { BookRecord, ChapterRecord } from '../../lib/import/repository';
 import { codexNotes } from '../../lib/roleplay/codexNotes';
 import { defaultRoleplayStore } from '../../lib/roleplay/expoRoleplayStore';
-import type { ReadPos } from '../../lib/roleplay/position';
+import { clampPos, maxPos, samePos, type ReadPos } from '../../lib/roleplay/position';
 import type { RoleplayDeps } from '../../lib/roleplay/run';
 import { metaOf, type RoleplayStore } from '../../lib/roleplay/store';
 import type { RoleplayMode, RoleplayQuality, RoleplaySession, SessionMeta } from '../../lib/roleplay/types';
@@ -32,6 +32,7 @@ import { BackStackProvider, OverlayHost, createBackStack } from './layers';
 import { getLiveSession, stopAndSettle } from './liveSessions';
 import { NewSessionScreen } from './NewSessionScreen';
 import { useLook } from './parts';
+import { chapterTitleAt } from './stageText';
 import { RoleplayHome } from './RoleplayHome';
 import { SessionScreen } from './SessionScreen';
 
@@ -54,6 +55,11 @@ export interface RoleplayModalProps {
   currentChapterLabel: string;
   /** 已按阅读进度过滤过的图鉴。 */
   codex: Codex;
+  /**
+   * 按任意一章过滤的图鉴（cutoff = 读完的最后一章）。存档钉着自己的时间点，立传时的读书笔记、
+   * 新开一档选了更早时间点时的人物名单，都要按那个时间点取，不能拿眼下的。不传就一直用 codex。
+   */
+  codexAt?: (cutoffChapter: number) => Codex;
   /** 本章出场的人。 */
   presentNames: string[];
   /** 从人物卡进来时预选的对方：直接落在「新开一档」。 */
@@ -67,7 +73,7 @@ export interface RoleplayModalProps {
 type Route =
   | { name: 'home' }
   | { name: 'new'; mode: RoleplayMode; target: string | null }
-  | { name: 'session'; session: RoleplaySession; premise?: string };
+  | { name: 'session'; session: RoleplaySession; premise?: string; fresh?: boolean };
 
 /** 弹层外壳。 */
 export function RoleplayModal(props: RoleplayModalProps) {
@@ -94,8 +100,21 @@ function RoleplayBody(props: RoleplayModalProps & { backRef: { current: () => vo
     [store, fetchStream],
   );
   const getPos = useCallback(() => latest.current.getPos(), []);
-  const codexNotesFor = useCallback((name: string) => codexNotes(latest.current.codex, name), []);
-  const env = useMemo(() => ({ getDeps, codexNotesFor }), [getDeps, codexNotesFor]);
+  // 图鉴按这场戏的时间点取（读完的最后一章 = 时间点所在章的前一章）。同一个 cutoff 连着用，记一份。
+  const codexCache = useRef<{ source: unknown; cutoff: number; codex: Codex } | null>(null);
+  const codexAt = useCallback((cutoff: number): Codex => {
+    const { codex: shown, codexAt: at } = latest.current;
+    if (!at) return shown;
+    const hit = codexCache.current;
+    if (hit && hit.source === at && hit.cutoff === cutoff) return hit.codex;
+    const made = at(cutoff);
+    codexCache.current = { source: at, cutoff, codex: made };
+    return made;
+  }, []);
+  const codexNotesFor = useCallback((name: string, pos: ReadPos) => codexNotes(codexAt(pos.chapterIdx - 1), name), [codexAt]);
+  const furthestRef = useRef<ReadPos | null>(null);
+  const getLimit = useCallback(() => furthestRef.current, []);
+  const env = useMemo(() => ({ getDeps, codexNotesFor, getLimit }), [getDeps, codexNotesFor, getLimit]);
 
   const ready = configured && consented;
   const [route, setRoute] = useState<Route>(() => (initialTarget ? { name: 'new', mode: 'chat', target: initialTarget } : { name: 'home' }));
@@ -110,10 +129,21 @@ function RoleplayBody(props: RoleplayModalProps & { backRef: { current: () => vo
     },
     [],
   );
+  // 读到过的最远的地方（新开一档选时间点的上限，也是存档时间点的上限）：记着的 + 眼下的 +
+  // 存档和小传盖着的位置（都是读过的凭据：这个记录是后来才加的，老用户靠它们补）。
+  // 和存档列表一起读：列表显示出来的时候它已经算好了，点开存档不会抢在它前面。
+  const [furthest, setFurthest] = useState<ReadPos>(() => clampPos(getPos(), chapters.length));
+  furthestRef.current = furthest;
   const reload = useCallback(async () => {
-    const list = await store.listSessions(book.id);
-    if (alive.current) setSessions(list);
-  }, [store, book.id]);
+    const [list, saved, metas] = await Promise.all([store.listSessions(book.id), store.loadFurthest(book.id), store.listDossiers(book.id)]);
+    const now = clampPos(getPos(), chapters.length);
+    const far = clampPos(maxPos(furthestRef.current, saved, now, ...metas.map((m) => m.at), ...list.map((m) => m.at)) ?? now, chapters.length);
+    furthestRef.current = far;
+    void store.noteFurthest(book.id, far);
+    if (!alive.current) return;
+    setSessions(list);
+    setFurthest((cur) => (samePos(cur, far) ? cur : far));
+  }, [store, book.id, chapters.length, getPos]);
   useEffect(() => {
     if (ready) void reload();
   }, [ready, reload]);
@@ -164,7 +194,7 @@ function RoleplayBody(props: RoleplayModalProps & { backRef: { current: () => vo
     await store.savePrefs({ ...prefs, ...(mode === 'chat' ? { chatQuality: quality } : { storyQuality: quality }) });
   };
 
-  const common = { book, chapters, getPos, store, chapterLabel: currentChapterLabel };
+  const common = { book, chapters, getPos, store };
 
   // ── 退一层 ───────────────────────────────────────────────────────────
   const backStack = useMemo(() => createBackStack(), []);
@@ -210,14 +240,17 @@ function RoleplayBody(props: RoleplayModalProps & { backRef: { current: () => vo
       return (
         <NewSessionScreen
           {...common}
+          chapterLabel={currentChapterLabel}
           codex={codex}
+          codexAt={props.codexAt ? codexAt : undefined}
+          furthest={furthest}
           presentNames={presentNames}
           getDeps={getDeps}
           codexNotesFor={codexNotesFor}
           initialMode={route.mode}
           initialTarget={route.target}
           onBack={() => backHome()}
-          onStart={(session, premise) => setRoute({ name: 'session', session, premise })}
+          onStart={(session, premise) => setRoute({ name: 'session', session, premise, fresh: true })}
         />
       );
     }
@@ -228,6 +261,7 @@ function RoleplayBody(props: RoleplayModalProps & { backRef: { current: () => vo
           {...common}
           session={route.session}
           premise={route.premise}
+          fresh={route.fresh}
           env={env}
           onOpenSettings={onOpenSettings}
           onQualityChange={(mode, q) => void rememberQuality(mode, q)}
@@ -242,6 +276,7 @@ function RoleplayBody(props: RoleplayModalProps & { backRef: { current: () => vo
     return (
       <RoleplayHome
         chapterLabel={currentChapterLabel}
+        chapterTitle={(idx) => chapterTitleAt(chapters, idx)}
         theme={rs.theme}
         sessions={sessions}
         brokenId={brokenId}

@@ -69,7 +69,7 @@ describe('首页', () => {
 
   it('删除存档要确认：点「不删」留着，点「删除」才真的删', async () => {
     const store = createMemoryRoleplayStore();
-    const s = newSession({ bookId: 'book-1', mode: 'chat', target: { name: '阿岚' }, persona: { kind: 'book', name: '石九' }, quality: 'fast', now: 5 });
+    const s = newSession({ bookId: 'book-1', mode: 'chat', target: { name: '阿岚' }, persona: { kind: 'book', name: '石九' }, quality: 'fast', at: POS, now: 5 });
     s.turns = [
       { id: 'u1', role: 'user', kind: 'say', text: '在吗', status: 'done', createdAt: 5, pos: POS },
       { id: 'a1', role: 'assistant', kind: 'reply', text: '阿岚点了点头。', status: 'done', createdAt: 5, pos: POS },
@@ -96,7 +96,7 @@ describe('首页', () => {
 
   it('存档读坏了点不开：说清怎么回事，不进空白页', async () => {
     const store = createMemoryRoleplayStore();
-    const s = newSession({ bookId: 'book-1', mode: 'chat', target: { name: '阿岚' }, persona: { kind: 'book', name: '石九' }, quality: 'fast', now: 5 });
+    const s = newSession({ bookId: 'book-1', mode: 'chat', target: { name: '阿岚' }, persona: { kind: 'book', name: '石九' }, quality: 'fast', at: POS, now: 5 });
     s.turns = [{ id: 'u1', role: 'user', kind: 'say', text: '在吗', status: 'done', createdAt: 5, pos: POS }];
     await store.saveSession(s);
     // 列表里还有它，但读正文时读不出来
@@ -127,7 +127,8 @@ describe('对话', () => {
 
     // 空档：教用法，能让 TA 先开口
     expect(await u.findByTestId('rp-chat-empty')).toHaveTextContent(CHAT_GUIDE, { exact: false });
-    expect(u.getByTestId('rp-session-scope')).toHaveTextContent('你是石九 · 读到 第二章 夜谈');
+    // 存档页写的是这场戏停在哪一章（新开的默认就是眼下）
+    expect(u.getByTestId('rp-session-scope')).toHaveTextContent('你是石九 · 停在 第二章 夜谈');
     expect(u.requests).toHaveLength(0);
 
     await say(u, '（掀开帐帘）我来看看你');
@@ -209,7 +210,7 @@ describe('对话', () => {
 
   it('上次还没等到回应就退出了：补写这一轮，不再追加一句读者的话', async () => {
     const store = createMemoryRoleplayStore();
-    const s = newSession({ bookId: 'book-1', mode: 'chat', target: { name: '阿岚' }, persona: { kind: 'book', name: '石九' }, quality: 'fast', now: 5 });
+    const s = newSession({ bookId: 'book-1', mode: 'chat', target: { name: '阿岚' }, persona: { kind: 'book', name: '石九' }, quality: 'fast', at: POS, now: 5 });
     s.turns = [{ id: 'u1', role: 'user', kind: 'say', text: '在吗', status: 'done', createdAt: 5, pos: POS }];
     await store.saveSession(s);
     const u = setupRoleplay({ store });

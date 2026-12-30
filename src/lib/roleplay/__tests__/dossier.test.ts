@@ -1,6 +1,6 @@
 import {
-  DOSSIER_PROMPT_VERSION, annotateTermCounts, assembleDossier, dossierMessages, dossierText, isDossierStale, parseDossierSections, pickDossier, sanitizeDossiers,
-  upsertDossier, verifyQuotes, type Dossier,
+  DOSSIER_PROMPT_VERSION, KEEP_UNREFERENCED, annotateTermCounts, assembleDossier, dossierId, dossierMessages, dossierText, isDossierStale, metaOfDossier,
+  parseDossierSections, pickDossier, pruneDossiers, sanitizeDossierIndex, sanitizeDossiers, verifyQuotes, type Dossier,
 } from '../dossier';
 import type { PassageRun } from '../passages';
 import { dossierReply } from '../testing/fixtures';
@@ -10,10 +10,11 @@ const runs: PassageRun[] = [
 ];
 
 function make(at: { chapterIdx: number; blockIdx: number }, over: Partial<Dossier> = {}): Dossier {
-  return {
+  const d = {
     name: '阿岚', focus: '石九', at, sections: { 性情: '要强', 眼下: '在帐中' }, quotes: [], runs, partial: false,
     model: 'm', promptVersion: DOSSIER_PROMPT_VERSION, createdAt: 1, ...over,
   };
+  return { ...d, id: over.id ?? dossierId(d) };
 }
 
 describe('dossierMessages', () => {
@@ -149,7 +150,7 @@ describe('pickDossier（小传的防剧透门）', () => {
   });
 });
 
-describe('isDossierStale / upsertDossier', () => {
+describe('isDossierStale', () => {
   it('之后没读到她的新内容：不用重立；读了一大段或隔了两章：重立', () => {
     const d = make({ chapterIdx: 1, blockIdx: 4 });
     expect(isDossierStale(d, { chapterIdx: 9, blockIdx: 0 }, [])).toBe(false);
@@ -158,23 +159,99 @@ describe('isDossierStale / upsertDossier', () => {
     expect(isDossierStale(d, { chapterIdx: 3, blockIdx: 0 }, [small])).toBe(true);
     expect(isDossierStale(d, { chapterIdx: 1, blockIdx: 9 }, [{ ...runs[0], text: '长'.repeat(2400) }])).toBe(true);
   });
+});
 
-  it('读者回翻：新立的那一版比旧版都早，也一定留得下来（不然每一轮都要重立）', () => {
-    let list: Dossier[] = [];
-    for (const c of [4, 7, 10]) list = upsertDossier(list, make({ chapterIdx: c, blockIdx: 0 }));
-    list = upsertDossier(list, make({ chapterIdx: 2, blockIdx: 0 }));
-    expect(list.map((d) => d.at.chapterIdx)).toEqual([2, 7, 10]);
-    expect(pickDossier(list, '阿岚', '石九', { chapterIdx: 2, blockIdx: 0 })?.at.chapterIdx).toBe(2);
+describe('pickDossier', () => {
+  it('取不晚于时间点、位置最靠后的；同一个位置有两份取新立的；只看索引行也能挑', () => {
+    const list = [
+      make({ chapterIdx: 2, blockIdx: 8 }, { createdAt: 10 }),
+      make({ chapterIdx: 30, blockIdx: 0 }, { createdAt: 20 }),
+      make({ chapterIdx: 30, blockIdx: 0 }, { createdAt: 25 }),
+      make({ chapterIdx: 100, blockIdx: 5 }, { createdAt: 30 }),
+    ].map(metaOfDossier);
+    expect(pickDossier(list, '阿岚', '石九', { chapterIdx: 50, blockIdx: 0 })?.createdAt).toBe(25);
+    expect(pickDossier(list, '阿岚', '石九', { chapterIdx: 2, blockIdx: 8 })?.createdAt).toBe(10);
+    // 从目录跳回第 2 章落在第 0 段，比当初立传的位置早：那份不能用
+    expect(pickDossier(list, '阿岚', '石九', { chapterIdx: 2, blockIdx: 0 })).toBeNull();
+    expect(pickDossier(list, '阿岚', '', { chapterIdx: 50, blockIdx: 0 })).toBeNull();
+  });
+});
+
+describe('dossierId', () => {
+  it('只含能当文件名的字符；同一份东西每次算出来一样，位置 / 版本 / 时间不同就不同', () => {
+    const a = make({ chapterIdx: 2, blockIdx: 8 });
+    expect(a.id).toMatch(/^[A-Za-z0-9_-]{4,40}$/);
+    expect(dossierId(a)).toBe(a.id);
+    const ids = new Set([
+      a.id,
+      make({ chapterIdx: 2, blockIdx: 9 }).id,
+      make({ chapterIdx: 2, blockIdx: 8 }, { createdAt: 2 }).id,
+      make({ chapterIdx: 2, blockIdx: 8 }, { promptVersion: 'rp-d1' }).id,
+      make({ chapterIdx: 2, blockIdx: 8 }, { focus: '' }).id,
+      make({ chapterIdx: 2, blockIdx: 8 }, { name: '石九', focus: '阿岚' }).id,
+    ]);
+    expect(ids.size).toBe(6);
+    // 立传时间是坏的也不抛
+    expect(dossierId({ ...a, createdAt: Number.NaN })).toMatch(/^d0-/);
+  });
+});
+
+describe('pruneDossiers（放进一份新的之后，哪些留、哪些丢）', () => {
+  const metas = (list: Dossier[]) => list.map(metaOfDossier);
+  const chaptersOf = (list: { at: { chapterIdx: number } }[]) => list.map((d) => d.at.chapterIdx).sort((x, y) => x - y);
+
+  it('不再只留三版：在很多位置立过，回到最早的位置那一份还在', () => {
+    let list = metas([]);
+    for (const c of [2, 30, 45, 60, 80, 100]) list = pruneDossiers(list, metaOfDossier(make({ chapterIdx: c, blockIdx: 0 }, { createdAt: c })), new Set()).keep;
+    expect(chaptersOf(list)).toEqual([2, 30, 45, 60, 80, 100]);
+    expect(pickDossier(list, '阿岚', '石九', { chapterIdx: 2, blockIdx: 3 })?.at.chapterIdx).toBe(2);
   });
 
-  it('同一个人同一侧重最多留最近三版；同一位置的旧版被替换；别人的不动', () => {
-    let list: Dossier[] = [make({ chapterIdx: 0, blockIdx: 0 }, { name: '石九', focus: '阿岚' })];
-    for (const c of [1, 2, 3, 4]) list = upsertDossier(list, make({ chapterIdx: c, blockIdx: 0 }));
-    list = upsertDossier(list, make({ chapterIdx: 4, blockIdx: 0 }, { createdAt: 99 }));
-    const mine = list.filter((d) => d.name === '阿岚');
-    expect(mine.map((d) => d.at.chapterIdx)).toEqual([2, 3, 4]);
-    expect(mine[2].createdAt).toBe(99);
-    expect(list.filter((d) => d.name === '石九')).toHaveLength(1);
+  it('旧版提示词立的废档不占名额：没有存档在用就丢，有存档在用的留着', () => {
+    const oldLoose = make({ chapterIdx: 5, blockIdx: 0 }, { promptVersion: 'rp-d1', createdAt: 1 });
+    const oldPinned = make({ chapterIdx: 6, blockIdx: 0 }, { promptVersion: 'rp-d1', createdAt: 2 });
+    const cur = make({ chapterIdx: 7, blockIdx: 0 }, { createdAt: 3 });
+    const added = make({ chapterIdx: 9, blockIdx: 0 }, { createdAt: 4 });
+    const { keep, drop } = pruneDossiers(metas([oldLoose, oldPinned, cur]), metaOfDossier(added), new Set([oldPinned.id]));
+    expect(drop.map((d) => d.id)).toEqual([oldLoose.id]);
+    expect(keep.map((d) => d.id).sort()).toEqual([oldPinned.id, cur.id, added.id].sort());
+  });
+
+  it('同一个位置重立：旧的那份没人用就换掉，有存档钉着就两份都留', () => {
+    const first = make({ chapterIdx: 4, blockIdx: 2 }, { createdAt: 10 });
+    const again = make({ chapterIdx: 4, blockIdx: 2 }, { createdAt: 99 });
+    expect(pruneDossiers(metas([first]), metaOfDossier(again), new Set()).keep.map((d) => d.id)).toEqual([again.id]);
+    const both = pruneDossiers(metas([first]), metaOfDossier(again), new Set([first.id]));
+    expect(both.keep.map((d) => d.id).sort()).toEqual([first.id, again.id].sort());
+    expect(both.drop).toEqual([]);
+    // 两份都在时，新开的戏取新立的那一份
+    expect(pickDossier(both.keep, '阿岚', '石九', { chapterIdx: 4, blockIdx: 2 })?.id).toBe(again.id);
+  });
+
+  it('同一份再放一次（编号相同）不会变成两行', () => {
+    const d = make({ chapterIdx: 4, blockIdx: 2 });
+    expect(pruneDossiers(metas([d]), metaOfDossier(d), new Set()).keep).toHaveLength(1);
+  });
+
+  it('没人用的超过上限才丢最早立的；刚放进来的、存档钉着的、别人的都不丢', () => {
+    const others = [make({ chapterIdx: 0, blockIdx: 0 }, { name: '石九', focus: '阿岚', createdAt: 0 })];
+    const pinned = make({ chapterIdx: 1, blockIdx: 0 }, { createdAt: 1 });
+    const loose = Array.from({ length: KEEP_UNREFERENCED }, (_, i) => make({ chapterIdx: 10 + i, blockIdx: 0 }, { createdAt: 100 + i }));
+    // 回翻到很前面立的：位置最早、但是刚立的，不能被当场裁掉
+    const added = make({ chapterIdx: 2, blockIdx: 0 }, { createdAt: 999 });
+    const { keep, drop } = pruneDossiers(metas([...others, pinned, ...loose]), metaOfDossier(added), new Set([pinned.id]));
+    expect(drop.map((d) => d.id)).toEqual([loose[0].id]);
+    expect(keep.some((d) => d.id === added.id)).toBe(true);
+    expect(keep.some((d) => d.id === pinned.id)).toBe(true);
+    expect(keep.filter((d) => d.name === '石九')).toHaveLength(1);
+    expect(keep.filter((d) => d.name === '阿岚')).toHaveLength(KEEP_UNREFERENCED + 1);
+  });
+
+  it('这次不知道哪些存档在用（存档列表没读成）：只加不丢', () => {
+    const old = make({ chapterIdx: 5, blockIdx: 0 }, { promptVersion: 'rp-d1' });
+    const { keep, drop } = pruneDossiers(metas([old]), metaOfDossier(make({ chapterIdx: 9, blockIdx: 0 })), null);
+    expect(keep).toHaveLength(2);
+    expect(drop).toEqual([]);
   });
 });
 
@@ -191,5 +268,22 @@ describe('dossierText / sanitizeDossiers', () => {
     expect(out).toHaveLength(1);
     expect(out[0].at).toEqual({ chapterIdx: 2, blockIdx: 1 });
     expect(sanitizeDossiers({})).toEqual([]);
+  });
+
+  it('老版本存的小传没有编号：读回来补一个，每次补出来的都一样；带着的编号不合法也重算', () => {
+    const { id: _id, ...legacy } = make({ chapterIdx: 2, blockIdx: 1 });
+    const a = sanitizeDossiers([legacy])[0];
+    const b = sanitizeDossiers([legacy])[0];
+    expect(a.id).toBe(b.id);
+    expect(a.id).toBe(dossierId(a));
+    expect(sanitizeDossiers([{ ...legacy, id: '../x' }])[0].id).toBe(a.id);
+    expect(sanitizeDossiers([{ ...legacy, id: 'keep-me' }])[0].id).toBe('keep-me');
+  });
+
+  it('索引里的坏行、重复行丢掉，不抛', () => {
+    const good = metaOfDossier(make({ chapterIdx: 2, blockIdx: 1 }));
+    const out = sanitizeDossierIndex([good, good, { ...good, id: 'a b' }, { ...good, id: 'x', at: null }, { ...good, id: 'y', name: ' ' }, null, 3]);
+    expect(out).toEqual([good]);
+    expect(sanitizeDossierIndex('nope')).toEqual([]);
   });
 });

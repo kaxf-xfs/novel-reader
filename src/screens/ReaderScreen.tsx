@@ -78,6 +78,8 @@ import type { SummarizeFn } from '../lib/ai/summarize';
 import { CodexModal } from '../reader/CodexModal';
 import { RoleplayModal } from '../reader/roleplay/RoleplayModal';
 import type { RoleplayStore } from '../lib/roleplay/store';
+import { defaultRoleplayStore } from '../lib/roleplay/expoRoleplayStore';
+import { createFurthestTracker } from '../lib/roleplay/furthest';
 import type { PolishChatFn } from '../lib/ai/codexPolish';
 import { codexForCutoff } from '../lib/ai/codex';
 
@@ -198,6 +200,10 @@ export function ReaderScreen({ repo, fs, bookId, onBack, chatStore, roleplayStor
   // and no-op reveals when the surface was never masked).
   const restoringRef = useRef(false);
   const mountedRef = useRef(true);
+  // 入戏要知道「读到过的最远的地方」（新开一档往前挑时间点的上限）：每次存进度顺带记一笔，只进不退。
+  const furthestTracker = useMemo(() => createFurthestTracker(roleplayStore ?? defaultRoleplayStore(), bookId), [roleplayStore, bookId]);
+  const furthestRef = useRef(furthestTracker);
+  furthestRef.current = furthestTracker;
   // Guards the once-per-mount recap-due evaluation (runs once `ready` &&
   // `book` && `chapters` are all set, in a dedicated effect — see below).
   const recapEvaluatedRef = useRef(false);
@@ -322,6 +328,7 @@ export function ReaderScreen({ repo, fs, bookId, onBack, chatStore, roleplayStor
 
         const savedBlock = progress?.charOffset ?? 0;
         currentBlockIndexRef.current = savedBlock;
+        furthestRef.current.note({ chapterIdx: startIndex, blockIdx: savedBlock });
         if (savedBlock > 0) {
           // Mid-chapter position: mask the surface and let the restore effect
           // scroll to the block once it is rendered (no visible scroll journey).
@@ -372,6 +379,7 @@ export function ReaderScreen({ repo, fs, bookId, onBack, chatStore, roleplayStor
   useEffect(() => {
     return () => {
       mountedRef.current = false;
+      furthestRef.current.flush();
       if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
       if (revealTimerRef.current) clearTimeout(revealTimerRef.current);
       // 读者点出处跳去看了前面的章节、还没决定留下就退出了：把进度放回原来读到的地方，
@@ -478,6 +486,7 @@ export function ReaderScreen({ repo, fs, bookId, onBack, chatStore, roleplayStor
       setHi(indices[indices.length - 1]);
       setCurrentChapterIndex(clamped);
       currentBlockIndexRef.current = targetBlockIndex;
+      furthestRef.current.note({ chapterIdx: clamped, blockIdx: targetBlockIndex });
       repo.saveProgress({
         bookId,
         chapterIndex: clamped,
@@ -721,7 +730,10 @@ export function ReaderScreen({ repo, fs, bookId, onBack, chatStore, roleplayStor
     setRoleplayTarget(name);
     setShowRoleplay(true);
   }, []);
-  // 读者眼下读到的位置：入戏里所有东西都以它为界（防剧透）。
+  // 入戏的存档钉着自己的时间点（可能比眼下早，也可能晚）：它要的图鉴按那个时间点另筛一份。
+  // 展示门还是这一个函数（codexForCutoff），只是 cutoff 由存档的时间点给。
+  const roleplayCodexAt = useCallback((cut: number) => codexForCutoff(codexSession.codex, cut), [codexSession.codex]);
+  // 读者眼下读到的位置：新开入戏默认从这里起；存档定下之后不再跟着它变。
   const roleplayPos = useCallback(
     () => ({ chapterIdx: currentChapterIndex, blockIdx: currentBlockIndexRef.current }),
     [currentChapterIndex],
@@ -804,6 +816,7 @@ export function ReaderScreen({ repo, fs, bookId, onBack, chatStore, roleplayStor
 
       if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
       saveTimeoutRef.current = setTimeout(() => {
+        furthestRef.current.note({ chapterIdx: topItem.chapterIndex, blockIdx: topItem.blockIndex });
         repo.saveProgress({
           bookId,
           chapterIndex: topItem.chapterIndex,
@@ -1192,6 +1205,7 @@ export function ReaderScreen({ repo, fs, bookId, onBack, chatStore, roleplayStor
           getPos={roleplayPos}
           currentChapterLabel={currentTitle}
           codex={displayCodex}
+          codexAt={roleplayCodexAt}
           presentNames={presentNames}
           initialTarget={roleplayTarget}
           store={roleplayStore}

@@ -17,7 +17,8 @@ export interface RoleplaySessionHandle extends ControllerState {
 
 /**
  * @param session 要打开的存档（新开的或从磁盘读回来的）。这一档还有状态机在（还在写）就用那一台。
- * @param env     书、读到的位置、依赖。每次渲染都可以是新对象，状态机用的时候现取最新的。
+ * @param env     书、依赖。每次渲染都可以是新对象，状态机用的时候现取最新的。
+ *                （位置不在这里：每个存档钉着自己的时间点，不跟着屏幕走。）
  */
 export function useRoleplaySession(session: RoleplaySession, env: ControllerEnv): RoleplaySessionHandle {
   const live = useMemo((): LiveSession => {
@@ -29,8 +30,8 @@ export function useRoleplaySession(session: RoleplaySession, env: ControllerEnv)
         getDeps: () => envRef.current.getDeps(),
         book: env.book,
         chapters: env.chapters,
-        getPos: () => envRef.current.getPos(),
-        codexNotesFor: (name) => envRef.current.codexNotesFor?.(name),
+        getLimit: () => envRef.current.getLimit?.(),
+        codexNotesFor: (name, pos) => envRef.current.codexNotesFor?.(name, pos),
         now: env.now,
         flushMs: env.flushMs,
       },
@@ -40,7 +41,7 @@ export function useRoleplaySession(session: RoleplaySession, env: ControllerEnv)
     // 只在换存档 / 换书时重建；env 的其余部分走 envRef。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session.id, env.book.id]);
-  // 重新挂上来的页面：之后发出的每一轮都按这一页的读到位置、AI 配置算
+  // 重新挂上来的页面：之后发出的每一轮都按这一页的 AI 配置算
   live.envRef.current = env;
   const { controller } = live;
 
