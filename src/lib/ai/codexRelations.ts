@@ -19,8 +19,9 @@ export function primaryGroup(c: Character): string | null {
 }
 
 /**
- * 能挂成上下级树的关系。v3 词表里是「亲属 / 师徒 / 主仆 / 上下级」（抽取约定了方向：长→幼、师→徒、
- * 主→仆、上→下，正好是「from 在上」）；其余是旧图鉴里自由文本的常见写法，照旧认。
+ * 能挂成上下级树的关系。v3 词表里是「亲属（只算上下辈，见 isTreeKind）/ 师徒 / 主仆 / 上下级」
+ *（抽取约定了方向：长→幼、师→徒、主→仆、上→下，正好是「from 在上」）；其余是旧图鉴里自由文本的
+ * 常见写法，照旧认。
  */
 export const TREE_KINDS: ReadonlySet<string> = new Set([
   '亲属', '师徒', '师父', '师傅', '徒弟', '父子', '母子', '父女', '母女', '亲缘', '血缘', '家族', '主仆', '上下级',
@@ -32,8 +33,28 @@ export function baseKind(kind: string): string {
   return (cut > 0 ? kind.slice(0, cut) : kind).trim();
 }
 
-export function isTreeKind(kind: string): boolean {
-  return TREE_KINDS.has(baseKind(kind));
+/**
+ * 「亲属」里只有上下辈的才挂树（父子、母女、养父子、祖孙、叔侄、舅甥、婆媳、翁婿……）。兄妹、姐弟、
+ * 堂表亲是平辈，挂成上下级就成了「妹妹是哥哥的孩子」，当标签显示。说明里带平辈字眼的（「同父异母兄妹」
+ * 「表叔侄」）一律按平辈算，没有说明的也不挂——拿不准就不画成上下级。
+ */
+const KIN_VERTICAL_RE = /[父母][子女]|父母|祖孙|爷孙|[叔伯姑][侄甥]|[舅姨]甥|婆媳|翁婿|岳婿|公媳/u;
+const KIN_LATERAL_RE = /[兄弟姐妹姊嫂堂表]|妯娌|连襟/u;
+
+function isVerticalKin(detail: string): boolean {
+  return KIN_VERTICAL_RE.test(detail) && !KIN_LATERAL_RE.test(detail);
+}
+
+/** kind 里的括注（旧数据、模型把说明写进 kind）：「亲属（父子）」→「父子」。 */
+function kindBracket(kind: string): string {
+  return /[（(]\s*(.+?)\s*[）)]\s*$/u.exec(kind)?.[1] ?? '';
+}
+
+/** 这条关系能不能挂成上下级树。「亲属」要看说明（note，没有就看 kind 的括注）是不是上下辈。 */
+export function isTreeKind(kind: string, note?: string): boolean {
+  const base = baseKind(kind);
+  if (base === '亲属') return isVerticalKin(note?.trim() || kindBracket(kind));
+  return TREE_KINDS.has(base);
 }
 
 /** 界面上显示的关系：有说明就带上（「亲属（父子）」），没有（旧数据）就是 kind 本身。 */
@@ -78,10 +99,17 @@ export function buildGroupedRoster(characters: Character[], relations: Relation[
 
   // 1) 归一化树类关系：互为反向的同一对+kind 合并成一条，方向按较小 idx 的那次
   //    揭示为准（更早出现的判断更值得信任；平局按 from 字符序，保证确定性）。
+  //    同一对人的「亲属」说法不一（既有父女又有兄妹——合并会把不同说明都留下）：哪条对说不准，
+  //    这一对都当标签显示，不挂树（挂了树，另一条说法就被「树边与芯片互斥」挡掉了）。
+  const pairKey = (r: Relation) => [r.from, r.to].sort().join('|');
+  const mixedKinPairs = new Set<string>();
+  for (const r of relations) {
+    if (baseKind(r.kind) === '亲属' && !isTreeKind(r.kind, r.note)) mixedKinPairs.add(pairKey(r));
+  }
   const treeRelBySortedKey = new Map<string, Relation>();
   const nonTreeRelations: Relation[] = [];
   for (const r of relations) {
-    if (!isTreeKind(r.kind)) {
+    if (!isTreeKind(r.kind, r.note) || (baseKind(r.kind) === '亲属' && mixedKinPairs.has(pairKey(r)))) {
       nonTreeRelations.push(r);
       continue;
     }

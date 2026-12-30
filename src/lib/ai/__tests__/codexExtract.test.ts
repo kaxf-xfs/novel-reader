@@ -1,6 +1,6 @@
 import type { ChatMessage, ChatResult } from '../client';
 import { RELATION_KINDS } from '../codex';
-import { extractCodex, type CodexBlock, type RosterEntry } from '../codexExtract';
+import { extractCodex, normalizeRelationKind, type CodexBlock, type RosterEntry } from '../codexExtract';
 
 function block(items: { idx: number; summary: string }[]): CodexBlock {
   return { items };
@@ -111,7 +111,7 @@ describe('extractCodex — v3 关系写法规矩与机械清洗', () => {
     expect(sys).toContain('aliases 只收这个人专有的叫法');
   });
 
-  it('别名：泛称、撞到名册里别人的、撞到同批别人名字的，都不收；专名留下', async () => {
+  it('别名：这里只拦泛称和自己的名字；撞到名册里别人、同批别人的原样交给合并去判（复审 B1）', async () => {
     const roster: RosterEntry[] = [
       { name: '希露菲', aliases: ['希露弗'] },
       { name: '鲁迪乌斯', aliases: ['鲁迪'] },
@@ -126,9 +126,60 @@ describe('extractCodex — v3 关系写法规矩与机械清洗', () => {
     );
     const [r] = await extractCodex({ chat }, { blocks: [block([{ idx: 4, summary: 's' }])], roster });
     const aliases = (name: string) => r.partial.characters?.find((c) => c.name === name)?.aliases.map((a) => a.text);
-    // 「希露弗」是名册里希露菲的别名；「艾莉丝」是同批另一个人；「鲁迪乌斯」是自己在名册里的条目，留着。
-    expect(aliases('鲁迪')).toEqual(['鲁迪乌斯', '泥沼']);
-    expect(aliases('艾莉丝')).toEqual(['红发狂犬']);
+    // 「希露弗」是名册里希露菲的别名、「艾莉丝」是同批另一个人：以前在这里删，结果合并靠别名认人的规则
+    // 全用不上。现在留着，收不收由 mergeCodex 的 acceptAliases 定（见 codexPipeline.test.ts）。
+    expect(aliases('鲁迪')).toEqual(['希露弗', '鲁迪乌斯', '泥沼', '艾莉丝']);
+    expect(aliases('艾莉丝')).toEqual(['红发狂犬', '鲁迪']);
+  });
+
+  it('别名：和自己名字一样的、重复的不要', async () => {
+    const chat = jest.fn(async (): Promise<ChatResult> =>
+      reply({ characters: [{ name: '韩立', aliases: ['韩立', '厉飞雨', '厉飞雨', '二愣子'] }] }),
+    );
+    const [r] = await extractCodex({ chat }, { blocks: [block([{ idx: 4, summary: 's' }])], roster: [] });
+    expect(r.partial.characters?.[0].aliases.map((a) => a.text)).toEqual(['厉飞雨', '二愣子']);
+  });
+
+  it('亲属词（复审 S6）：堂表、舅甥、婆媳这类也收；带括注 / 另有说明时「父子」这层意思不丢', () => {
+    expect(normalizeRelationKind('父子（亲生）')).toEqual({ kind: '亲属', note: '父子，亲生' });
+    expect(normalizeRelationKind('父子', '亲生')).toEqual({ kind: '亲属', note: '父子，亲生' });
+    expect(normalizeRelationKind('父子', '表面父子，实为仇人')).toEqual({ kind: '亲属', note: '表面父子，实为仇人' });
+    expect(normalizeRelationKind('父子', '父子')).toEqual({ kind: '亲属', note: '父子' });
+    expect(normalizeRelationKind('亲属（父子）')).toEqual({ kind: '亲属', note: '父子' });
+    for (const w of ['堂兄弟', '表姐妹', '舅甥', '姑侄', '婆媳', '翁婿', '父母', '养父女', '姐弟']) {
+      expect(normalizeRelationKind(w)).toEqual({ kind: '亲属', note: w });
+    }
+    expect(normalizeRelationKind('家族')).toEqual({ kind: '亲属', note: '家族' });
+    expect(normalizeRelationKind('家族', '叔侄')).toEqual({ kind: '亲属', note: '叔侄' });
+    expect(normalizeRelationKind('师徒（记名弟子）')).toEqual({ kind: '师徒', note: '记名弟子' });
+  });
+
+  it('「师父 / 师傅 / 徒弟」不收（复审 S6）：`A → B：师父` 看不出谁是师父，收了师徒树有一半会挂反', () => {
+    expect(normalizeRelationKind('师父')).toBeNull();
+    expect(normalizeRelationKind('师傅')).toBeNull();
+    expect(normalizeRelationKind('徒弟')).toBeNull();
+    expect(normalizeRelationKind('师生')).toEqual({ kind: '师徒' }); // 词序就是方向，照收
+  });
+
+  it('同一块里同一对人的两条「亲属」说明不同：都留下（和合并的去重键一致）；别的关系同一对只留一条', async () => {
+    const chat = jest.fn(async (): Promise<ChatResult> =>
+      reply({
+        characters: [{ name: '艾伦' }, { name: '艾莉丝' }],
+        relations: [
+          { from: '艾伦', to: '艾莉丝', kind: '亲属', note: '父女' },
+          { from: '艾伦', to: '艾莉丝', kind: '亲属', note: '兄妹' },
+          { from: '艾伦', to: '艾莉丝', kind: '亲属', note: '兄妹' },
+          { from: '艾伦', to: '艾莉丝', kind: '朋友', note: '青梅竹马' },
+          { from: '艾伦', to: '艾莉丝', kind: '朋友', note: '同窗' },
+        ],
+      }),
+    );
+    const [r] = await extractCodex({ chat }, { blocks: [block([{ idx: 7, summary: 's' }])], roster: [] });
+    expect(r.partial.relations).toEqual([
+      { from: '艾伦', to: '艾莉丝', kind: '亲属', note: '父女', idx: 7 },
+      { from: '艾伦', to: '艾莉丝', kind: '亲属', note: '兄妹', idx: 7 },
+      { from: '艾伦', to: '艾莉丝', kind: '朋友', note: '青梅竹马', idx: 7 },
+    ]);
   });
 
   it('关系：词表外的、自己对自己的不要；说明留在 note；括注和常见旧写法收进词表', async () => {

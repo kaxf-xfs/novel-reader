@@ -5,7 +5,8 @@
  *
  * v3（2026-12-30，审计第一轮）：
  *  - 提示词加「只收人 / 别名只收专名 / 关系用固定词表 + 一句说明 + 方向约定 + 只记持续的」；
- *  - 抽取结果进合并前做一遍机械清洗（泛称别名、撞到别人名字的别名、词表外的关系、自己对自己）；
+ *  - 抽取结果进合并前做一遍机械清洗（泛称别名、词表外的关系、自己对自己）。别名撞到别人的名字
+ *    不在这里拦：合并（codexMerge）靠这种别名认人、收回挂错的别名，这里删了那边的规则就用不上；
  *  - 截断 / 坏 JSON 不再悄悄整块丢：先把已经写完整的条目抢救出来，再重试一次，
  *    还不行就把这几章记进 missedIdx（界面会提示「有几章没整理全」）。
  */
@@ -193,10 +194,25 @@ export function isGenericAlias(text: string): boolean {
   return GENERIC_ALIAS.test(text.trim());
 }
 
-/** 词表外、但意思明确的常见写法 → 词表里的词。亲属类把原词留作说明（「父子」比「亲属」有用）。 */
-const KIN_WORDS = ['父子', '母子', '父女', '母女', '兄弟', '姐妹', '兄妹', '姐弟', '祖孙', '叔侄', '养父子', '亲缘', '血缘', '家族'];
+/**
+ * 词表外、但意思明确的常见写法 → 词表里的词。亲属类把原词留作说明（「父子」比「亲属」有用）。
+ * 只收「两头并称」的词（父子、兄妹）；「父亲」「儿子」这类单指一头的不收——`A → B：父亲` 看不出谁是父亲。
+ */
+const KIN_WORDS: ReadonlySet<string> = new Set(
+  (
+    '父子 母子 父女 母女 父母 养父子 养父女 养母子 养母女 继父子 继父女 继母子 继母女 义父子 义父女 义母子 义母女 ' +
+    '祖孙 爷孙 外祖孙 叔侄 伯侄 姑侄 舅甥 姨甥 婆媳 翁婿 岳婿 公媳 ' +
+    '兄弟 姐妹 姊妹 兄妹 姐弟 兄弟姐妹 堂兄弟 堂姐妹 堂兄妹 堂姐弟 表兄弟 表姐妹 表兄妹 表姐弟 ' +
+    '义兄弟 义姐妹 义兄妹 义姐弟 妯娌 连襟 姑嫂 叔嫂'
+  ).split(' '),
+);
+/** 只说「是一家人」、没说具体什么亲的词：没有别的说明时才拿它当说明。 */
+const KIN_VAGUE_WORDS: ReadonlySet<string> = new Set(['亲缘', '血缘', '家族', '亲戚', '亲人', '家人', '同族', '族人']);
+// 不收「师父 / 师傅 / 徒弟」：`A → B：师父` 多半是说 B 是 A 的师父，和「师→徒」的约定正相反，可也有模型
+// 按约定写（A 是师父）。两种读法都常见，硬收（不管调不调换两头）都有一半会把师徒树挂反；丢一条关系
+// 比挂反便宜，而且同一对师徒后面的块多半还会按词表再写一次。「师生」「君臣」「主从」词序就是方向，照收。
 const KIND_SYNONYMS: Record<string, string> = {
-  师父: '师徒', 师傅: '师徒', 徒弟: '师徒', 师生: '师徒',
+  师生: '师徒',
   夫妇: '夫妻', 情侣: '恋人', 恋爱: '恋人',
   君臣: '上下级', 主从: '主仆',
   队友: '同伴', 伙伴: '同伴', 好友: '朋友', 挚友: '朋友', 友人: '朋友',
@@ -209,13 +225,23 @@ const KIND_SYNONYMS: Record<string, string> = {
 export function normalizeRelationKind(kindRaw: string, noteRaw?: unknown): { kind: string; note?: string } | null {
   let kind = kindRaw.trim();
   let note = typeof noteRaw === 'string' ? noteRaw.trim() : '';
+  let bracketNote = '';
   const bracket = /^(.+?)\s*[（(]\s*(.+?)\s*[）)]\s*$/u.exec(kind);
   if (bracket) {
     kind = bracket[1].trim();
-    if (!note) note = bracket[2].trim();
+    bracketNote = bracket[2].trim();
   }
-  if (!RELATION_KINDS.includes(kind)) {
-    if (KIN_WORDS.includes(kind)) {
+  if (KIN_WORDS.has(kind)) {
+    // 「父子（亲生）」→ 亲属 +「父子，亲生」：具体是什么亲不能丢。说明里已经带着这个词的就用说明原样。
+    const extras = [bracketNote, note].filter((x, i, all) => x && x !== kind && all.indexOf(x) === i);
+    const own = extras.find((x) => x.includes(kind));
+    note = own ?? [kind, ...extras].join('，');
+    kind = '亲属';
+  } else {
+    if (!note) note = bracketNote;
+    if (RELATION_KINDS.includes(kind)) {
+      // 词表里的词，原样
+    } else if (KIN_VAGUE_WORDS.has(kind)) {
       if (!note) note = kind;
       kind = '亲属';
     } else if (KIND_SYNONYMS[kind]) {
@@ -229,7 +255,13 @@ export function normalizeRelationKind(kindRaw: string, noteRaw?: unknown): { kin
   return note ? { kind, note } : { kind };
 }
 
-/** 名册 →「名字或别名 → 名册里的条目名」（先到先得）。 */
+/** 同一块里算不算重复：亲属连说明一起比（和合并的去重键一致，同一对人的不同说明都留下）。 */
+function sameRelation(a: Relation, b: Relation): boolean {
+  if (a.from !== b.from || a.to !== b.to || a.kind !== b.kind) return false;
+  return a.kind !== '亲属' || (a.note ?? '') === (b.note ?? '');
+}
+
+/** 名册 →「名字或别名 → 名册里的条目名」（先到先得）。只用来筛「自己对自己」的关系。 */
 function rosterOwners(roster: RosterEntry[]): Map<string, string> {
   const owner = new Map<string, string>();
   for (const r of roster) if (!owner.has(r.name)) owner.set(r.name, r.name);
@@ -242,18 +274,17 @@ function stampBlock(raw: RawExtraction, maxIdx: number, roster: RosterEntry[]): 
   const rawCharacters = arrayOf<RawCharacter>(raw.characters).filter(
     (rc) => rc && typeof rc.name === 'string' && rc.name.trim(), // 坏实体跳过，不影响其余
   );
-  const batchNames = new Set(rawCharacters.map((rc) => (rc.name as string).trim()));
 
   const characters: Character[] = [];
   for (const rc of rawCharacters) {
     const name = (rc.name as string).trim();
-    const self = owner.get(name) ?? name;
+    // 这里只拦两种：和自己名字一样的、泛称。撞到名册里别人、同一批别人的名字或别名的都原样交给合并：
+    // 那边的认人规则 2（别名点了某人的正式名字）、泛称名字听别名、收回挂错的别名（「曲魂」）靠的就是它，
+    // 该不该收也由那边的 acceptAliases 定（blockNames、contested、只差一个字）。
     const aliases: string[] = [];
     for (const a of stringArray(rc.aliases)) {
       if (a === name || aliases.includes(a)) continue;
       if (isGenericAlias(a)) continue; // 泛称
-      const other = owner.get(a);
-      if ((other && other !== self) || batchNames.has(a)) continue; // 撞到别人的名字 / 别名
       aliases.push(a);
     }
     characters.push({
@@ -286,8 +317,9 @@ function stampBlock(raw: RawExtraction, maxIdx: number, roster: RosterEntry[]): 
     if (from === to || (owner.get(from) ?? from) === (owner.get(to) ?? to)) continue; // 自己对自己
     const norm = normalizeRelationKind(rr.kind, rr.note);
     if (!norm) continue; // 词表外的关系（多半是一次性举动）
-    if (relations.some((r) => r.from === from && r.to === to && r.kind === norm.kind)) continue;
-    relations.push({ from, to, ...norm, idx: maxIdx });
+    const rel: Relation = { from, to, ...norm, idx: maxIdx };
+    if (relations.some((r) => sameRelation(r, rel))) continue;
+    relations.push(rel);
   }
 
   return { characters, terms, relations };
