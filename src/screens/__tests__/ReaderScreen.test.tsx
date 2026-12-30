@@ -1,4 +1,5 @@
 import { act, fireEvent, waitFor, within } from '@testing-library/react-native';
+import { SUMMARY_PROMPT_VERSION } from '../../lib/ai/summarize';
 import { Dimensions, FlatList } from 'react-native';
 
 import { sanitizeAiConfig, saveAiConfig } from '../../lib/ai/config';
@@ -537,7 +538,7 @@ describe('ReaderScreen', () => {
         autoSummarize: false,
       }),
     );
-    await repo.putSummary({ bookId: 'bcodexabort', level: 0, idx: 0, model: 'deepseek-chat', promptVersion: 'v2', summary: '第一章的事', createdAt: 1 });
+    await repo.putSummary({ bookId: 'bcodexabort', level: 0, idx: 0, model: 'deepseek-chat', promptVersion: SUMMARY_PROMPT_VERSION, summary: '第一章的事', createdAt: 1 });
 
     let capturedSignal: AbortSignal | undefined;
     // 阅读页自己也会发请求（续读回顾等），那些跟着页面走、离开就取消；这里只认图鉴抽人物的请求。

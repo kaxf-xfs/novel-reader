@@ -136,6 +136,33 @@ describe('CodexModal — states', () => {
     expect(getByTestId('codex-rebuild')).toBeTruthy();
   });
 
+  it('有章没整理全：说清是哪几章，并给重建入口（版本没变也给）', () => {
+    const onRebuild = jest.fn();
+    const { getByTestId, queryByTestId } = renderWithSettings(
+      <CodexModal {...base} codex={codex} missedChapters={['第一章 甲', '第二章 乙', '第三章 丙', '第四章 丁']} onRebuild={onRebuild} />,
+    );
+    expect(getByTestId('codex-missed')).toHaveTextContent('有 4 章', { exact: false });
+    expect(getByTestId('codex-missed')).toHaveTextContent('第一章 甲、第二章 乙、第三章 丙 等', { exact: false });
+    expect(queryByTestId('codex-version-hint')).toBeNull();
+    fireEvent.press(getByTestId('codex-rebuild'));
+    fireEvent.press(getByTestId('codex-rebuild-confirm'));
+    expect(onRebuild).toHaveBeenCalled();
+  });
+
+  it('没有漏章、版本也没变：不出现重建那一块', () => {
+    const { queryByTestId } = renderWithSettings(<CodexModal {...base} codex={codex} />);
+    expect(queryByTestId('codex-missed')).toBeNull();
+    expect(queryByTestId('codex-rebuild')).toBeNull();
+  });
+
+  it('进度条用总进度 ratio（小结和抽取交替时不来回跳）', () => {
+    const { getByTestId } = renderWithSettings(
+      <CodexModal {...base} codex={codex} busy progress={{ done: 1, total: 6, phase: 'extract', chapters: { done: 15, total: 320, ratio: 0.2 } }} />,
+    );
+    expect(getByTestId('codex-progress')).toHaveTextContent('已整理 15 / 共 320 章', { exact: false });
+    expect(getByTestId('codex-progress-fill')).toHaveStyle({ width: '20%' });
+  });
+
   it('search with no hits says so', () => {
     const { getByTestId } = renderWithSettings(<CodexModal {...base} codex={codex} />);
     fireEvent.changeText(getByTestId('codex-character-search'), '不存在的人');

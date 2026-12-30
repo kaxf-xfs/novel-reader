@@ -38,6 +38,8 @@ export interface CodexModalProps {
   hasReadChapters?: boolean;
   /** 默认 0。还有多少章已读内容没整理进图鉴。 */
   pendingChapters?: number;
+  /** 默认 []。抽取时没整理全的章（标题）。 */
+  missedChapters?: string[];
   /** 默认 []。「本章出场」的人物 canonical 名。 */
   presentNames?: string[];
   /** 人物卡上的「问 AI」；未传就不显示按钮。 */
@@ -53,7 +55,7 @@ export function CodexModal(props: CodexModalProps) {
     visible, onClose, configured, consented, onOpenSettings, onConsent,
     codex, complete, versionMismatch, currentChapterLabel, busy, progress, error,
     onComplete, onRebuild, onCancel,
-    loaded = true, hasReadChapters = true, pendingChapters = 0, presentNames = NO_NAMES, onAskAbout, onRoleplay,
+    loaded = true, hasReadChapters = true, pendingChapters = 0, missedChapters = NO_NAMES, presentNames = NO_NAMES, onAskAbout, onRoleplay,
   } = props;
   const { settings } = useSettings();
   const theme = resolveTheme(settings.themeId);
@@ -166,6 +168,7 @@ export function CodexModal(props: CodexModalProps) {
           pendingChapters={pendingChapters}
           currentChapterLabel={currentChapterLabel}
           versionMismatch={versionMismatch}
+          missedChapters={missedChapters}
           suppressCompletePrompt={globalEmpty}
           onComplete={onComplete}
           onRebuild={onRebuild}

@@ -104,6 +104,10 @@ interface ReturnPoint {
 
 /** 「本章出场」多看一屏：读者眼前正在看的这几段也算。 */
 const PRESENT_LOOKAHEAD_BLOCKS = 10;
+/** 章小结的输出上限（自动小结、图鉴补小结、续读回顾共用）。 */
+const SUMMARY_MAX_TOKENS = 1200;
+/** 图鉴抽取的输出上限。 */
+const CODEX_EXTRACT_MAX_TOKENS = 8000;
 
 interface FlatBlockItem {
   key: string;
@@ -507,20 +511,23 @@ export function ReaderScreen({ repo, fs, bookId, onBack, chatStore, roleplayStor
   );
 
   // 增量7 T3：后台自动小结——章节前进后台静默补建/升级已读章的小结缓存，供
-  // AI 伴读复用（不打断阅读、无进度 UI）。maxTokens 提到 ~700 以容纳 v2 更长摘要。
+  // AI 伴读复用（不打断阅读、无进度 UI）。maxTokens 1200：v3 小结实际常写到 700 多字，
+  // 700 时三成停在半句（砍掉的多是后面的关系 / 设定 / 伏笔）。
   const aiChat: SummarizeFn = useCallback(
     async (messages, sig) =>
       (
-        await chatComplete({ config: aiConfig, messages, signal: sig, maxTokens: 700, temperature: 0.3 })
+        await chatComplete({ config: aiConfig, messages, signal: sig, maxTokens: SUMMARY_MAX_TOKENS, temperature: 0.3 })
       ).content,
     [aiConfig],
   );
 
   // 抽取要 finishReason 做截断二分判断，所以不能复用只返回 content 字符串的
-  // SummarizeFn；直接透传 chatComplete 的完整 ChatResult。
+  // SummarizeFn；直接透传 chatComplete 的完整 ChatResult。maxTokens 8000：1600 时 15 章一块
+  // 根本写不完 JSON，一半请求被截断重来、整章作废（审计 2026-12-30）。8000 贴着 DeepSeek 的
+  // 输出上限，换别家模型要先试一块。
   const codexChat = useCallback(
     async (messages: ChatMessage[], sig?: AbortSignal): Promise<ChatResult> =>
-      chatComplete({ config: aiConfig, messages, signal: sig, maxTokens: 1600, temperature: 0.2, responseFormat: 'json_object' }),
+      chatComplete({ config: aiConfig, messages, signal: sig, maxTokens: CODEX_EXTRACT_MAX_TOKENS, temperature: 0.2, responseFormat: 'json_object' }),
     [aiConfig],
   );
 
@@ -546,12 +553,12 @@ export function ReaderScreen({ repo, fs, bookId, onBack, chatStore, roleplayStor
 
   // 续读回顾卡：缓存读取走 buildResumeRecap（只读已缓存的章节小结 + 合成），
   // 生成走 generateRecentRecap（有界回填最近窗口缺失的章小结后再合成）。两者
-  // 共用同一个 chat 适配器。maxTokens 700：generateRecentRecap 会用它生成 v2
-  // 章小结（~450 字），需足够上限；合成回顾本就短，700 只是上限不会拉长。
+  // 共用同一个 chat 适配器。generateRecentRecap 会用它生成章小结，上限要和上面一致；
+  // 合成回顾本就短，这只是上限不会拉长。
   const cachedChat: SummarizeFn = useCallback(
     async (messages, sig) =>
       (
-        await chatComplete({ config: aiConfig, messages, signal: sig, maxTokens: 700, temperature: 0.3 })
+        await chatComplete({ config: aiConfig, messages, signal: sig, maxTokens: SUMMARY_MAX_TOKENS, temperature: 0.3 })
       ).content,
     [aiConfig],
   );
@@ -610,6 +617,11 @@ export function ReaderScreen({ repo, fs, bookId, onBack, chatStore, roleplayStor
   // （图鉴弹窗、建议问题、本章出场）都只拿过滤后的结果。
   const cutoff = currentChapterIndex - 1;
   const displayCodex = useMemo(() => codexForCutoff(codexSession.codex, cutoff), [codexSession.codex, cutoff]);
+  // 抽取时没整理全的章（标题），给图鉴状态条提示用；已经过了上面那道门，只含读完的章。
+  const missedChapterTitles = useMemo(
+    () => (displayCodex.missedIdx ?? []).map((i) => chapters?.[i]?.title?.trim() || `第 ${i + 1} 节`),
+    [displayCodex, chapters],
+  );
 
   // 「本章出场」：在当前章读到的位置（外加眼前这一屏）里出现过的已知人物。纯本地匹配。
   // 面板/弹窗打开时算一次即可（阅读位置是 ref，不随滚动重渲染）。
@@ -1185,6 +1197,7 @@ export function ReaderScreen({ repo, fs, bookId, onBack, chatStore, roleplayStor
         presentNames={presentNames}
         complete={codexSession.complete}
         versionMismatch={codexSession.versionMismatch}
+        missedChapters={missedChapterTitles}
         currentChapterLabel={currentTitle}
         busy={codexSession.busy}
         progress={codexSession.progress}

@@ -18,16 +18,40 @@ export function primaryGroup(c: Character): string | null {
   return c.groups.reduce((best, g) => (g.idx > best.idx ? g : best)).name;
 }
 
+/**
+ * 能挂成上下级树的关系。v3 词表里是「亲属 / 师徒 / 主仆 / 上下级」（抽取约定了方向：长→幼、师→徒、
+ * 主→仆、上→下，正好是「from 在上」）；其余是旧图鉴里自由文本的常见写法，照旧认。
+ */
 export const TREE_KINDS: ReadonlySet<string> = new Set([
-  '师徒', '师父', '师傅', '徒弟', '父子', '母子', '父女', '母女', '亲缘', '血缘', '家族', '主仆', '上下级',
+  '亲属', '师徒', '师父', '师傅', '徒弟', '父子', '母子', '父女', '母女', '亲缘', '血缘', '家族', '主仆', '上下级',
 ]);
 
+/** 去掉括注的关系词：「师徒（记名弟子）」→「师徒」。旧数据、模型把说明写进 kind 时都会有括注。 */
+export function baseKind(kind: string): string {
+  const cut = kind.search(/[（(]/u);
+  return (cut > 0 ? kind.slice(0, cut) : kind).trim();
+}
+
 export function isTreeKind(kind: string): boolean {
-  return TREE_KINDS.has(kind.trim());
+  return TREE_KINDS.has(baseKind(kind));
+}
+
+/** 界面上显示的关系：有说明就带上（「亲属（父子）」），没有（旧数据）就是 kind 本身。 */
+export function relationLabel(r: Pick<Relation, 'kind' | 'note'>): string {
+  const note = r.note?.trim();
+  return note && note !== r.kind ? `${r.kind}（${note}）` : r.kind;
+}
+
+/** 放不下长字的地方（关系图连线上）用的短写法：亲属直接写说明（「父子」），其余只写关系词。 */
+export function relationShortLabel(r: Pick<Relation, 'kind' | 'note'>): string {
+  const note = r.note?.trim();
+  if (baseKind(r.kind) === '亲属' && note && [...note].length <= 4) return note;
+  return baseKind(r.kind) || r.kind;
 }
 
 export interface RelationChip {
   otherName: string;
+  /** 显示用的文字（relationLabel）。 */
   kind: string;
 }
 
@@ -61,7 +85,7 @@ export function buildGroupedRoster(characters: Character[], relations: Relation[
       nonTreeRelations.push(r);
       continue;
     }
-    const key = sortedPairKey(r.from, r.to, r.kind);
+    const key = sortedPairKey(r.from, r.to, baseKind(r.kind));
     const existing = treeRelBySortedKey.get(key);
     if (!existing) {
       treeRelBySortedKey.set(key, r);
@@ -95,8 +119,9 @@ export function buildGroupedRoster(characters: Character[], relations: Relation[
   for (const r of nonTreeRelations) {
     const [x, y] = [r.from, r.to].sort();
     if (treePairsRendered.has(`${x}|${y}`)) continue; // 树边与芯片互斥
-    addChip(chipsByName, r.from, { otherName: r.to, kind: r.kind });
-    addChip(chipsByName, r.to, { otherName: r.from, kind: r.kind });
+    const label = relationLabel(r);
+    addChip(chipsByName, r.from, { otherName: r.to, kind: label });
+    addChip(chipsByName, r.to, { otherName: r.from, kind: label });
   }
 
   // 4) 按组分桶，组内先放根节点（无父）再深度优先展开子树。
@@ -155,22 +180,28 @@ function characterSubtitle(c: Character | undefined): string | undefined {
 /** 一个邻居聚合后的关系：同一对人物的多种关系合并成 kinds（去重、保持首次出现顺序）。 */
 export interface NeighborRelation {
   name: string;
+  /** 显示用的文字（relationLabel），列表里用。 */
   kinds: string[];
+  /** 短写法（relationShortLabel），关系图连线上用。 */
+  shortKinds: string[];
 }
 
 /** 焦点人物的全部直接邻居（按邻居聚合），只含 characters 里存在的人物。顺序 = 首次出现顺序。 */
 export function neighborRelations(focalName: string, characters: Character[], relations: Relation[]): NeighborRelation[] {
   const known = new Set(characters.map((c) => c.name));
-  const byName = new Map<string, string[]>();
+  const byName = new Map<string, { kinds: string[]; shortKinds: string[] }>();
   for (const r of relations) {
     if (r.from !== focalName && r.to !== focalName) continue;
     const other = r.from === focalName ? r.to : r.from;
     if (other === focalName || !known.has(other)) continue;
-    const kinds = byName.get(other) ?? [];
-    if (!kinds.includes(r.kind)) kinds.push(r.kind);
-    byName.set(other, kinds);
+    const entry = byName.get(other) ?? { kinds: [], shortKinds: [] };
+    const label = relationLabel(r);
+    const short = relationShortLabel(r);
+    if (!entry.kinds.includes(label)) entry.kinds.push(label);
+    if (!entry.shortKinds.includes(short)) entry.shortKinds.push(short);
+    byName.set(other, entry);
   }
-  return [...byName.entries()].map(([name, kinds]) => ({ name, kinds }));
+  return [...byName.entries()].map(([name, e]) => ({ name, kinds: e.kinds, shortKinds: e.shortKinds }));
 }
 
 export interface EgoNode {
@@ -185,6 +216,7 @@ export interface EgoNode {
 export interface EgoEdge {
   /** 邻居名（一个邻居一条边）。 */
   to: string;
+  /** 连线上的字：短写法（relationShortLabel）。 */
   kinds: string[];
   x1: number;
   y1: number;
@@ -239,7 +271,7 @@ export function egoNetwork(
     const x = cx + rx * Math.cos(angle);
     const y = cy + ry * Math.sin(angle);
     nodes.push({ name: n.name, x, y, focal: false, angle });
-    edges.push({ to: n.name, kinds: n.kinds, x1: cx, y1: cy, x2: x, y2: y, mx: (cx + x) / 2, my: (cy + y) / 2 });
+    edges.push({ to: n.name, kinds: n.shortKinds, x1: cx, y1: cy, x2: x, y2: y, mx: (cx + x) / 2, my: (cy + y) / 2 });
   });
 
   return { nodes, edges, hiddenCount: all.length - kept.length };

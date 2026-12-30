@@ -1,4 +1,5 @@
 import type { ChatMessage, ChatResult } from '../client';
+import { RELATION_KINDS } from '../codex';
 import { extractCodex, type CodexBlock, type RosterEntry } from '../codexExtract';
 
 function block(items: { idx: number; summary: string }[]): CodexBlock {
@@ -90,5 +91,139 @@ describe('extractCodex', () => {
     await extractCodex({ chat }, { blocks, roster: [] });
     const withoutRoster = (chat.mock.calls[1][0] as ChatMessage[])[0].content;
     expect(withoutRoster).toContain('暂无已知人物名册');
+  });
+});
+
+// v3（审计第一轮）：提示词约束 + 进合并前的机械清洗 + 截断不许悄悄丢。
+describe('extractCodex — v3 关系写法规矩与机械清洗', () => {
+  const reply = (o: unknown): ChatResult => ({ content: JSON.stringify(o), finishReason: 'stop' });
+
+  it('提示词里有固定词表（含轻于敌对的「不和」）、说明、方向约定、只记持续关系、别名只收专名', async () => {
+    const chat = jest.fn(async (_m: ChatMessage[]): Promise<ChatResult> => reply({}));
+    await extractCodex({ chat }, { blocks: [block([{ idx: 0, summary: 's' }])], roster: [] });
+    const sys = chat.mock.calls[0][0][0].content;
+    for (const kind of RELATION_KINDS) expect(sys).toContain(kind);
+    expect(RELATION_KINDS).toContain('不和');
+    expect(sys).toContain('"note"');
+    expect(sys).toContain('师徒是师→徒');
+    expect(sys).toContain('不记一次性的举动');
+    expect(sys).toContain('只写最后的样子');
+    expect(sys).toContain('aliases 只收这个人专有的叫法');
+  });
+
+  it('别名：泛称、撞到名册里别人的、撞到同批别人名字的，都不收；专名留下', async () => {
+    const roster: RosterEntry[] = [
+      { name: '希露菲', aliases: ['希露弗'] },
+      { name: '鲁迪乌斯', aliases: ['鲁迪'] },
+    ];
+    const chat = jest.fn(async (): Promise<ChatResult> =>
+      reply({
+        characters: [
+          { name: '鲁迪', aliases: ['希露弗', '哥哥', '主角', '鲁迪乌斯', '泥沼', '艾莉丝', '我'] },
+          { name: '艾莉丝', aliases: ['红发狂犬', '大小姐', '鲁迪'] },
+        ],
+      }),
+    );
+    const [r] = await extractCodex({ chat }, { blocks: [block([{ idx: 4, summary: 's' }])], roster });
+    const aliases = (name: string) => r.partial.characters?.find((c) => c.name === name)?.aliases.map((a) => a.text);
+    // 「希露弗」是名册里希露菲的别名；「艾莉丝」是同批另一个人；「鲁迪乌斯」是自己在名册里的条目，留着。
+    expect(aliases('鲁迪')).toEqual(['鲁迪乌斯', '泥沼']);
+    expect(aliases('艾莉丝')).toEqual(['红发狂犬']);
+  });
+
+  it('关系：词表外的、自己对自己的不要；说明留在 note；括注和常见旧写法收进词表', async () => {
+    const chat = jest.fn(async (): Promise<ChatResult> =>
+      reply({
+        characters: [{ name: '墨大夫' }, { name: '韩立' }, { name: '张铁' }],
+        relations: [
+          { from: '墨大夫', to: '韩立', kind: '师徒', note: '表面师徒，暗中利用' },
+          { from: '韩立', to: '张铁', kind: '举起其手摆胜利姿态' },
+          { from: '韩立', to: '韩立', kind: '朋友' },
+          { from: '墨大夫', to: '张铁', kind: '师徒（记名弟子）' },
+          { from: '韩立', to: '张铁', kind: '父子' },
+          { from: '张铁', to: '韩立', kind: '不和', note: '不和' },
+          { from: '张铁', to: '墨大夫', kind: '仇敌' },
+        ],
+      }),
+    );
+    const [r] = await extractCodex({ chat }, { blocks: [block([{ idx: 7, summary: 's' }])], roster: [] });
+    expect(r.partial.relations).toEqual([
+      { from: '墨大夫', to: '韩立', kind: '师徒', note: '表面师徒，暗中利用', idx: 7 },
+      { from: '墨大夫', to: '张铁', kind: '师徒', note: '记名弟子', idx: 7 },
+      { from: '韩立', to: '张铁', kind: '亲属', note: '父子', idx: 7 },
+      { from: '张铁', to: '韩立', kind: '不和', idx: 7 },
+      { from: '张铁', to: '墨大夫', kind: '敌对', idx: 7 },
+    ]);
+    expect(r.missedIdx).toBeUndefined();
+  });
+
+  it('名册里是同一个人的两个叫法之间的关系算自己对自己，不要', async () => {
+    const chat = jest.fn(async (): Promise<ChatResult> =>
+      reply({ characters: [], relations: [{ from: '鲁迪', to: '鲁迪乌斯', kind: '朋友' }] }),
+    );
+    const roster: RosterEntry[] = [{ name: '鲁迪乌斯', aliases: ['鲁迪'] }];
+    const [r] = await extractCodex({ chat }, { blocks: [block([{ idx: 1, summary: 's' }])], roster });
+    expect(r.partial.relations).toEqual([]);
+  });
+});
+
+describe('extractCodex — 截断 / 坏 JSON 不悄悄丢', () => {
+  const TRUNCATED =
+    '{"characters":[{"name":"詹姆士","identity":["伯雷亚斯家当主"],"events":["被艾伦斩首"]},{"name":"艾伦","identity":["长子"]},{"name":"半截人物","iden';
+
+  it('单章仍截断：重试一次；还截断就留下已经写完整的条目，并把这一章记进 missedIdx', async () => {
+    const chat = jest.fn(async (): Promise<ChatResult> => ({ content: TRUNCATED, finishReason: 'length' }));
+    const [r] = await extractCodex({ chat }, { blocks: [block([{ idx: 303, summary: 's' }])], roster: [] });
+    expect(chat).toHaveBeenCalledTimes(2);
+    expect(r.partial.characters?.map((c) => c.name)).toEqual(['詹姆士', '艾伦']); // 写到一半的那个不要
+    expect(r.partial.characters?.[0].events).toEqual([{ text: '被艾伦斩首', idx: 303 }]);
+    expect(r.missedIdx).toEqual([303]);
+  });
+
+  it('重试成功：用完整的那次，不记漏章', async () => {
+    let n = 0;
+    const chat = jest.fn(async (): Promise<ChatResult> => {
+      n += 1;
+      return n === 1
+        ? { content: TRUNCATED, finishReason: 'length' }
+        : { content: JSON.stringify({ characters: [{ name: '詹姆士' }, { name: '艾伦' }, { name: '希尔达' }] }), finishReason: 'stop' };
+    });
+    const [r] = await extractCodex({ chat }, { blocks: [block([{ idx: 9, summary: 's' }])], roster: [] });
+    expect(r.partial.characters?.map((c) => c.name)).toEqual(['詹姆士', '艾伦', '希尔达']);
+    expect(r.missedIdx).toBeUndefined();
+  });
+
+  it('两次截断取抢救出条目更多的那次；terms / relations 写完的也留下', async () => {
+    let n = 0;
+    const chat = jest.fn(async (): Promise<ChatResult> => {
+      n += 1;
+      return n === 1
+        ? { content: '{"characters":[{"name":"甲"}', finishReason: 'length' }
+        : {
+            content: '{"characters":[{"name":"甲"},{"name":"乙"}],"terms":[{"name":"水神流","category":"功法","def":"剑术流派"}],"relations":[{"from":"甲","to":"乙","kind":"朋友"},{"from":"乙","to"',
+            finishReason: 'length',
+          };
+    });
+    const [r] = await extractCodex({ chat }, { blocks: [block([{ idx: 2, summary: 's' }])], roster: [] });
+    expect(r.partial.characters?.map((c) => c.name)).toEqual(['甲', '乙']);
+    expect(r.partial.terms?.map((t) => t.name)).toEqual(['水神流']);
+    expect(r.partial.relations).toEqual([{ from: '甲', to: '乙', kind: '朋友', idx: 2 }]);
+    expect(r.missedIdx).toEqual([2]);
+  });
+
+  it('坏 JSON（没截断）：重试一次，还不行就记下这一块的所有章', async () => {
+    const chat = jest.fn(async (): Promise<ChatResult> => ({ content: '不是 JSON，抱歉', finishReason: 'stop' }));
+    const [r] = await extractCodex({ chat }, { blocks: [block([{ idx: 5, summary: 'a' }, { idx: 6, summary: 'b' }])], roster: [] });
+    expect(chat).toHaveBeenCalledTimes(2);
+    expect(r.partial).toEqual({ characters: [], terms: [], relations: [] });
+    expect(r.missedIdx).toEqual([5, 6]);
+  });
+
+  it('字符串里的括号和转义引号不会把抢救切错位置', async () => {
+    const content = '{"characters":[{"name":"甲","identity":["自称\\"天下第一}]\\"的人"]},{"name":"乙","identity":["半';
+    const chat = jest.fn(async (): Promise<ChatResult> => ({ content, finishReason: 'length' }));
+    const [r] = await extractCodex({ chat }, { blocks: [block([{ idx: 1, summary: 's' }])], roster: [] });
+    expect(r.partial.characters?.map((c) => c.name)).toEqual(['甲']);
+    expect(r.partial.characters?.[0].identity[0].text).toBe('自称"天下第一}]"的人');
   });
 });

@@ -24,7 +24,7 @@ export function codexNotes(codex: Codex, name: string): string | undefined {
   if (events.length) lines.push(`经历（按先后）：${events.join('；')}`);
   const rels = codex.relations
     .filter((r) => r.from === name || r.to === name)
-    .map((r) => `${r.from === name ? r.to : r.from}（${r.kind}）`);
+    .map((r) => `${r.from === name ? r.to : r.from}（${r.kind}${r.note && r.note !== r.kind ? `：${r.note}` : ''}）`);
   if (rels.length) lines.push(`关系：${[...new Set(rels)].join('、')}`);
   return lines.length ? lines.join('\n') : undefined;
 }

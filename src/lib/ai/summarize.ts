@@ -7,26 +7,42 @@ import type { FileGateway } from '../import/importBook';
 import type { BookRecord, BookRepository, ChapterRecord, SummaryRecord } from '../import/repository';
 import { readChapterText } from '../reader/readChapter';
 import { AiError, type ChatMessage } from './client';
+import { storedSummaryBackground, type SummaryBackgroundFn } from './summaryBackground';
 
-export const SUMMARY_PROMPT_VERSION = 'v2';
+/**
+ * v3（2026-12-30，审计第一轮）：「关系变化」挪到事件前面（原来排在后面，最容易被截断砍掉）；
+ * 明说戏称 / 内心话 / 设想 / 原著里的事 / 作者的话不算事实；拿不准指谁就照原文叫法写；
+ * 可以带几行「已知人物」背景（见 summaryBackground.ts）。输出上限也从 700 提到 1200（ReaderScreen）。
+ */
+export const SUMMARY_PROMPT_VERSION = 'v3';
 export const ARC_SIZE = 25;
 
 export type SummarizeFn = (messages: ChatMessage[], signal?: AbortSignal) => Promise<string>;
 
-export function chapterSummaryMessages(title: string, body: string): ChatMessage[] {
+/** background = 「已知人物」几行（只含这一章之前已经揭示的内容）；没有就不带。 */
+export function chapterSummaryMessages(title: string, body: string, background?: string): ChatMessage[] {
+  const known = background
+    ? `已知人物（从前面章节整理来的，只用来认人、对称呼；和本章正文不一致时以正文为准，本章没写到的不要抄进小结）：\n${background}\n\n`
+    : '';
   return [
     {
       role: 'system',
       content:
         '你是中文小说的摘要助手。请对给定章节输出"事实要点式"小结，要点式列出，逐条覆盖以下几类信息（若某类本章未涉及可跳过）：' +
         '1) 出场人物的身份，以及身世/来历线索——出身、师承、家世、过往经历等任何透露人物背景的细节，哪怕只是一句带过；' +
-        '2) 本章发生的关键事件及其先后顺序；' +
-        '3) 人物之间关系的建立或变化，例如结识、结怨、结盟、师徒、亲缘等；' +
+        '2) 人物之间关系的建立或变化，例如结识、结怨、结盟、师徒、亲缘等；' +
+        '3) 本章发生的关键事件及其先后顺序；' +
         '4) 重要设定、物品、地点——功法、法宝、门派、地名、规则等首次出现或获得新信息时须记录；' +
         '5) 看似次要但可能是伏笔的事实——反常的细节、未被解释的暗示、被一带而过但日后可能有用的信息，都要单独列出，不要因为"看似不重要"而省略。' +
-        '只陈述章节内已经写明、已经发生的事实，不加评论、不做价值判断、不猜测后文走向、不推断文中未写明的因果关系，全部内容控制在 450 字以内。',
+        '只陈述章节内已经写明、已经发生的事实，不加评论、不做价值判断、不猜测后文走向、不推断文中未写明的因果关系，全部内容控制在 450 字以内。' +
+        '下面几种不算事实，不要当成已经发生的事写进小结（确实要提，就写明它是什么，如「某某开玩笑说……」「某某设想……」）：' +
+        '戏称、玩笑话和气话；人物的内心话、猜测、打算；别人的设想或转述的传闻；乔装、冒充时用的假身份；' +
+        '主角凭前世记忆或「原著」知道、但本章还没有发生的事；作者的话（感言、求票、加更说明、章末附注）。' +
+        '人物关系尤其要小心：亲属、夫妻、师徒这类关系，只有本章原文明写了才记；称呼（哥哥、老师、大小姐、老婆）不等于关系。' +
+        '拿不准某个称呼指的是谁，就照原文的叫法写，不要自己换成某个人名，也不要推断他们是什么亲属。' +
+        '正文是空的或只有标题时，只输出「（本章没有正文）」，不要照标题编内容。',
     },
-    { role: 'user', content: `章节标题：${title}\n\n正文：\n${body}` },
+    { role: 'user', content: `${known}章节标题：${title}\n\n正文：\n${body}` },
   ];
 }
 
@@ -56,7 +72,20 @@ export interface EnsureSummariesParams {
    * counts as "present" and is left alone (only truly-missing chapters are (re)summarized).
    * Default true (existing full-scan/arc behavior).
    */
-  upgradeStale?: boolean;
+  upgradeStale?: boolean | 'prompt';
+  /**
+   * 默认 true。false = 只重做「已经有、但过时了」的小结，缺的不补
+   * （关了「自动整理已读章节」时重建图鉴用：不替用户补他没要的章）。
+   */
+  fillMissing?: boolean;
+  /** 第 idx 章用什么「已知人物」背景。不传 = 读这本书已存的图鉴（当前版本才用）。 */
+  background?: SummaryBackgroundFn;
+  /** 调用方已经一次读好的章小结（level 0，覆盖 [fromIdx..cutoff]）：给了就不再读库。 */
+  cached?: ReadonlyMap<number, SummaryRecord>;
+  /** 每存下一条章小结就报一次。 */
+  onSummary?: (record: SummaryRecord) => void;
+  /** 要不要顺带并弧小结。默认：从头扫（fromIdx === 0）才并。 */
+  arcs?: boolean;
 }
 
 interface Deps {
@@ -79,8 +108,16 @@ export async function runPool<T>(items: T[], concurrency: number, worker: (item:
 export async function ensureSummaries(deps: Deps, params: EnsureSummariesParams): Promise<void> {
   const { chat, fs, repo } = deps;
   const { book, chapters, cutoff, model, concurrency = 4, signal, onProgress } = params;
-  const { fromIdx = 0, upgradeStale = true } = params;
+  const { fromIdx = 0, upgradeStale = true, fillMissing = true } = params;
   if (cutoff < 0) return;
+
+  // true = 模型或提示词版本不一致都算过时；'prompt' = 只看提示词版本（换模型不重做）；false = 有就行。
+  const isStale = (s: SummaryRecord): boolean =>
+    upgradeStale === true
+      ? s.model !== model || s.promptVersion !== SUMMARY_PROMPT_VERSION
+      : upgradeStale === 'prompt'
+        ? s.promptVersion !== SUMMARY_PROMPT_VERSION
+        : false;
 
   const throwIfCancelled = () => {
     if (signal?.aborted) throw new AiError('cancelled', 'AI 已取消');
@@ -91,31 +128,41 @@ export async function ensureSummaries(deps: Deps, params: EnsureSummariesParams)
   // call per chapter — with hundreds/thousands of chapters, the old sequential
   // per-chapter await loop starved the JS thread and froze the app on-device.
   const scanUpto = Math.min(cutoff, chapters.length - 1);
-  const cachedByIdx = new Map<number, SummaryRecord>();
-  if (scanUpto >= fromIdx) {
-    const cachedList = await repo.listSummaries(book.id, 0, scanUpto);
-    for (const s of cachedList) cachedByIdx.set(s.idx, s);
+  let cachedByIdx: ReadonlyMap<number, SummaryRecord>;
+  if (params.cached) {
+    cachedByIdx = params.cached;
+  } else {
+    const fetched = new Map<number, SummaryRecord>();
+    if (scanUpto >= fromIdx) {
+      const cachedList = await repo.listSummaries(book.id, 0, scanUpto);
+      for (const s of cachedList) fetched.set(s.idx, s);
+    }
+    cachedByIdx = fetched;
   }
   const missing: number[] = [];
   for (let i = fromIdx; i <= cutoff && i < chapters.length; i++) {
     const cached = cachedByIdx.get(i) ?? null;
-    const isMissing = !cached || (upgradeStale && (cached.model !== model || cached.promptVersion !== SUMMARY_PROMPT_VERSION));
+    const isMissing = cached ? isStale(cached) : fillMissing;
     if (isMissing) missing.push(i);
   }
 
   const total = missing.length;
   let done = 0;
+  const background: SummaryBackgroundFn =
+    params.background ?? (total > 0 ? await storedSummaryBackground(repo, book.id) : () => undefined);
   await runPool(missing, concurrency, async (i) => {
     throwIfCancelled();
     const text = await readChapterText(fs, book.normalizedPath, chapters[i]); // i <= cutoff < cur → spoiler-safe
     const nl = text.indexOf('\n');
     const title = nl >= 0 ? text.slice(0, nl) : text;
     const body = nl >= 0 ? text.slice(nl + 1) : '';
-    const summary = await chat(chapterSummaryMessages(title, body), signal);
+    const summary = await chat(chapterSummaryMessages(title, body, background(i)), signal);
     throwIfCancelled();
-    await repo.putSummary({
+    const record: SummaryRecord = {
       bookId: book.id, level: 0, idx: i, model, promptVersion: SUMMARY_PROMPT_VERSION, summary, createdAt: Date.now(),
-    });
+    };
+    await repo.putSummary(record);
+    params.onSummary?.(record);
     done += 1;
     onProgress?.(done, total);
   });
@@ -123,7 +170,7 @@ export async function ensureSummaries(deps: Deps, params: EnsureSummariesParams)
   // 2) merge arc summaries for every COMPLETE arc (all its chapters <= cutoff).
   // Only when scanning from the start — a windowed (fromIdx > 0) auto-backfill
   // doesn't have the full chapter range in view, so it must not build arcs.
-  if (fromIdx === 0) {
+  if (params.arcs ?? fromIdx === 0) {
     const lastCompleteArc = Math.floor((cutoff + 1) / ARC_SIZE) - 1;
     // Same bulk-fetch-before-loop fix as phase 1 above: on a first-ever run
     // (no arc summaries yet) the old code did one getSummary() per arc PLUS
@@ -147,7 +194,7 @@ export async function ensureSummaries(deps: Deps, params: EnsureSummariesParams)
       // upgradeStale=false（全量按需保底路径）：任何已有弧小结都视为可用、不因
       // model/promptVersion 变化重合并——否则版本 bump 后深读用户首次问书会触发
       // cutoff/ARC_SIZE 次弧重合并（一次性但可观），与「版本容忍迁移」承诺相悖。
-      if (existing && (!upgradeStale || (existing.model === model && existing.promptVersion === SUMMARY_PROMPT_VERSION))) continue;
+      if (existing ? !isStale(existing) : !fillMissing) continue;
       const parts: string[] = [];
       for (let c = arc * ARC_SIZE; c < (arc + 1) * ARC_SIZE; c++) {
         const s = chapterSummaryByIdx.get(c);

@@ -44,11 +44,25 @@ export interface Term {
   glossHash?: string;
 }
 
+/**
+ * 关系的固定词表（v3 起抽取只收这些；旧图鉴里的 kind 是自由文本，展示代码两种都要认）。
+ * 「不和」是轻于「敌对」的一档：有过节、口角、吃醋、互相看不顺眼，但没到要害对方。
+ */
+export const RELATION_KINDS: readonly string[] = [
+  '亲属', '夫妻', '恋人', '师徒', '主仆', '上下级', '同门', '同伴', '朋友', '盟友', '不和', '敌对', '竞争', '交易',
+];
+
+/** 图鉴抽取提示词的版本。改了抽取 / 合并的规矩就升，界面据此提示「重建图鉴」。 */
+export const CODEX_PROMPT_VERSION = 'v3';
+
 export interface Relation {
   /** 存 canonical name（Character.name）。 */
   from: string;
   to: string;
+  /** v3 起是 RELATION_KINDS 里的一个词；旧数据是自由文本（可能带括注）。 */
   kind: string;
+  /** 一句说明（如「父子」「表面师徒，暗中利用」）。旧数据没有。 */
+  note?: string;
   idx: number;
 }
 
@@ -56,6 +70,11 @@ export interface Codex {
   characters: Character[];
   terms: Term[];
   relations: Relation[];
+  /**
+   * 抽取时没整理全的章（输出被截断、或返回的不是合法 JSON，重试后仍然如此）。
+   * 只给界面提示用；合并、润色都不看它。旧数据没有。
+   */
+  missedIdx?: number[];
 }
 
 export const EMPTY_CODEX: Codex = { characters: [], terms: [], relations: [] };
@@ -102,5 +121,6 @@ export function codexForCutoff(codex: Codex, cutoff: number): Codex {
     (r) => r.idx <= cutoff && visibleNames.has(r.from) && visibleNames.has(r.to),
   );
 
-  return { characters, terms, relations };
+  const missedIdx = (codex.missedIdx ?? []).filter((i) => i <= cutoff);
+  return missedIdx.length ? { characters, terms, relations, missedIdx } : { characters, terms, relations };
 }

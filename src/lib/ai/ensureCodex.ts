@@ -8,19 +8,32 @@
  *    所以一口气跑完的结果、并发数、每块看到的名册都没变；
  *  - 批内每当「从头数起连续做完的块」变多，就把这几块先合进去存一份。中途停下、出错、
  *    App 被系统收走，最多重做 1 块（15 章），不再是整批 75 章。
+ *
+ * v3（2026-12-30，审计第一轮）：
+ *  - 章小结不再一口气先做完，改成「每批（75 章）先把这批的小结备好，再抽取」。这样重做小结时
+ *    能带上前面几批刚整理出来的人物背景（summaryBackground），治「只看一章猜亲属」。
+ *  - 图鉴是新建 / 重建 / 已经是当前版本时（strict），喂进去的小结必须是当前提示词版本，
+ *    旧版本的先重做（只看提示词版本，换模型不重做）。判断看的是存档状态而不是 forceRebuild，
+ *    所以重建到一半停下、出错重试、回前台续跑，后面的章照样会重做小结。
+ *    旧版本图鉴还没重建时不变：旧小结照用，只增量扩展（版本容忍）。
+ *  - 抽取没整理全的章记在 Codex.missedIdx 里，跟着图鉴一起存。
  */
 
 import type { FileGateway } from '../import/importBook';
-import type { BookRecord, BookRepository, ChapterRecord } from '../import/repository';
+import type { BookRecord, BookRepository, ChapterRecord, SummaryRecord } from '../import/repository';
 import { AiError, type ChatMessage, type ChatResult } from './client';
-import { EMPTY_CODEX, type Codex } from './codex';
+import { CODEX_PROMPT_VERSION, EMPTY_CODEX, type Codex } from './codex';
 import { extractCodex, type CodexBlock, type CodexBlockResult, type RosterEntry } from './codexExtract';
 import { isCharacterDirty, isTermDirty, polishCodex, type PolishChatFn } from './codexPolish';
 import { mergeCodex } from './codexMerge';
 import { ensureSummaries, type SummarizeFn } from './summarize';
+import { summaryBackground } from './summaryBackground';
 
-export const CODEX_PROMPT_VERSION = 'v2';
+export { CODEX_PROMPT_VERSION };
+// 待实测：放宽输出上限后一块里的条目都记在块尾（最多晚 14 章），Opus 复审建议降到 8 左右。
 const BLOCK_SIZE = 15;
+/** 进度条里「备好小结」占的份量（它最花时间）；剩下的是抽取。 */
+const SUMMARY_WEIGHT = 0.8;
 const CHECKPOINT_EVERY_BLOCKS = 5;
 
 type CodexChatFn = (messages: ChatMessage[], signal?: AbortSignal) => Promise<ChatResult>;
@@ -28,7 +41,7 @@ type CodexChatFn = (messages: ChatMessage[], signal?: AbortSignal) => Promise<Ch
 export interface EnsureCodexDeps {
   chat: CodexChatFn;
   polishChat: PolishChatFn;
-  /** 用于 autoOn 路径下的章摘要保底（复用 ensureSummaries）。 */
+  /** 章小结：autoOn 时补缺；图鉴是当前版本 / 重建时，旧版本的小结也用它重做（复用 ensureSummaries）。 */
   summarizeChat: SummarizeFn;
   fs: FileGateway;
   repo: BookRepository;
@@ -46,8 +59,9 @@ export interface EnsureCodexParams {
   /**
    * phase：summarize = 先补章节梗概（仅 autoOn）；extract = 抽取人物/设定；polish = 润色简介。
    * chapters：按章数的进度，从已经存好的位置数起（不是从 0）；total = 已读章数。润色阶段没有。
+   * 小结和抽取是一批一批交替做的，done 在两个阶段之间会来回；ratio 是给进度条用的总进度（只增不减）。
    */
-  onProgress?: (done: number, total: number, phase?: CodexPhase, chapters?: { done: number; total: number }) => void;
+  onProgress?: (done: number, total: number, phase?: CodexPhase, chapters?: { done: number; total: number; ratio?: number }) => void;
   /** 每次图鉴落库之后调（coveredUptoIdx = 这次存到了哪一章）。 */
   onCheckpoint?: (coveredUptoIdx: number) => void;
 }
@@ -93,6 +107,10 @@ async function isCoverageComplete(repo: BookRepository, bookId: string, cutoff: 
   return cached.length === cutoff + 1;
 }
 
+function plain(c: Codex): Codex {
+  return { characters: c.characters, terms: c.terms, relations: c.relations };
+}
+
 export async function ensureCodex(deps: EnsureCodexDeps, params: EnsureCodexParams): Promise<EnsureCodexResult> {
   const { book, chapters, cutoff, model, autoOn, forceRebuild = false, signal, onProgress } = params;
   if (cutoff < 0) return { codex: EMPTY_CODEX, coveredUptoIdx: -1, complete: true, versionMismatch: false };
@@ -104,8 +122,18 @@ export async function ensureCodex(deps: EnsureCodexDeps, params: EnsureCodexPara
 
     const existingRecord = forceRebuild ? null : await deps.repo.getCodex(book.id);
     const versionMismatch = !!existingRecord && (existingRecord.model !== model || existingRecord.promptVersion !== CODEX_PROMPT_VERSION);
-    let codex: Codex = existingRecord ? (JSON.parse(existingRecord.json) as Codex) : EMPTY_CODEX;
+    // 新建 / 重建 / 已经是当前版本的图鉴：喂进去的小结必须是当前提示词版本。
+    const strict = !existingRecord || existingRecord.promptVersion === CODEX_PROMPT_VERSION;
+    const loaded: Codex = existingRecord ? (JSON.parse(existingRecord.json) as Codex) : EMPTY_CODEX;
+    let codex: Codex = plain(loaded);
     let coveredUptoIdx = existingRecord?.coveredUptoIdx ?? -1;
+
+    // 没整理全的章：合并、润色都不带它，存档 / 返回时再挂回去。
+    const missed = new Set<number>(loaded.missedIdx ?? []);
+    const withMissed = (c: Codex, extra: number[] = []): Codex => {
+      const all = [...new Set([...missed, ...extra])].sort((a, b) => a - b);
+      return all.length ? { ...plain(c), missedIdx: all } : plain(c);
+    };
 
     const put = async (snapshot: Codex, uptoIdx: number) => {
       await deps.repo.putCodex({
@@ -120,35 +148,38 @@ export async function ensureCodex(deps: EnsureCodexDeps, params: EnsureCodexPara
     };
     const persist = async (uptoIdx: number) => {
       coveredUptoIdx = uptoIdx;
-      await put(codex, uptoIdx);
+      await put(withMissed(codex), uptoIdx);
     };
     const totalChapters = cutoff + 1;
 
-    // Bulk-fetch summary text ONCE into an idx→text map, instead of re-fetching
-    // each chapter individually inside the checkpoint loop below (that was up
-    // to CHECKPOINT_EVERY_BLOCKS*BLOCK_SIZE separate native-bridge round-trips
-    // per checkpoint iteration — the real-device freeze). Both autoOn branches
-    // share this map: the else-branch's existing listSummaries() call already
-    // covers the full [0..cutoff] range needed, so it doubles as the source of
-    // both the coverage-gap scan and the checkpoint loop's summary lookups.
-    const summaryTextByIdx = new Map<number, string>();
-    let availableIdx: number[];
-    if (autoOn) {
-      await ensureSummaries(
-        { chat: deps.summarizeChat, fs: deps.fs, repo: deps.repo },
-        { book, chapters, cutoff, model, signal, upgradeStale: false, onProgress: (d, t) => onProgress?.(d, t, 'summarize', { done: Math.max(0, totalChapters - t + d), total: totalChapters }) },
-      );
-      availableIdx = [];
-      for (let i = coveredUptoIdx + 1; i <= cutoff; i++) availableIdx.push(i);
-    } else {
-      const cached = await deps.repo.listSummaries(book.id, 0, cutoff);
-      for (const s of cached) summaryTextByIdx.set(s.idx, s.summary);
-      availableIdx = [];
-      for (let i = coveredUptoIdx + 1; i <= cutoff; i++) {
-        if (!summaryTextByIdx.has(i)) break; // 遇到第一个缺口就停：coveredUptoIdx 绝不跳过未覆盖的章节
-        availableIdx.push(i);
-      }
+    // Bulk-fetch the chapter summaries ONCE into an idx→record map, instead of
+    // re-fetching per chapter / per batch inside the loop below (each fetch is a
+    // native-bridge round-trip — the real-device freeze). ensureSummaries gets
+    // this map handed in (`cached`) and reports back what it writes (`onSummary`).
+    const summaryByIdx = new Map<number, SummaryRecord>();
+    for (const s of await deps.repo.listSummaries(book.id, 0, cutoff)) summaryByIdx.set(s.idx, s);
+    const summarizeDeps = { chat: deps.summarizeChat, fs: deps.fs, repo: deps.repo };
+    const summaryMode = strict ? ('prompt' as const) : false;
+
+    const availableIdx: number[] = [];
+    for (let i = coveredUptoIdx + 1; i <= cutoff; i++) {
+      // autoOff：遇到第一个缺口就停——coveredUptoIdx 绝不跳过未覆盖的章节。（有、但版本旧的不算缺口，下面会重做。）
+      if (!autoOn && !summaryByIdx.has(i)) break;
+      availableIdx.push(i);
     }
+
+    // 收尾的一次全范围检查：autoOn 时补上 [0..cutoff] 里漏掉的章小结、并好弧小结（和以前开头那次一样）；
+    // strict 时把提示词版本旧的弧小结重并（章小结刚重做过，弧还是旧的）。autoOff 只管图鉴覆盖到的范围，
+    // 不替用户重做图鉴用不上的章。
+    const settleSummaries = async () => {
+      if (!autoOn && !strict) return;
+      const upto = autoOn ? cutoff : coveredUptoIdx;
+      if (upto < 0) return;
+      await ensureSummaries(summarizeDeps, {
+        book, chapters, cutoff: upto, model, signal, upgradeStale: summaryMode, fillMissing: autoOn,
+        onProgress: (d, t) => onProgress?.(d, t, 'summarize', { done: Math.max(0, upto + 1 - t + d), total: totalChapters }),
+      });
+    };
 
     // 只在追上 cutoff（没有更多章节可抽）时跑一次润色——不在每个中间 checkpoint
     // 触发。这一个闭包同时覆盖两个退出点："没有新章节可抽"的早退分支，以及主
@@ -158,40 +189,64 @@ export async function ensureCodex(deps: EnsureCodexDeps, params: EnsureCodexPara
     const runPolishIfDirty = async () => {
       if (codex.characters.some(isCharacterDirty) || codex.terms.some(isTermDirty)) {
         throwIfCancelled();
-        codex = await polishCodex(
+        codex = plain(await polishCodex(
           { chat: deps.polishChat },
           { codex, signal, onProgress: (d: number, t: number) => onProgress?.(d, t, 'polish') },
-        );
+        ));
         throwIfCancelled();
         await persist(coveredUptoIdx); // coveredUptoIdx 保持不变——润色不改变"覆盖到哪一章"这个语义
       }
     };
 
-    if (availableIdx.length === 0) {
+    const finish = async (): Promise<EnsureCodexResult> => {
+      await settleSummaries();
       await runPolishIfDirty();
       const complete = autoOn ? true : await isCoverageComplete(deps.repo, book.id, cutoff);
-      return { codex, coveredUptoIdx, complete, versionMismatch };
-    }
+      return { codex: withMissed(codex), coveredUptoIdx, complete, versionMismatch };
+    };
 
-    // autoOn's ensureSummaries() call above guarantees availableIdx's summaries
-    // now exist in the DB but summaryTextByIdx wasn't populated yet for that
-    // branch (the else-branch already populated it above) — fetch once now.
-    if (autoOn) {
-      const fetched = await deps.repo.listSummaries(book.id, 0, cutoff);
-      for (const s of fetched) summaryTextByIdx.set(s.idx, s.summary);
-    }
+    if (availableIdx.length === 0) return finish();
 
     const blocks = chunk(availableIdx, BLOCK_SIZE);
     let doneBlocks = 0;
     // 按章数的进度：从已经存好的位置数起，做完一块加一块的章数。
     let doneChapters = coveredUptoIdx + 1;
-    const chapterProgress = () => ({ done: Math.min(doneChapters, totalChapters), total: totalChapters });
+    // 小结备到了第几章（章数）。小结和抽取交替做，进度条用两者加权，只增不减。
+    let summarizedChapters = coveredUptoIdx + 1;
+    const ratioNow = () =>
+      Math.min(1, (SUMMARY_WEIGHT * Math.min(summarizedChapters, totalChapters) + (1 - SUMMARY_WEIGHT) * Math.min(doneChapters, totalChapters)) / totalChapters);
+    const chapterProgress = () => ({ done: Math.min(doneChapters, totalChapters), total: totalChapters, ratio: ratioNow() });
 
     for (let bi = 0; bi < blocks.length; bi += CHECKPOINT_EVERY_BLOCKS) {
       throwIfCancelled();
       const batch = blocks.slice(bi, bi + CHECKPOINT_EVERY_BLOCKS);
+      const batchIdx = batch.flat();
+      const from = batchIdx[0];
+      const to = batchIdx[batchIdx.length - 1];
+
+      // 先把这一批的小结备好：autoOn 补缺；strict 把旧版本的重做，并带上前面几批整理出来的人物背景
+      //（图鉴此刻只覆盖到 from 之前，背景里不会有这批及以后的内容）。
+      if (autoOn || strict) {
+        const background = strict ? summaryBackground(codex, from) : undefined;
+        await ensureSummaries(summarizeDeps, {
+          book, chapters, cutoff: to, fromIdx: from, model, signal,
+          upgradeStale: summaryMode,
+          fillMissing: autoOn,
+          arcs: false,
+          background: () => background,
+          cached: summaryByIdx,
+          onSummary: (r) => summaryByIdx.set(r.idx, r),
+          onProgress: (d, t) => {
+            summarizedChapters = Math.max(summarizedChapters, to + 1 - t + d);
+            onProgress?.(d, t, 'summarize', { done: Math.min(summarizedChapters, totalChapters), total: totalChapters, ratio: ratioNow() });
+          },
+        });
+      }
+      summarizedChapters = Math.max(summarizedChapters, to + 1);
+      throwIfCancelled();
+
       const codexBlocks: CodexBlock[] = batch.map((idxs) => ({
-        items: idxs.map((idx) => ({ idx, summary: summaryTextByIdx.get(idx) ?? '' })),
+        items: idxs.map((idx) => ({ idx, summary: summaryByIdx.get(idx)?.summary ?? '' })),
       }));
 
       // 批内提前存：3 路并发，块不一定按顺序做完，只有「从头数起连续做完」的那几块才能算数
@@ -208,7 +263,8 @@ export async function ensureCodex(deps: EnsureCodexDeps, params: EnsureCodexPara
         while (n < batch.length && got[n]) n += 1;
         if (n === savedPrefix || n === batch.length) return; // 整批做完由下面统一存
         savedPrefix = n;
-        const snapshot = mergeCodex(base, got.slice(0, n) as CodexBlockResult[]);
+        const prefix = got.slice(0, n) as CodexBlockResult[];
+        const snapshot = withMissed(mergeCodex(base, prefix), prefix.flatMap((r) => r.missedIdx ?? []));
         const upto = Math.max(coveredUptoIdx, ...batch[n - 1]);
         // 提前存失败不要紧：整批做完那次还会存，真有问题在那里报。
         saveChain = saveChain.then(() => put(snapshot, upto)).catch(() => undefined);
@@ -238,17 +294,15 @@ export async function ensureCodex(deps: EnsureCodexDeps, params: EnsureCodexPara
       }
       open = false;
       await saveChain;
-      codex = mergeCodex(codex, results);
+      codex = plain(mergeCodex(codex, results));
+      for (const r of results) for (const i of r.missedIdx ?? []) missed.add(i);
       doneBlocks += batch.length;
       onProgress?.(doneBlocks, blocks.length, 'extract', chapterProgress());
 
       // 这一批已经全部做完：先存再看要不要停，别把做好的丢掉。
-      await persist(Math.max(coveredUptoIdx, ...batch.flat()));
+      await persist(Math.max(coveredUptoIdx, ...batchIdx));
     }
 
-    await runPolishIfDirty();
-
-    const complete = autoOn ? true : await isCoverageComplete(deps.repo, book.id, cutoff);
-    return { codex, coveredUptoIdx, complete, versionMismatch };
+    return finish();
   });
 }

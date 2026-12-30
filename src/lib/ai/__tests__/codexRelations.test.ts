@@ -1,5 +1,5 @@
 import type { Character, Relation } from '../codex';
-import { buildGroupedRoster, egoNetwork, isTreeKind, neighborRelations, primaryGroup, UNGROUPED } from '../codexRelations';
+import { baseKind, buildGroupedRoster, egoNetwork, isTreeKind, neighborRelations, primaryGroup, relationLabel, relationShortLabel, UNGROUPED } from '../codexRelations';
 
 function char(over: Partial<Character>): Character {
   return { name: 'X', aliases: [], identity: [], groups: [], firstChapterIdx: 0, ...over };
@@ -206,8 +206,8 @@ describe('neighborRelations', () => {
       { from: 'B', to: 'C', kind: '无关', idx: 1 },
     ];
     expect(neighborRelations('A', characters, relations)).toEqual([
-      { name: 'B', kinds: ['师徒', '仇敌'] },
-      { name: 'C', kinds: ['结盟'] },
+      { name: 'B', kinds: ['师徒', '仇敌'], shortKinds: ['师徒', '仇敌'] },
+      { name: 'C', kinds: ['结盟'], shortKinds: ['结盟'] },
     ]);
   });
 });
@@ -236,5 +236,61 @@ describe('buildGroupedRoster — ordering', () => {
     ];
     const a = buildGroupedRoster(characters, relations).flatMap((s) => s.nodes).find((n) => n.name === 'A')!;
     expect(a.chips).toHaveLength(1);
+  });
+});
+
+// v3 词表：kind 是词表里的一个词，说明在 note；旧数据 / 模型把说明写进 kind 时带括注。
+describe('v3 关系词表接到界面', () => {
+  it('带括注的 kind 也能归类；「亲属」算树类', () => {
+    expect(baseKind('师徒（记名弟子）')).toBe('师徒');
+    expect(baseKind('亲属(父子)')).toBe('亲属');
+    expect(isTreeKind('师徒（记名弟子）')).toBe(true);
+    expect(isTreeKind('亲属（父子）')).toBe(true);
+    expect(isTreeKind('亲属')).toBe(true);
+    expect(isTreeKind('主仆')).toBe(true);
+    expect(isTreeKind('不和')).toBe(false);
+    expect(isTreeKind('敌对（要害对方）')).toBe(false);
+  });
+
+  it('relationLabel / relationShortLabel：有说明带说明，旧数据没有说明照常', () => {
+    expect(relationLabel({ kind: '亲属', note: '父子' })).toBe('亲属（父子）');
+    expect(relationLabel({ kind: '师徒' })).toBe('师徒');
+    expect(relationLabel({ kind: '朋友', note: '朋友' })).toBe('朋友');
+    expect(relationShortLabel({ kind: '亲属', note: '父子' })).toBe('父子');
+    expect(relationShortLabel({ kind: '师徒', note: '表面师徒，暗中利用' })).toBe('师徒');
+    expect(relationShortLabel({ kind: '师徒（记名弟子）' })).toBe('师徒');
+    expect(relationShortLabel({ kind: '仇敌' })).toBe('仇敌');
+  });
+
+  it('家谱树：亲属（长→幼）挂成上下级，括注不同的同一对只算一条树边；别的关系进标签并带说明', () => {
+    const characters = [
+      char({ name: '保罗', groups: [{ name: '格雷拉特家', idx: 1 }] }),
+      char({ name: '鲁迪乌斯', groups: [{ name: '格雷拉特家', idx: 1 }] }),
+      char({ name: '艾莉丝', groups: [{ name: '格雷拉特家', idx: 1 }] }),
+    ];
+    const relations: Relation[] = [
+      { from: '保罗', to: '鲁迪乌斯', kind: '亲属', note: '父子', idx: 1 },
+      { from: '鲁迪乌斯', to: '保罗', kind: '亲属（父子）', idx: 9 }, // 旧写法 + 反向：不该再多一条
+      { from: '鲁迪乌斯', to: '艾莉丝', kind: '不和', note: '挨过她的拳头', idx: 3 },
+    ];
+    const [section] = buildGroupedRoster(characters, relations);
+    const node = (name: string) => section.nodes.find((n) => n.name === name)!;
+    expect(node('保罗').depth).toBe(0);
+    expect(node('鲁迪乌斯').depth).toBe(1);
+    expect(node('鲁迪乌斯').chips).toEqual([{ otherName: '艾莉丝', kind: '不和（挨过她的拳头）' }]);
+    expect(node('保罗').chips).toEqual([]);
+  });
+
+  it('人物卡：列表用带说明的写法，关系图连线用短写法', () => {
+    const characters = [char({ name: 'A' }), char({ name: 'B' })];
+    const relations: Relation[] = [
+      { from: 'A', to: 'B', kind: '亲属', note: '父子', idx: 1 },
+      { from: 'A', to: 'B', kind: '师徒', note: '也教他剑术', idx: 2 },
+    ];
+    expect(neighborRelations('A', characters, relations)).toEqual([
+      { name: 'B', kinds: ['亲属（父子）', '师徒（也教他剑术）'], shortKinds: ['父子', '师徒'] },
+    ]);
+    const { edges } = egoNetwork('A', characters, relations, { width: 300, height: 300 });
+    expect(edges[0].kinds).toEqual(['父子', '师徒']);
   });
 });

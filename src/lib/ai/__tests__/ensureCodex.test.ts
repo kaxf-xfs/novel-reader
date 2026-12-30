@@ -3,6 +3,7 @@ import { InMemoryBookRepository } from '../../import/repository';
 import { codexForCutoff } from '../codex';
 import { AiError, type ChatMessage, type ChatResult } from '../client';
 import { CODEX_PROMPT_VERSION, ensureCodex, __resetCodexLocks } from '../ensureCodex';
+import { SUMMARY_PROMPT_VERSION } from '../summarize';
 
 function fakeCodexChat(): jest.Mock<Promise<ChatResult>, [ChatMessage[], AbortSignal?]> {
   return jest.fn(async (_messages: ChatMessage[], _signal?: AbortSignal) => ({
@@ -44,8 +45,8 @@ describe('ensureCodex', () => {
 
   it('autoOn=false: stops at the first summary gap (contiguous frontier only), complete=false when cutoff has a missing summary', async () => {
     const { repo, fs, book, chapters } = await setup(10);
-    await repo.putSummary({ bookId: 'b1', level: 0, idx: 0, model: 'm', promptVersion: 'v2', summary: 's0', createdAt: 1 });
-    await repo.putSummary({ bookId: 'b1', level: 0, idx: 2, model: 'm', promptVersion: 'v2', summary: 's2', createdAt: 1 });
+    await repo.putSummary({ bookId: 'b1', level: 0, idx: 0, model: 'm', promptVersion: SUMMARY_PROMPT_VERSION, summary: 's0', createdAt: 1 });
+    await repo.putSummary({ bookId: 'b1', level: 0, idx: 2, model: 'm', promptVersion: SUMMARY_PROMPT_VERSION, summary: 's2', createdAt: 1 });
     // idx 1,3..9 缺失（cutoff=9）
     const summarizeChat = jest.fn(async () => 'S');
     const chat = fakeCodexChat();
@@ -62,8 +63,8 @@ describe('ensureCodex', () => {
 
   it('regression: a later-filled gap is picked up (no permanent stranding) once the call is repeated', async () => {
     const { repo, fs, book, chapters } = await setup(10);
-    await repo.putSummary({ bookId: 'b1', level: 0, idx: 0, model: 'm', promptVersion: 'v2', summary: 's0', createdAt: 1 });
-    await repo.putSummary({ bookId: 'b1', level: 0, idx: 2, model: 'm', promptVersion: 'v2', summary: 's2', createdAt: 1 });
+    await repo.putSummary({ bookId: 'b1', level: 0, idx: 0, model: 'm', promptVersion: SUMMARY_PROMPT_VERSION, summary: 's0', createdAt: 1 });
+    await repo.putSummary({ bookId: 'b1', level: 0, idx: 2, model: 'm', promptVersion: SUMMARY_PROMPT_VERSION, summary: 's2', createdAt: 1 });
     // idx 1 缺失（cutoff=9），其余 3..9 也缺失
     const summarizeChat = jest.fn(async () => 'S');
     let callCount = 0;
@@ -83,7 +84,7 @@ describe('ensureCodex', () => {
     const firstCallCount = callCount;
 
     // 缺口被补上：idx 1 的摘要现在也缓存好了。
-    await repo.putSummary({ bookId: 'b1', level: 0, idx: 1, model: 'm', promptVersion: 'v2', summary: 's1', createdAt: 1 });
+    await repo.putSummary({ bookId: 'b1', level: 0, idx: 1, model: 'm', promptVersion: SUMMARY_PROMPT_VERSION, summary: 's1', createdAt: 1 });
 
     const second = await ensureCodex(
       { chat, summarizeChat, polishChat: defaultPolishChat(), fs, repo },
@@ -105,7 +106,7 @@ describe('ensureCodex', () => {
       updatedAt: 1,
     });
     for (let i = 5; i <= 9; i++) {
-      await repo.putSummary({ bookId: 'b1', level: 0, idx: i, model: 'm', promptVersion: 'v2', summary: `s${i}`, createdAt: 1 });
+      await repo.putSummary({ bookId: 'b1', level: 0, idx: i, model: 'm', promptVersion: SUMMARY_PROMPT_VERSION, summary: `s${i}`, createdAt: 1 });
     }
     const summarizeChat = jest.fn(async () => 'S');
     const chat = fakeCodexChat(); // 会产出「主角」
@@ -126,7 +127,7 @@ describe('ensureCodex', () => {
       updatedAt: 1,
     });
     for (let i = 0; i <= 4; i++) {
-      await repo.putSummary({ bookId: 'b1', level: 0, idx: i, model: 'm', promptVersion: 'v2', summary: `s${i}`, createdAt: 1 });
+      await repo.putSummary({ bookId: 'b1', level: 0, idx: i, model: 'm', promptVersion: SUMMARY_PROMPT_VERSION, summary: `s${i}`, createdAt: 1 });
     }
     const summarizeChat = jest.fn(async () => 'S');
     const chat = fakeCodexChat();
@@ -181,7 +182,7 @@ describe('ensureCodex', () => {
     const CHAPTER_COUNT = 200; // 200 / 15 per block = 14 blocks / 5 per checkpoint → multiple checkpoints
     const { repo, fs, book, chapters } = await setup(CHAPTER_COUNT);
     for (let i = 0; i < CHAPTER_COUNT; i++) {
-      await repo.putSummary({ bookId: 'b1', level: 0, idx: i, model: 'm', promptVersion: 'v2', summary: `s${i}`, createdAt: 1 });
+      await repo.putSummary({ bookId: 'b1', level: 0, idx: i, model: 'm', promptVersion: SUMMARY_PROMPT_VERSION, summary: `s${i}`, createdAt: 1 });
     }
     const getSummarySpy = jest.spyOn(repo, 'getSummary');
     const summarizeChat = jest.fn(async () => 'S');
@@ -264,8 +265,8 @@ describe('ensureCodex — polish integration', () => {
     expect(res.coveredUptoIdx).toBe(9); // 和没有润色时的行为一致，润色不推高也不压低覆盖进度
   });
 
-  it('CODEX_PROMPT_VERSION is v2', () => {
-    expect(CODEX_PROMPT_VERSION).toBe('v2');
+  it('CODEX_PROMPT_VERSION is v3', () => {
+    expect(CODEX_PROMPT_VERSION).toBe('v3');
   });
 
   it('version-mismatch (v1 -> v2) does not wipe existing bio-less codex; catch-up polish still runs and adds bio without a forceRebuild', async () => {
@@ -279,7 +280,7 @@ describe('ensureCodex — polish integration', () => {
       updatedAt: 1,
     });
     for (let i = 0; i <= 9; i++) {
-      await repo.putSummary({ bookId: 'b1', level: 0, idx: i, model: 'm', promptVersion: 'v2', summary: `s${i}`, createdAt: 1 });
+      await repo.putSummary({ bookId: 'b1', level: 0, idx: i, model: 'm', promptVersion: SUMMARY_PROMPT_VERSION, summary: `s${i}`, createdAt: 1 });
     }
     const summarizeChat = jest.fn(async () => 'S');
     const chat = jest.fn(async (): Promise<ChatResult> => ({ content: JSON.stringify({ characters: [], terms: [], relations: [] }), finishReason: 'stop' }));
@@ -432,7 +433,7 @@ describe('ensureCodex — 批内提前存（最多重做 15 章）', () => {
   async function seeded(count: number) {
     const s = await setup(count);
     for (let i = 0; i < count; i++) {
-      await s.repo.putSummary({ bookId: 'b1', level: 0, idx: i, model: 'm', promptVersion: 'v2', summary: `摘要#${i}#`, createdAt: 1 });
+      await s.repo.putSummary({ bookId: 'b1', level: 0, idx: i, model: 'm', promptVersion: SUMMARY_PROMPT_VERSION, summary: `摘要#${i}#`, createdAt: 1 });
     }
     return s;
   }
@@ -526,8 +527,8 @@ describe('ensureCodex — 批内提前存（最多重做 15 章）', () => {
         onCheckpoint: (upto) => checkpoints.push(upto),
       },
     );
-    expect(seen[0]).toEqual({ done: 45, total: 75 }); // 已存 30 章 + 刚做完的一块 15 章
-    expect(seen[seen.length - 1]).toEqual({ done: 75, total: 75 });
+    expect(seen[0]).toMatchObject({ done: 45, total: 75 }); // 已存 30 章 + 刚做完的一块 15 章
+    expect(seen[seen.length - 1]).toEqual({ done: 75, total: 75, ratio: 1 });
     expect(seen.every((s, i) => i === 0 || s.done >= seen[i - 1].done)).toBe(true);
     expect(checkpoints[checkpoints.length - 1]).toBe(74);
   });
@@ -535,7 +536,7 @@ describe('ensureCodex — 批内提前存（最多重做 15 章）', () => {
   it('autoOn：梳理章节的进度也从已有摘要数起', async () => {
     const { repo, fs, book, chapters } = await setup(10);
     for (let i = 0; i < 6; i++) {
-      await repo.putSummary({ bookId: 'b1', level: 0, idx: i, model: 'm', promptVersion: 'v2', summary: `s${i}`, createdAt: 1 });
+      await repo.putSummary({ bookId: 'b1', level: 0, idx: i, model: 'm', promptVersion: SUMMARY_PROMPT_VERSION, summary: `s${i}`, createdAt: 1 });
     }
     const seen: { done: number; total: number }[] = [];
     await ensureCodex(
@@ -547,7 +548,182 @@ describe('ensureCodex — 批内提前存（最多重做 15 章）', () => {
         },
       },
     );
-    expect(seen[0]).toEqual({ done: 7, total: 10 });
-    expect(seen[seen.length - 1]).toEqual({ done: 10, total: 10 });
+    expect(seen[0]).toMatchObject({ done: 7, total: 10 });
+    expect(seen[seen.length - 1]).toMatchObject({ done: 10, total: 10 });
+  });
+});
+
+// v3（审计第一轮）：小结和抽取一批一批交替做；图鉴是新建 / 重建 / 当前版本时旧版本小结要重做。
+describe('ensureCodex — v3 小结重做、人物背景、漏章', () => {
+  const chapterOf = (messages: ChatMessage[]): number => Number(/章节标题：第(\d+)章/.exec(messages[1].content)?.[1] ?? 0) - 1;
+  async function seededOld(count: number) {
+    const s = await setup(count);
+    for (let i = 0; i < count; i++) {
+      await s.repo.putSummary({ bookId: 'b1', level: 0, idx: i, model: 'm', promptVersion: 'v2', summary: `旧${i}`, createdAt: 1 });
+    }
+    return s;
+  }
+  const kinChat = () =>
+    jest.fn(async (_m: ChatMessage[], _s?: AbortSignal): Promise<ChatResult> => ({
+      content: JSON.stringify({
+        characters: [{ name: '保罗', identity: ['剑士'] }, { name: '鲁迪乌斯', identity: ['保罗之子'] }],
+        terms: [],
+        relations: [{ from: '保罗', to: '鲁迪乌斯', kind: '亲属', note: '父子' }],
+      }),
+      finishReason: 'stop',
+    }));
+
+  it.each([true, false])('重建（autoOn=%s）：旧版本小结全部重做，抽取用的是新小结', async (autoOn) => {
+    const { repo, fs, book, chapters } = await seededOld(20);
+    await repo.putCodex({ bookId: 'b1', coveredUptoIdx: 19, model: 'm', promptVersion: 'v2', json: JSON.stringify({ characters: [], terms: [], relations: [] }), updatedAt: 1 });
+    const summarizeChat = jest.fn(async (_m: ChatMessage[]) => '新小结');
+    const chat = kinChat();
+    const res = await ensureCodex(
+      { chat, summarizeChat, polishChat: defaultPolishChat(), fs, repo },
+      { book, chapters, cutoff: 19, model: 'm', autoOn, forceRebuild: true },
+    );
+    expect(summarizeChat).toHaveBeenCalledTimes(20);
+    expect((await repo.listSummaries('b1', 0, 19)).every((s) => s.promptVersion === SUMMARY_PROMPT_VERSION)).toBe(true);
+    expect(chat.mock.calls[0][0][1].content).toContain('新小结');
+    expect(chat.mock.calls[0][0][1].content).not.toContain('旧0');
+    expect(res.coveredUptoIdx).toBe(19);
+    expect(res.codex.relations).toEqual([{ from: '保罗', to: '鲁迪乌斯', kind: '亲属', note: '父子', idx: 14 }]); // note 过了合并还在
+  });
+
+  it('autoOn=false 重建：只重做已有的旧小结，缺的不替用户补，仍然停在第一个缺口', async () => {
+    const { repo, fs, book, chapters } = await setup(10);
+    for (const i of [0, 1, 2, 4]) {
+      await repo.putSummary({ bookId: 'b1', level: 0, idx: i, model: 'm', promptVersion: 'v2', summary: `旧${i}`, createdAt: 1 });
+    }
+    const summarized: number[] = [];
+    const summarizeChat = jest.fn(async (m: ChatMessage[]) => {
+      summarized.push(chapterOf(m));
+      return '新';
+    });
+    const res = await ensureCodex(
+      { chat: fakeCodexChat(), summarizeChat, polishChat: defaultPolishChat(), fs, repo },
+      { book, chapters, cutoff: 9, model: 'm', autoOn: false, forceRebuild: true },
+    );
+    expect(summarized.sort()).toEqual([0, 1, 2]); // 缺口（3）之后的 4 图鉴用不上，不重做
+    expect(res.coveredUptoIdx).toBe(2);
+    expect(res.complete).toBe(false);
+  });
+
+  it('旧版本图鉴还没重建：版本容忍不变，旧小结照用、不重做', async () => {
+    const { repo, fs, book, chapters } = await seededOld(20);
+    await repo.putCodex({ bookId: 'b1', coveredUptoIdx: 9, model: 'm', promptVersion: 'v2', json: JSON.stringify({ characters: [], terms: [], relations: [] }), updatedAt: 1 });
+    const summarizeChat = jest.fn(async () => 'S');
+    const res = await ensureCodex(
+      { chat: fakeCodexChat(), summarizeChat, polishChat: defaultPolishChat(), fs, repo },
+      { book, chapters, cutoff: 19, model: 'm', autoOn: true },
+    );
+    expect(summarizeChat).not.toHaveBeenCalled();
+    expect(res.versionMismatch).toBe(true);
+    expect(res.coveredUptoIdx).toBe(19);
+  });
+
+  it('重建到一半停下再接着来（不带 forceRebuild）：后面的章照样重做小结，前面做过的不重做', async () => {
+    const { repo, fs, book, chapters } = await seededOld(30);
+    for (let i = 0; i < 15; i++) {
+      await repo.putSummary({ bookId: 'b1', level: 0, idx: i, model: 'm', promptVersion: SUMMARY_PROMPT_VERSION, summary: `新${i}`, createdAt: 2 });
+    }
+    await repo.putCodex({ bookId: 'b1', coveredUptoIdx: 14, model: 'm', promptVersion: CODEX_PROMPT_VERSION, json: JSON.stringify({ characters: [], terms: [], relations: [] }), updatedAt: 1 });
+    const summarized: number[] = [];
+    const summarizeChat = jest.fn(async (m: ChatMessage[]) => {
+      summarized.push(chapterOf(m));
+      return '新';
+    });
+    await ensureCodex(
+      { chat: fakeCodexChat(), summarizeChat, polishChat: defaultPolishChat(), fs, repo },
+      { book, chapters, cutoff: 29, model: 'm', autoOn: false },
+    );
+    expect(summarized.sort((a, b) => a - b)).toEqual(Array.from({ length: 15 }, (_, i) => i + 15));
+  });
+
+  it('换了模型不重做小结（只看提示词版本）', async () => {
+    const { repo, fs, book, chapters } = await setup(5);
+    for (let i = 0; i < 5; i++) {
+      await repo.putSummary({ bookId: 'b1', level: 0, idx: i, model: 'OLD', promptVersion: SUMMARY_PROMPT_VERSION, summary: `s${i}`, createdAt: 1 });
+    }
+    const summarizeChat = jest.fn(async () => 'S');
+    await ensureCodex(
+      { chat: fakeCodexChat(), summarizeChat, polishChat: defaultPolishChat(), fs, repo },
+      { book, chapters, cutoff: 4, model: 'NEW', autoOn: true, forceRebuild: true },
+    );
+    expect(summarizeChat).not.toHaveBeenCalled();
+  });
+
+  it('第二批的小结带上第一批整理出来的人物背景；第一批没有背景', async () => {
+    const { repo, fs, book, chapters } = await seededOld(80);
+    const users = new Map<number, string>();
+    const summarizeChat = jest.fn(async (m: ChatMessage[]) => {
+      users.set(chapterOf(m), m[1].content);
+      return '新';
+    });
+    await ensureCodex(
+      { chat: kinChat(), summarizeChat, polishChat: defaultPolishChat(), fs, repo },
+      { book, chapters, cutoff: 79, model: 'm', autoOn: true, forceRebuild: true },
+    );
+    expect(users.get(10)).not.toContain('已知人物');
+    expect(users.get(74)).not.toContain('已知人物');
+    expect(users.get(75)).toContain('已知人物');
+    expect(users.get(75)).toContain('- 保罗 → 鲁迪乌斯：亲属（父子）');
+  });
+
+  it('重建后弧小结也按新的章小结重并', async () => {
+    const { repo, fs, book, chapters } = await seededOld(25);
+    await repo.putSummary({ bookId: 'b1', level: 1, idx: 0, model: 'm', promptVersion: 'v2', summary: '旧弧', createdAt: 1 });
+    await ensureCodex(
+      { chat: fakeCodexChat(), summarizeChat: jest.fn(async () => '新'), polishChat: defaultPolishChat(), fs, repo },
+      { book, chapters, cutoff: 24, model: 'm', autoOn: false, forceRebuild: true },
+    );
+    expect((await repo.getSummary('b1', 1, 0))?.promptVersion).toBe(SUMMARY_PROMPT_VERSION);
+  });
+
+  it('进度条的总进度（ratio）只增不减，小结和抽取交替也一样', async () => {
+    const { repo, fs, book, chapters } = await seededOld(80);
+    const ratios: number[] = [];
+    const phases: string[] = [];
+    await ensureCodex(
+      { chat: fakeCodexChat(), summarizeChat: jest.fn(async () => '新'), polishChat: defaultPolishChat(), fs, repo },
+      {
+        book, chapters, cutoff: 79, model: 'm', autoOn: true, forceRebuild: true,
+        onProgress: (_d, _t, phase, ch) => {
+          if (ch?.ratio !== undefined) ratios.push(ch.ratio);
+          if (phase && phase !== 'polish' && phases[phases.length - 1] !== phase) phases.push(phase);
+        },
+      },
+    );
+    expect(phases).toEqual(['summarize', 'extract', 'summarize', 'extract']);
+    expect(ratios.every((r, i) => i === 0 || r >= ratios[i - 1])).toBe(true);
+    expect(ratios[ratios.length - 1]).toBe(1);
+  });
+
+  it('没整理全的章记进图鉴存下来，下次接着整理也不丢；重建会清掉重来', async () => {
+    const { repo, fs, book, chapters } = await setup(31);
+    for (let i = 0; i < 31; i++) {
+      await repo.putSummary({ bookId: 'b1', level: 0, idx: i, model: 'm', promptVersion: SUMMARY_PROMPT_VERSION, summary: `摘要#${i}#`, createdAt: 1 });
+    }
+    const truncatedOn = (bad: number) =>
+      jest.fn(async (messages: ChatMessage[], _s?: AbortSignal): Promise<ChatResult> =>
+        messages[1].content.includes(`摘要#${bad}#`)
+          ? { content: '{"characters":[{"name":"留下的人"},{"name":"半', finishReason: 'length' }
+          : { content: JSON.stringify({ characters: [{ name: '主角' }], terms: [], relations: [] }), finishReason: 'stop' },
+      );
+    const deps = { summarizeChat: jest.fn(async () => 'S'), polishChat: defaultPolishChat(), fs, repo };
+    // 第 20 章怎么拆都截断：二分到单章后重试一次，仍截断 → 记下 20。
+    const res = await ensureCodex({ ...deps, chat: truncatedOn(20) }, { book, chapters, cutoff: 29, model: 'm', autoOn: false });
+    expect(res.codex.missedIdx).toEqual([20]);
+    expect(res.codex.characters.map((c) => c.name)).toEqual(expect.arrayContaining(['主角', '留下的人']));
+    expect((JSON.parse((await repo.getCodex('b1'))!.json) as { missedIdx?: number[] }).missedIdx).toEqual([20]);
+    expect(codexForCutoff(res.codex, 19).missedIdx).toBeUndefined(); // 展示门：没读到的章不提
+    expect(codexForCutoff(res.codex, 25).missedIdx).toEqual([20]);
+
+    const res2 = await ensureCodex({ ...deps, chat: fakeCodexChat() }, { book, chapters, cutoff: 30, model: 'm', autoOn: false });
+    expect(res2.coveredUptoIdx).toBe(30);
+    expect(res2.codex.missedIdx).toEqual([20]);
+
+    const res3 = await ensureCodex({ ...deps, chat: fakeCodexChat() }, { book, chapters, cutoff: 30, model: 'm', autoOn: false, forceRebuild: true });
+    expect(res3.codex.missedIdx).toBeUndefined();
   });
 });
