@@ -381,6 +381,7 @@ function CardScene({ longName }: { longName?: boolean }) {
  * 单手手势的截图（readerbar-<主题>-thumb*）：点开底栏里的一个面板，再按住拖到一半。
  * thumbai 问书面板顶部往下拖；thumbset 排版面板往下拖；thumbjump 进度面板往下拖；
  * thumbtoc 目录从右边缘往左划；thumbbook 书签（不拖，看底部那一行）。
+ * thumbaiedge / thumbsetedge / thumbjumpedge：问书、排版、进度面板从右边缘往左划（2026-12-30 补的边缘返回）。
  */
 const THUMB: Record<string, { open: string; drag?: () => void }> = {
   thumbai: { open: 'reader-bar-ai', drag: () => touchDragHold({ testId: 'ai-drag-handle', fx: 0.72, fy: 0.4 }, 0, 230) },
@@ -388,6 +389,9 @@ const THUMB: Record<string, { open: string; drag?: () => void }> = {
   thumbjump: { open: 'progress-jump-open', drag: () => touchDragHold({ testId: 'progress-jump-sheet', fx: 0.72, fy: 0.12 }, 0, 70) },
   thumbtoc: { open: 'reader-bar-toc', drag: () => touchDragHold({ testId: 'toc-sheet', fx: 1, fy: 0.5, rightEdge: true }, -150, 6) },
   thumbbook: { open: 'reader-bar-bookmarks' },
+  thumbaiedge: { open: 'reader-bar-ai', drag: () => touchDragHold({ testId: 'ai-edge-back-page', fx: 1, fy: 0.6, rightEdge: true }, -150, 6) },
+  thumbsetedge: { open: 'reader-bar-typography', drag: () => touchDragHold({ testId: 'reader-settings-edge-back-page', fx: 1, fy: 0.7, rightEdge: true }, -150, 6) },
+  thumbjumpedge: { open: 'progress-jump-open', drag: () => touchDragHold({ testId: 'progress-jump-edge-back-page', fx: 1, fy: 0.85, rightEdge: true }, -150, 6) },
 };
 
 function ReaderBarScene({ width, ai, thumb }: { width?: number; ai?: boolean; thumb?: string }) {
@@ -510,7 +514,7 @@ function HomeScene({ arg }: { arg?: string }) {
 export function RoleplayScene({ scene, arg }: { scene: string; arg?: string }) {
   switch (scene) {
     case 'readerbar':
-      return <ReaderBarScene width={arg?.includes('w375') ? 375 : arg?.includes('w320') ? 320 : undefined} ai={arg?.startsWith('ai') || arg === 'thumbai'} thumb={arg?.startsWith('thumb') ? arg : undefined} />;
+      return <ReaderBarScene width={arg?.includes('w375') ? 375 : arg?.includes('w320') ? 320 : undefined} ai={arg?.startsWith('ai') || arg?.startsWith('thumbai')} thumb={arg?.startsWith('thumb') ? arg : undefined} />;
     case 'rpcard':
       return <CardScene longName={arg === 'long'} />;
     case 'rpgate':

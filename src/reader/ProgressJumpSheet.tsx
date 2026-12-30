@@ -19,6 +19,7 @@ import type { TocEntry } from '../lib/reader/toc';
 import { chapterIndexToFraction, fractionToChapterIndex } from '../lib/reader/seek';
 import { resolveTheme } from '../lib/settings/styles';
 import { useSettings } from '../settings/SettingsContext';
+import { EdgeBackSwipe } from '../components/EdgeBackSwipe';
 import { useSheetDrag } from '../components/useSheetDrag';
 
 interface ProgressJumpSheetProps {
@@ -96,6 +97,8 @@ export function ProgressJumpSheet({
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+      {/* 左右边缘往中间横划也关。滑轨上起手的拖动仍然归滑轨（它不把手势让出去）。 */}
+      <EdgeBackSwipe onBack={onClose} shadow={false} testID="progress-jump-edge-back">
       <Animated.View style={[styles.backdrop, drag.backdropStyle]}>
         <Pressable testID="progress-jump-backdrop" accessibilityLabel="关闭" style={StyleSheet.absoluteFill} onPress={onClose} />
       </Animated.View>
@@ -144,6 +147,7 @@ export function ProgressJumpSheet({
           </Pressable>
         ) : null}
       </Animated.View>
+      </EdgeBackSwipe>
     </Modal>
   );
 }

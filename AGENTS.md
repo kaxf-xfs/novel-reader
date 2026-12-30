@@ -22,5 +22,5 @@
 - 大文件（15–20MB txt）**绝不整本进 React state**：导入时一次性建章节索引，阅读时按 offset 滑窗加载。
 - 编码混杂（UTF-8 / UTF-8-BOM / GBK-GB18030），必须自动探测+转码。
 - 竖屏、上下连续滑动阅读；UI 要求简洁现代高级。
-- **单手（右手拇指）**：底部面板一律接 `src/components/useSheetDrag`（往下拖 / 列表到顶下拉就关），全屏页一律包 `EdgeBackSwipe`（左右边缘横划返回，多层的逐层退）；关闭、返回不能只有屏幕上半截的按钮。见 `docs/reports/2026-12-27-ux-thumb.md`。
+- **单手（右手拇指）**：底部面板一律接 `src/components/useSheetDrag`（往下拖 / 列表到顶下拉就关），全屏页一律包 `EdgeBackSwipe`（左右边缘横划返回，多层的逐层退）；关闭、返回不能只有屏幕上半截的按钮。**每一屏都算**：底部面板、小弹窗的 Modal 里也包一层 `EdgeBackSwipe`（传 `shadow={false}`；里面有横向滚动的列表就接 `isBlocked`），创作区的页面走 `src/writer/Stack`（已经左右都认）、浮层用 `src/writer/ui` 的 `Sheet`（已包）。新加页面后对一遍 `docs/reports/2026-12-30-swipe-back-sweep.md` 的审计表。见 `docs/reports/2026-12-27-ux-thumb.md`。
 - **段落序号（blockIndex）是基准，显示层不许增删段落**：阅读进度、书签、全文搜索落点、AI 伴读的防剧透边界都按它算。正文的显示加工（精排：`src/lib/typeset`）只能「一个块进、一个节点出」——可以换样式、换标点、不画某一行，不能合并或拆分段落。

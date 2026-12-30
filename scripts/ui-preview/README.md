@@ -53,7 +53,7 @@ SIZE=375x667 ./shot.sh reader-dark-bar           # 换一台手机的尺寸 → 
 | 场景 | 看什么 |
 |---|---|
 | `readerbar-<主题>` / `readerbar-<主题>-ai` | 阅读页 + 两行底栏（功能行 5 个）；`-ai` 再点开「AI」，看问书面板顶栏的「入戏」入口。配 `SIZE=320x568` / `SIZE=375x667` 量窄屏 |
-| `readerbar-<主题>-thumb*` | 单手手势进行到一半（按住拖、不松手，走 App 里真实的手势代码）：`thumbai` 问书面板顶部往下拖，`thumbset` 排版面板往下拖，`thumbjump` 进度面板往下拖，`thumbtoc` 目录从右边缘往左划，`thumbbook` 书签（不拖，看底部那一行） |
+| `readerbar-<主题>-thumb*` | 单手手势进行到一半（按住拖、不松手，走 App 里真实的手势代码）：`thumbai` 问书面板顶部往下拖，`thumbset` 排版面板往下拖，`thumbjump` 进度面板往下拖，`thumbtoc` 目录从右边缘往左划，`thumbbook` 书签（不拖，看底部那一行）；`thumbaiedge` / `thumbsetedge` / `thumbjumpedge` 问书、排版、进度面板从右边缘往左划 |
 | `rpcard-<主题>` / `rpcard-<主题>-long` | 人物卡底部的「问 AI」+「和 TA 入戏」；`long` 是名字很长时改成上下排 |
 | `rpgate-<主题>` / `rpgate-<主题>-config` | 没同意外发 / 没配置 AI 时的引导 |
 | `rphome-<主题>` | 首页，有存档。`-empty` 没有存档，`-loading` 读取中，`-broken` 有一档读不出来 |

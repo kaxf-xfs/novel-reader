@@ -1,9 +1,12 @@
-import { fireEvent, render, waitFor } from '@testing-library/react-native';
+import { render, waitFor } from '@testing-library/react-native';
+import { Dimensions } from 'react-native';
+import { drag } from '../../test-utils/gesture';
 import { InMemoryBookRepository, type ReadingSession } from '../../lib/import/repository';
 import { InMemorySettingsGateway } from '../../lib/settings/store';
 import { SettingsProvider } from '../../settings/SettingsContext';
 import { StatsScreen } from '../StatsScreen';
 
+const W = Dimensions.get('window').width;
 const HOUR = 3_600_000;
 const MIN = 60_000;
 
@@ -69,19 +72,27 @@ describe('StatsScreen', () => {
     const { findByTestId, onBack } = renderStats([
       { id: 's1', bookId: 'b1', startedAt: todayAt(9), durationMs: HOUR },
     ]);
-    const root = await findByTestId('stats-screen');
-    fireEvent(root, 'touchStart', { nativeEvent: { touches: [{ pageX: 12, pageY: 300 }] } });
-    fireEvent(root, 'touchEnd', { nativeEvent: { changedTouches: [{ pageX: 140, pageY: 306 }] } });
-    expect(onBack).toHaveBeenCalledTimes(1);
+    await findByTestId('stats-screen');
+    const page = await findByTestId('stats-edge-back-page');
+    expect(drag(page, { from: { x: 12, y: 300 }, to: { x: 12 + W / 2, y: 306 }, steps: 8, stepMs: 30 }).claimed).toBe(true);
+    await waitFor(() => expect(onBack).toHaveBeenCalledTimes(1));
+  });
+
+  it('goes back on a right-edge leftward swipe (right thumb)', async () => {
+    const { findByTestId, onBack } = renderStats([
+      { id: 's1', bookId: 'b1', startedAt: todayAt(9), durationMs: HOUR },
+    ]);
+    const page = await findByTestId('stats-edge-back-page');
+    expect(drag(page, { from: { x: W - 12, y: 300 }, to: { x: W / 2 - 12, y: 306 }, steps: 8, stepMs: 30 }).claimed).toBe(true);
+    await waitFor(() => expect(onBack).toHaveBeenCalledTimes(1));
   });
 
   it('ignores a swipe that does not start at the left edge', async () => {
     const { findByTestId, onBack } = renderStats([
       { id: 's1', bookId: 'b1', startedAt: todayAt(9), durationMs: HOUR },
     ]);
-    const root = await findByTestId('stats-screen');
-    fireEvent(root, 'touchStart', { nativeEvent: { touches: [{ pageX: 200, pageY: 300 }] } });
-    fireEvent(root, 'touchEnd', { nativeEvent: { changedTouches: [{ pageX: 320, pageY: 306 }] } });
+    const page = await findByTestId('stats-edge-back-page');
+    expect(drag(page, { from: { x: 200, y: 300 }, to: { x: 200 + W / 2, y: 306 }, steps: 8, stepMs: 30 }).claimed).toBe(false);
     expect(onBack).not.toHaveBeenCalled();
   });
 });

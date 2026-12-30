@@ -32,6 +32,9 @@ import { useReduceMotionRef } from './useReduceMotion';
 
 const NATIVE_DRIVER = Platform.OS !== 'web';
 
+/** 返回之后这一页还没被关掉，过这么久就移回原位（见 fire 里的说明）。 */
+export const EDGE_BACK_RESTORE_MS = 400;
+
 export interface EdgeBackSwipeProps {
   onBack: () => void;
   children: ReactNode;
@@ -46,6 +49,16 @@ export interface EdgeBackSwipeProps {
   stayAfterBack?: boolean;
   /** 默认 'both'：左边缘右滑、右边缘左滑都返回。传 'left' 只认左边缘。 */
   sides?: EdgeSides;
+  /**
+   * 这一下触摸现在不该算返回时返回 true（比如手指按在一条能横向滚动的列表上：
+   * 从右边缘往左拖是在滚它，不是要返回）。只在判定「要不要接管」时问。
+   */
+  isBlocked?: () => boolean;
+  /**
+   * 默认 true：页面边上画一道阴影（整页不透明的全屏页）。
+   * 包的是「遮罩 + 底部面板」这种大半透明的内容时传 false，省掉透明层的阴影。
+   */
+  shadow?: boolean;
   style?: StyleProp<ViewStyle>;
   testID?: string;
 }
@@ -57,6 +70,8 @@ export function EdgeBackSwipe({
   backdropColor = 'transparent',
   stayAfterBack = false,
   sides = 'both',
+  isBlocked,
+  shadow = true,
   style,
   testID = 'edge-back',
 }: EdgeBackSwipeProps) {
@@ -65,18 +80,20 @@ export function EdgeBackSwipe({
   const reduceMotion = useReduceMotionRef();
   const closing = useRef(false);
   const finishTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const restoreTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // 这一次手势从哪一侧起手（接管时定下来，松手 / 动画都按它镜像）。
   const side = useRef<EdgeSide>('left');
   // 阴影画在页面露出底下那一侧；只在换边时重渲染一次。
   const [shadowSide, setShadowSide] = useState<EdgeSide>('left');
 
   // 手势回调里读最新的 props，不用因为回调变了重建 PanResponder。
-  const latest = useRef({ onBack, enabled, width, stayAfterBack, sides });
-  latest.current = { onBack, enabled, width, stayAfterBack, sides };
+  const latest = useRef({ onBack, enabled, width, stayAfterBack, sides, isBlocked });
+  latest.current = { onBack, enabled, width, stayAfterBack, sides, isBlocked };
 
   useEffect(
     () => () => {
       if (finishTimer.current) clearTimeout(finishTimer.current);
+      if (restoreTimer.current) clearTimeout(restoreTimer.current);
     },
     [],
   );
@@ -85,7 +102,7 @@ export function EdgeBackSwipe({
     PanResponder.create({
       onMoveShouldSetPanResponderCapture: (_, g) => {
         const { enabled: on, width: w, sides: allowed } = latest.current;
-        if (!on || closing.current) return false;
+        if (!on || closing.current || latest.current.isBlocked?.()) return false;
         // 起手点要自己算：PanResponder 只在接管（grant）之后才填 g.x0，判定「要不要接管」时它还是 0——
         // 直接用 g.x0 会把页面上任何位置往右的横拖都当成左边缘起手（右边缘也永远认不出来）。
         // moveX 是手指现在的位置，dx 是从起手到现在挪了多少，相减就是起手点。
@@ -118,7 +135,16 @@ export function EdgeBackSwipe({
             if (latest.current.stayAfterBack) {
               tx.setValue(0);
               closing.current = false;
+              return;
             }
+            // onBack 本该把这一页关掉（卸载时这个定时器会被清掉）。万一外面没关——比如面板正忙、
+            // 暂时不让关——页面不能就这么留在屏幕外面：过一会儿还在，就移回原位、手势重新可用。
+            if (restoreTimer.current) clearTimeout(restoreTimer.current);
+            restoreTimer.current = setTimeout(() => {
+              restoreTimer.current = null;
+              tx.setValue(0);
+              closing.current = false;
+            }, EDGE_BACK_RESTORE_MS);
           };
           if (reduceMotion.current) {
             tx.setValue(0);
@@ -164,7 +190,7 @@ export function EdgeBackSwipe({
     <View testID={testID} style={[styles.root, { backgroundColor: backdropColor }, style]}>
       <Animated.View
         testID={`${testID}-page`}
-        style={[styles.page, shadowSide === 'right' && styles.pageFromRight, { transform: [{ translateX: tx }] }]}
+        style={[styles.page, shadow && styles.pageShadow, shadow && shadowSide === 'right' && styles.pageFromRight, { transform: [{ translateX: tx }] }]}
         {...pan.panHandlers}
       >
         {children}
@@ -175,8 +201,8 @@ export function EdgeBackSwipe({
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
-  page: {
-    flex: 1,
+  page: { flex: 1 },
+  pageShadow: {
     shadowColor: '#000',
     shadowOpacity: 0.16,
     shadowRadius: 14,

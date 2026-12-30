@@ -3,9 +3,10 @@
  * 主题自适应（resolveTheme），竖向滚动、一卡一概念。
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View, type GestureResponderEvent } from 'react-native';
+import { useEffect, useMemo, useState } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { EdgeBackSwipe } from '../components/EdgeBackSwipe';
 import type { BookRecord, BookRepository, ReadingSession } from '../lib/import/repository';
 import {
   averageDailyMs, activeDays, currentStreak, dailyBuckets, formatDuration,
@@ -39,22 +40,6 @@ export function StatsScreen({ repo, onBack }: StatsScreenProps) {
       cancelled = true;
     };
   }, [repo]);
-
-  // 左缘向右滑 → 返回书架（与阅读器手势一致；纯 View 无滚动冲突）。
-  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
-  const onTouchStart = (e: GestureResponderEvent) => {
-    const t = e.nativeEvent.touches[0];
-    if (t) touchStartRef.current = { x: t.pageX, y: t.pageY };
-  };
-  const onTouchEnd = (e: GestureResponderEvent) => {
-    const start = touchStartRef.current;
-    touchStartRef.current = null;
-    const end = e.nativeEvent.changedTouches[0];
-    if (!start || !end) return;
-    const dx = end.pageX - start.x;
-    const dy = end.pageY - start.y;
-    if (start.x < 40 && dx > 60 && dx > Math.abs(dy) * 2) onBack();
-  };
 
   const now = Date.now();
   const stats = useMemo(() => {
@@ -103,13 +88,10 @@ export function StatsScreen({ repo, onBack }: StatsScreenProps) {
     heatRows.push(row);
   }
 
+  // 左右边缘往中间横划 → 返回书架（返回按钮在左上角，右手拇指够不着）。滑开时露出的是书架的底色。
   return (
-    <View
-      testID="stats-screen"
-      style={[styles.container, { backgroundColor: theme.background }]}
-      onTouchStart={onTouchStart}
-      onTouchEnd={onTouchEnd}
-    >
+    <EdgeBackSwipe onBack={onBack} backdropColor={SHELF_BG} testID="stats-edge-back">
+    <View testID="stats-screen" style={[styles.container, { backgroundColor: theme.background }]}>
       <View style={styles.header}>
         <Pressable onPress={onBack} hitSlop={14} style={styles.back}>
           <Text style={[styles.arrow, { color: theme.subtle }]}>‹</Text>
@@ -196,8 +178,12 @@ export function StatsScreen({ repo, onBack }: StatsScreenProps) {
         </View>
       )}
     </View>
+    </EdgeBackSwipe>
   );
 }
+
+/** 书架页的底色（LibraryScreen 的 LIB_BG）：这一页滑开时底下露出来的颜色。 */
+const SHELF_BG = '#f5f4f0';
 
 const styles = StyleSheet.create({
   container: { flex: 1, paddingTop: 56 },

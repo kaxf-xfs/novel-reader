@@ -24,6 +24,7 @@ import {
   type ViewStyle,
 } from 'react-native';
 
+import { EdgeBackSwipe } from '../components/EdgeBackSwipe';
 import { Icon, type IconName } from './icons';
 import { GUTTER, HIT, NAV_HEIGHT, SHELL, insets, motion, radius, space, type, type Palette } from './theme';
 
@@ -284,7 +285,10 @@ export function Sheet({ visible, onClose, title, children, flush, testID, inline
   if (inline) return body;
   return (
     <Modal transparent visible animationType="none" onRequestClose={onClose} statusBarTranslucent>
-      {body}
+      {/* 左右边缘往中间横划也关。inline 的画在宿主那一页里，由宿主自己的边缘返回先收起它。 */}
+      <EdgeBackSwipe onBack={onClose} shadow={false} testID="sheet-edge-back">
+        {body}
+      </EdgeBackSwipe>
     </Modal>
   );
 }

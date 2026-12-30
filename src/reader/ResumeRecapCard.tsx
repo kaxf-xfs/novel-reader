@@ -1,11 +1,14 @@
 /** 增量 6: 阅读页顶部「前情回顾」浮层卡（一次性提示，非 Modal）。 */
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View, type GestureResponderEvent } from 'react-native';
 
 import { AiError } from '../lib/ai/client';
 import { aiErrorText } from '../lib/ai/errorText';
 import { resolveTheme } from '../lib/settings/styles';
 import { useSettings } from '../settings/SettingsContext';
+
+/** 在卡片上横着划过这么远（而且横向至少是纵向的 2 倍）就收起，不用去够右上角的「×」。 */
+const SWIPE_DISMISS = { minDistance: 56, horizontalRatio: 2 } as const;
 
 /** 语义错误色（红），独立于阅读主题强调色，深浅底都可读。 */
 const ERROR_COLOR = '#d9534f';
@@ -43,6 +46,22 @@ export function ResumeRecapCard({
   const [state, setState] = useState<CardState>({ phase: 'loading' });
   const abortRef = useRef<AbortController | null>(null);
   const runningRef = useRef(false);
+
+  // 在卡片上往左或往右一划就收起（松手才判定，卡片不跟手）。
+  const touchStart = useRef<{ x: number; y: number } | null>(null);
+  const onTouchStart = (e: GestureResponderEvent) => {
+    const t = e.nativeEvent.touches[0];
+    touchStart.current = t ? { x: t.pageX, y: t.pageY } : null;
+  };
+  const onTouchEnd = (e: GestureResponderEvent) => {
+    const start = touchStart.current;
+    touchStart.current = null;
+    const end = e.nativeEvent.changedTouches[0];
+    if (!start || !end) return;
+    const dx = Math.abs(end.pageX - start.x);
+    const dy = Math.abs(end.pageY - start.y);
+    if (dx >= SWIPE_DISMISS.minDistance && dx >= dy * SWIPE_DISMISS.horizontalRatio) onDismiss();
+  };
 
   // visible → true: 拉取缓存回顾；visible → false / 卸载: abort 在途请求，防
   // setState-after-unmount。
@@ -161,6 +180,11 @@ export function ResumeRecapCard({
     <View
       testID="resume-recap-card"
       onStartShouldSetResponder={() => true}
+      onTouchStart={onTouchStart}
+      onTouchEnd={onTouchEnd}
+      onTouchCancel={() => {
+        touchStart.current = null;
+      }}
       style={[styles.card, { backgroundColor: theme.background, borderColor: theme.border }]}
     >
       <View style={styles.headerRow}>

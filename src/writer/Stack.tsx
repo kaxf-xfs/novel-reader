@@ -1,6 +1,7 @@
 /**
  * 功能区内部的页面栈：新页面从右边滑进来，下面那页稍微左移变暗；
- * 返回时反过来；从屏幕左缘往右拖可以跟手返回（和 iOS 系统手势一致）。
+ * 返回时反过来；从屏幕左缘往右拖可以跟手返回（和 iOS 系统手势一致），
+ * 从右缘往左拖也一样返回（右手单手拿手机时拇指在右边，页面跟着手指往左滑出去）。
  *
  * 不引入导航库（它们依赖的手势 / 屏幕原生模块安装包里没有），用 RN 自带的
  * Animated + PanResponder 实现，够用且可以走 OTA。
@@ -10,9 +11,8 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { Animated, Easing, PanResponder, StyleSheet, View, useWindowDimensions } from 'react-native';
 
 import { useReduceMotionRef } from '../components/useReduceMotion';
-import { EDGE_BACK, shouldClaimEdgeBack, shouldCompleteEdgeBack } from '../lib/gesture/edgeBack';
+import { claimEdgeBackSide, shouldCompleteEdgeBack, towardBack, type EdgeSide } from '../lib/gesture/edgeBack';
 import type { DataContext, Novel } from '../lib/writer/types';
-import { NAV_HEIGHT, insets } from './theme';
 import { NATIVE_DRIVER } from './ui';
 
 export type Route =
@@ -47,12 +47,10 @@ export function useIsFocused(): boolean {
 interface Entry {
   key: number;
   route: Route;
-  /** 0 = 完全进场，1 = 完全在屏幕右侧之外。 */
+  /** 0 = 完全进场，1 = 完全在屏幕右侧之外，-1 = 完全在屏幕左侧之外（右缘左滑返回时往这边走）。 */
   x: Animated.Value;
 }
 
-/** 左缘手势条宽度和全屏页面的边缘返回判定共用同一套数字。 */
-const EDGE_WIDTH = EDGE_BACK.edgeWidth;
 const PARALLAX = 0.28;
 
 interface StackProps {
@@ -123,26 +121,38 @@ export function Stack({ initial, render, onDepthChange }: StackProps) {
 
   const nav = useMemo<Nav>(() => ({ push, pop, replace, depth: entries.length }), [push, pop, replace, entries.length]);
 
-  // 左缘右滑返回（手势条本身就在左缘，所以起手点按 0 算；判定阈值和全屏页面共用）
+  // 边缘横划返回：左缘往右、右缘往左都认（判定和全屏页面的 EdgeBackSwipe 共用同一套阈值）。
+  // 在捕获阶段判定，只认边缘起手、朝屏幕中间横拖的那一下：页面里的点按、上下滚动不受影响，
+  // 也不用在边上压一条看不见的手势条去挡住底下的按钮。
+  const side = useRef<EdgeSide>('left');
   const pan = useMemo(
     () =>
       PanResponder.create({
-        onMoveShouldSetPanResponder: (_, g) =>
-          entriesRef.current.length > 1 && !busy.current && shouldClaimEdgeBack(0, g.dx, g.dy),
+        onMoveShouldSetPanResponderCapture: (_, g) => {
+          if (entriesRef.current.length <= 1 || busy.current) return false;
+          // 起手点 = 手指现在的位置 - 已经挪过的距离（接管之前 g.x0 还是 0，不能用）。
+          const claimed = claimEdgeBackSide(g.moveX - g.dx, g.dx, g.dy, width);
+          if (claimed === null) return false;
+          side.current = claimed;
+          return true;
+        },
+        onPanResponderTerminationRequest: () => false,
         onPanResponderMove: (_, g) => {
           if (reduceMotion.current) return;
           const top = entriesRef.current[entriesRef.current.length - 1];
-          top.x.setValue(Math.min(1, Math.max(0, g.dx / width)));
+          const d = Math.min(1, Math.max(0, towardBack(side.current, g.dx) / width));
+          top.x.setValue(side.current === 'left' ? d : -d);
         },
         onPanResponderRelease: (_, g) => {
           const top = entriesRef.current[entriesRef.current.length - 1];
-          if (shouldCompleteEdgeBack(g.dx, g.vx, width)) {
+          const s = side.current;
+          if (shouldCompleteEdgeBack(towardBack(s, g.dx), towardBack(s, g.vx), width)) {
             if (reduceMotion.current) {
               removeTop(top.key);
               return;
             }
             busy.current = true;
-            animate(top.x, 1, () => removeTop(top.key));
+            animate(top.x, s === 'left' ? 1 : -1, () => removeTop(top.key));
             setTimeout(() => removeTop(top.key), 500);
           } else if (!reduceMotion.current) {
             animate(top.x, 0);
@@ -165,10 +175,14 @@ export function Stack({ initial, render, onDepthChange }: StackProps) {
           const isTop = i === entries.length - 1;
           // 只渲染最上面两层：再下面的页面保持挂载但不参与绘制
           const hidden = i < entries.length - 2;
+          // 上面那页往哪边滑出去（x 走到 1 或 -1），底下这页都是从稍微偏左的位置回到原位、由暗变亮。
           const translateX = Animated.add(
-            entry.x.interpolate({ inputRange: [0, 1], outputRange: [0, width] }),
-            above ? above.x.interpolate({ inputRange: [0, 1], outputRange: [-width * PARALLAX, 0] }) : new Animated.Value(0),
+            entry.x.interpolate({ inputRange: [-1, 0, 1], outputRange: [-width, 0, width] }),
+            above
+              ? above.x.interpolate({ inputRange: [-1, 0, 1], outputRange: [0, -width * PARALLAX, 0] })
+              : new Animated.Value(0),
           );
+          const swipeable = isTop && i > 0;
           return (
             <Animated.View
               key={entry.key}
@@ -176,15 +190,16 @@ export function Stack({ initial, render, onDepthChange }: StackProps) {
               pointerEvents={isTop ? 'auto' : 'none'}
               accessibilityElementsHidden={!isTop}
               importantForAccessibility={isTop ? 'auto' : 'no-hide-descendants'}
+              testID={swipeable ? 'stack-top-page' : undefined}
+              {...(swipeable ? pan.panHandlers : null)}
             >
               <FocusContext.Provider value={isTop}>{render(entry.route)}</FocusContext.Provider>
               {above && (
                 <Animated.View
                   pointerEvents="none"
-                  style={[StyleSheet.absoluteFill, styles.dim, { opacity: above.x.interpolate({ inputRange: [0, 1], outputRange: [0.1, 0] }) }]}
+                  style={[StyleSheet.absoluteFill, styles.dim, { opacity: above.x.interpolate({ inputRange: [-1, 0, 1], outputRange: [0, 0.1, 0] }) }]}
                 />
               )}
-              {isTop && i > 0 && <View style={styles.edge} {...pan.panHandlers} />}
             </Animated.View>
           );
         })}
@@ -203,6 +218,4 @@ const styles = StyleSheet.create({
     shadowRadius: 16,
     shadowOffset: { width: -4, height: 0 },
   },
-  // 从导航栏下面开始：这条看不见的边会挡住它底下的点击，不能压在返回按钮上
-  edge: { position: 'absolute', left: 0, top: insets.top + NAV_HEIGHT, bottom: 0, width: EDGE_WIDTH },
 });

@@ -18,6 +18,7 @@ import {
 } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 
+import { EdgeBackSwipe } from '../components/EdgeBackSwipe';
 import { useSheetDrag } from '../components/useSheetDrag';
 import type { ChatTurn } from '../lib/ai/chatThread';
 import { ASK_BACKFILL_LIMIT } from '../lib/ai/companion';
@@ -91,6 +92,8 @@ export function AiPanel(props: AiPanelProps) {
   // 这次触摸是不是从输入框里起手的（输入栏的下划手势要让开）。
   const touchInInput = useRef(false);
   const drag = useSheetDrag({ visible, onDismiss: onClose, isSoftBlocked: () => touchInInput.current });
+  // 手指按在那排能横向滚动的快捷提问上：从右边缘往左拖是在滚它，不算「边缘横划返回」。
+  const touchInQuickBar = useRef(false);
 
   useEffect(() => {
     const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
@@ -273,6 +276,16 @@ export function AiPanel(props: AiPanelProps) {
           {chat.turns.length > 0 && !chat.busy && suggestions.length > 0 && (
             <ScrollView
               horizontal
+              testID="ai-quick-bar"
+              onTouchStart={() => {
+                touchInQuickBar.current = true;
+              }}
+              onTouchEnd={() => {
+                touchInQuickBar.current = false;
+              }}
+              onTouchCancel={() => {
+                touchInQuickBar.current = false;
+              }}
               style={styles.quickBar}
               contentContainerStyle={styles.quickContent}
               showsHorizontalScrollIndicator={false}
@@ -374,6 +387,8 @@ export function AiPanel(props: AiPanelProps) {
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+      {/* 面板几乎占满整屏，用起来就是一页：左右边缘往中间横划也关（和「完成」一样）。 */}
+      <EdgeBackSwipe onBack={onClose} shadow={false} isBlocked={() => touchInQuickBar.current} testID="ai-edge-back">
       <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <Animated.View style={[styles.backdrop, drag.backdropStyle]}>
           <Pressable testID="ai-backdrop" accessibilityLabel="关闭" style={StyleSheet.absoluteFill} onPress={onClose} />
@@ -423,6 +438,7 @@ export function AiPanel(props: AiPanelProps) {
           {body()}
         </Animated.View>
       </KeyboardAvoidingView>
+      </EdgeBackSwipe>
     </Modal>
   );
 }

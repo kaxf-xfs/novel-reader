@@ -17,6 +17,7 @@ import {
 import { FONT_OPTIONS, THEME_OPTIONS, stepValue } from '../lib/settings/options';
 import { resolveTheme } from '../lib/settings/styles';
 import { useSettings } from './SettingsContext';
+import { EdgeBackSwipe } from '../components/EdgeBackSwipe';
 import { useSheetDrag } from '../components/useSheetDrag';
 
 interface ReaderSettingsSheetProps {
@@ -244,7 +245,10 @@ function Layer({ inline, visible, onClose, children }: { inline?: boolean; visib
   if (!inline) {
     return (
       <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-        {children}
+        {/* 左右边缘往中间横划也关。inline 版画在入戏那一页里，由那一页自己的边缘返回先收起它。 */}
+        <EdgeBackSwipe onBack={onClose} shadow={false} testID="reader-settings-edge-back">
+          {children}
+        </EdgeBackSwipe>
       </Modal>
     );
   }

@@ -1,6 +1,7 @@
 /** 增量 5: AI 配置弹窗——baseUrl / key（保密）/ model / 启用 / 测试连接，本地保存 + 同意说明。 */
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Animated, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { EdgeBackSwipe } from '../components/EdgeBackSwipe';
 import { useSheetDrag } from '../components/useSheetDrag';
 import { hexToRgba } from '../lib/reader/search';
 
@@ -90,6 +91,8 @@ export function AiSettingsModal({
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+      {/* 左右边缘往中间横划也关（和点遮罩一样，不保存）。 */}
+      <EdgeBackSwipe onBack={onClose} shadow={false} testID="ai-settings-edge-back">
       <KeyboardAvoidingView style={styles.fill} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <Animated.View style={[styles.backdrop, drag.backdropStyle]}>
           <Pressable testID="ai-settings-backdrop" accessibilityLabel="关闭" style={StyleSheet.absoluteFill} onPress={onClose} />
@@ -171,6 +174,7 @@ export function AiSettingsModal({
           </ScrollView>
         </Animated.View>
       </KeyboardAvoidingView>
+      </EdgeBackSwipe>
     </Modal>
   );
 }
