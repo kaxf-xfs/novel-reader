@@ -506,6 +506,17 @@ describe('番外先替对方算账（第六轮）', () => {
     expectNoSpoiler(requests);
   });
 
+  // 12-30 上线：番外正文默认用收窄版（按两人的关系分——亲近惯了的照平常亲近，只管僵着拿条件逼人点头的时候）。
+  it('番外正文的线上请求用收窄版提示词', async () => {
+    const { deps, scope, requests } = weighSetup(() => '阿岚不会当场应，先拖着。');
+    await runTurn(deps, { ...scope, session: { mode: 'story', quality: 'fine' }, turns: [userTurn('夜里，帐中', 'premise')], onDelta: () => undefined });
+    const write = requests.find((r) => kindOf(r) === 'write') as FakeRequest;
+    const all = write.body.messages.map((m) => m.content).join('\n');
+    expect(all).toContain('两个人怎么磨、怎么僵持，就是这一回合的戏');
+    expect(all).toContain('两人本来就亲近惯了的，石九平常怎么亲近、怎么哄，这会儿照常');
+    expect(all).toContain('石九拿条件逼阿岚点头的时候');
+  });
+
   // 合并轮挑刺：算账里写了现成的台词，正文逐字照搬（至少 7 段），对方像照稿演。引号里的话不交给写正文的。
   it('算账里带的引号台词去掉，只留盘算', async () => {
     const { deps, scope, requests } = weighSetup(() => '阿岚先认下，冷冷回一句：“是我的。你还要怎样？”再拖到明日；嘴上说，「我记下你了」也行。');

@@ -326,7 +326,8 @@ export async function runTurn(deps: RoleplayDeps, p: RunTurnParams): Promise<Run
   const partial = p.partial?.trim() ? p.partial : '';
   p.onStage?.({ kind: 'thinking' });
   const weigh = p.session.mode === 'story' && p.weigh !== false && !partial ? await runWeigh(deps, ctx, p.turns, p.signal) : '';
-  const base = p.session.mode === 'chat' ? chatMessages(ctx, p.turns, p.session.scene) : storyMessages(ctx, p.turns, { weigh });
+  // 番外正文用收窄版（12-30 上线）：按两人的关系分——亲近惯了的照平常亲近，只管两人正僵着、拿条件逼对方点头的时候。
+  const base = p.session.mode === 'chat' ? chatMessages(ctx, p.turns, p.session.scene) : storyMessages(ctx, p.turns, { weigh, soft: 'narrow' });
   const messages = partial ? [...base, ...continueMessages(partial)] : base;
   const model = resolveModel(deps.config, p.session.quality, p.session.mode);
   let started = false;
