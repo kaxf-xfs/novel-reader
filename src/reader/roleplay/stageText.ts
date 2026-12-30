@@ -60,3 +60,13 @@ export function stageLine(p: {
 export function firstTimeNotice(target: string): string {
   return `第一次和${target}入戏，会先翻一遍读过的章节给 TA 立小传，大约一分钟。`;
 }
+
+/** 以前立过，但选的这个时间点还没有：也要等，说清为什么。 */
+export function newPointNotice(target: string): string {
+  return `${target}在这个时间点还没立过小传，开始后会先按那时读过的章节立一份，大约一分钟。`;
+}
+
+/** 章名（给「停在哪」「从哪里起」用）；章号越界时给个不出错的说法。 */
+export function chapterTitleAt(chapters: { title: string }[], chapterIdx: number): string {
+  return chapters[chapterIdx]?.title?.trim() || `第 ${chapterIdx + 1} 章`;
+}

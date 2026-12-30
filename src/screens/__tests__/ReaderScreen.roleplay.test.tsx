@@ -146,6 +146,7 @@ describe('ReaderScreen · 入戏', () => {
     await openRoleplay(u);
     expect(await u.findByTestId('rp-scope')).toHaveTextContent('读到 第三章 下山', { exact: false });
     expect(fetchMock).not.toHaveBeenCalled(); // 打开入戏不发请求
+    // 「读到过的最远的地方」不在这里记：刚打开书 / 跳过来的位置要待够一阵才算（furthest.ts，单测在 progress.test）
 
     // 对话：选角色时看不到还没读到的人
     fireEvent.press(u.getByTestId('rp-entry-chat'));

@@ -148,7 +148,7 @@ describe('番外', () => {
 
   it('上次只留下由头就退出了：再写一次是补写这一段，由头还是由头', async () => {
     const store = createMemoryRoleplayStore();
-    const s = newSession({ bookId: 'book-1', mode: 'story', target: { name: '阿岚' }, persona: { kind: 'book', name: '石九' }, quality: 'fast', now: 5 });
+    const s = newSession({ bookId: 'book-1', mode: 'story', target: { name: '阿岚' }, persona: { kind: 'book', name: '石九' }, quality: 'fast', at: POS, now: 5 });
     s.turns = [{ id: 'u1', role: 'user', kind: 'premise', text: '夜里，帐中', status: 'done', createdAt: 5, pos: POS }];
     await store.saveSession(s);
     const u = setupRoleplay({ store, reply: (req) => (kindOf(req) === 'write' ? '正文一段。' : defaultReply(req)) });

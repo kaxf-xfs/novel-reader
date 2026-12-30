@@ -8,8 +8,8 @@
  * 防剧透靠三件事：
  *  1. 喂给模型的原文只来自已读范围（passages.ts 的唯一入口）；
  *  2. 小传盖着立传时的阅读位置 `at`——这个戳由代码盖，不听模型的；
- *  3. 取用时只认 at 不晚于读者当前位置的版本（pickDossier）。读者往回翻，后来立的
- *     小传就不能用，要按眼下的位置另立。
+ *  3. 取用时只认 at 不晚于这场戏的时间点的版本（pickDossier）。时间点在前、小传立在后的
+ *     不能用，要按那个时间点另立。
  *
  * 「原话」一节会逐句和原文核对，对不上的丢掉——模型编出来的台词不能冒充她说过的话。
  */
@@ -38,6 +38,8 @@ export const DOSSIER_SECTIONS = [
 export type DossierSection = (typeof DOSSIER_SECTIONS)[number];
 
 export interface Dossier {
+  /** 这一份的编号（存档靠它记住自己用的是哪一份）。由 dossierId 算出，不听模型的。 */
+  id: string;
   /** 人物名（书里的）。 */
   name: string;
   /** 立传时重点写了和谁的关系（'' = 没有特定的人）。 */
@@ -55,6 +57,33 @@ export interface Dossier {
   promptVersion: string;
   createdAt: number;
 }
+
+/** 小传的索引行：不带正文和原文摘录，挑哪一份用它就够。 */
+export type DossierMeta = Pick<Dossier, 'id' | 'name' | 'focus' | 'at' | 'partial' | 'promptVersion' | 'createdAt'>;
+
+export function metaOfDossier(d: DossierMeta): DossierMeta {
+  return { id: d.id, name: d.name, focus: d.focus, at: { ...d.at }, partial: d.partial, promptVersion: d.promptVersion, createdAt: d.createdAt };
+}
+
+function fnv1a(s: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(36);
+}
+
+/**
+ * 一份小传的编号：立传时间 + 「谁、侧重谁、哪个位置、哪版提示词」的散列。只含字母数字和连字符（要当文件名用）。
+ * 老版本存下来的小传没有编号，读回来时用同一个算法补，所以同一份东西每次补出来的都一样。纯函数。
+ */
+export function dossierId(p: Pick<Dossier, 'name' | 'focus' | 'at' | 'promptVersion' | 'createdAt'>): string {
+  const when = Math.max(0, Math.floor(Number.isFinite(p.createdAt) ? p.createdAt : 0)).toString(36);
+  return `d${when}-${fnv1a(`${p.name}\u0001${p.focus}\u0001${p.at.chapterIdx}:${p.at.blockIdx}\u0001${p.promptVersion}`)}`;
+}
+
+const ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
 
 // ───────────────────────────── 提示词 ─────────────────────────────
 
@@ -221,33 +250,25 @@ export function assembleDossier(p: {
   }
   // 至少要立住两节，否则当作没写成。
   if (Object.keys(sections).length < 2) return null;
-  return {
-    name: p.name,
-    focus: p.focus,
-    at: { ...p.at },
-    sections,
-    quotes,
-    runs: p.runs,
-    partial: p.partial,
-    model: p.model,
-    promptVersion: DOSSIER_PROMPT_VERSION,
-    createdAt: p.now,
-  };
+  const stamp = { name: p.name, focus: p.focus, at: { ...p.at }, promptVersion: DOSSIER_PROMPT_VERSION, createdAt: p.now };
+  return { id: dossierId(stamp), ...stamp, sections, quotes, runs: p.runs, partial: p.partial, model: p.model };
 }
 
 // ───────────────────────────── 取用 ─────────────────────────────
 
 /**
- * 取一份能用的小传：同一个人、同一个侧重对象、立传位置不晚于读者当前位置，取最新的。
- * 没有就返回 null（要另立）。这是小传的防剧透门。
+ * 取一份能用的小传：同一个人、同一个侧重对象、立传位置不晚于给定的位置，取位置最靠后的
+ *（同一个位置有几份就取最新立的）。没有就返回 null（要另立）。这是小传的防剧透门。
+ * 只看索引行就能挑，所以正文和索引都能传进来。
  */
-export function pickDossier(list: Dossier[], name: string, focus: string, pos: ReadPos): Dossier | null {
-  let best: Dossier | null = null;
+export function pickDossier<T extends DossierMeta>(list: T[], name: string, focus: string, pos: ReadPos): T | null {
+  let best: T | null = null;
   for (const d of list) {
     if (d.name !== name || d.focus !== focus) continue;
     if (d.promptVersion !== DOSSIER_PROMPT_VERSION) continue;
     if (!posLE(d.at, pos)) continue;
-    if (!best || comparePos(d.at, best.at) > 0) best = d;
+    const cmp = best ? comparePos(d.at, best.at) : 1;
+    if (cmp > 0 || (cmp === 0 && best && d.createdAt > best.createdAt)) best = d;
   }
   return best;
 }
@@ -260,17 +281,58 @@ export function isDossierStale(d: Dossier, pos: ReadPos, fresh: PassageRun[]): b
   return pos.chapterIdx - d.at.chapterIdx >= 2;
 }
 
-const KEEP_VERSIONS = 3;
+/**
+ * 同一个人、同一个侧重，没有存档在用的小传最多留这么多份（超出丢最早立的）。
+ * 以前只留三版，读者回到旧位置时那一份多半已经被挤掉、只能重立；现在一份一个文件，留着不碍事，
+ * 这个数只是防止无限长下去。存档正在用的不算在里面，永远不丢。
+ */
+export const KEEP_UNREFERENCED = 40;
 
-/** 把新立的小传放进列表：同一个人同一侧重最多留最近几版（往回翻时旧版还用得上）。 */
-export function upsertDossier(list: Dossier[], d: Dossier): Dossier[] {
-  const same = list.filter((x) => x.name === d.name && x.focus === d.focus && comparePos(x.at, d.at) !== 0);
-  const others = list.filter((x) => !(x.name === d.name && x.focus === d.focus));
-  // 刚立的这一版一定留下（读者回翻时它比旧版都早，按位置裁会把它当场裁掉，然后每一轮都重立）；
-  // 其余的留位置最靠后的几版。
-  const older = same.sort((a, b) => comparePos(a.at, b.at)).slice(-(KEEP_VERSIONS - 1));
-  const kept = [...older, d].sort((a, b) => comparePos(a.at, b.at));
-  return [...others, ...kept];
+/**
+ * 放进一份新立的小传之后，索引里哪些留、哪些丢。纯函数。
+ *
+ * - 存档引用着的（referenced）一律留：存档钉住的就是它，丢了那场戏就换了底。
+ * - 旧版提示词立的、又没有存档在用的：丢。pickDossier 不认旧版，留着只占地方，也不该占名额。
+ * - 同一个人、同一侧重、同一位置、同一版本有更新的一份（手动重立）：旧的那份没人用就丢。
+ * - 其余的都留，直到超过 KEEP_UNREFERENCED，丢最早立的；刚放进来的这一份不丢。
+ *
+ * referenced 为 null = 这次没读成存档列表，不知道谁在用：只加不丢。
+ */
+export function pruneDossiers(
+  list: DossierMeta[],
+  added: DossierMeta,
+  referenced: ReadonlySet<string> | null,
+): { keep: DossierMeta[]; drop: DossierMeta[] } {
+  const all = [...list.filter((x) => x.id !== added.id), added];
+  if (!referenced) return { keep: all, drop: [] };
+  const dropIds = new Set<string>();
+  const groupOf = (x: DossierMeta) => `${x.name}\u0001${x.focus}`;
+  const groups = new Map<string, DossierMeta[]>();
+  for (const x of all) {
+    if (x.id === added.id || referenced.has(x.id)) continue;
+    if (x.promptVersion !== DOSSIER_PROMPT_VERSION) {
+      dropIds.add(x.id);
+      continue;
+    }
+    const superseded = all.some(
+      (y) =>
+        y.id !== x.id && groupOf(y) === groupOf(x) && y.promptVersion === x.promptVersion && comparePos(y.at, x.at) === 0 &&
+        (y.createdAt > x.createdAt || (y.createdAt === x.createdAt && y.id === added.id)),
+    );
+    if (superseded) {
+      dropIds.add(x.id);
+      continue;
+    }
+    groups.set(groupOf(x), [...(groups.get(groupOf(x)) ?? []), x]);
+  }
+  for (const [key, loose] of groups) {
+    // 刚放进来的那一份没人引用时也占一个名额
+    const room = Math.max(0, KEEP_UNREFERENCED - (groupOf(added) === key && !referenced.has(added.id) ? 1 : 0));
+    if (loose.length <= room) continue;
+    const oldestFirst = [...loose].sort((a, b) => a.createdAt - b.createdAt || comparePos(a.at, b.at));
+    for (const x of oldestFirst.slice(0, loose.length - room)) dropIds.add(x.id);
+  }
+  return { keep: all.filter((x) => !dropIds.has(x.id)), drop: all.filter((x) => dropIds.has(x.id)) };
 }
 
 // ───────────────────────────── 给写手看的样子 ─────────────────────────────
@@ -313,15 +375,46 @@ export function sanitizeDossiers(raw: unknown): Dossier[] {
       }
     }
     if (Object.keys(sections).length === 0) continue;
-    out.push({
+    const stamp = {
       name: r.name.trim(),
       focus: typeof r.focus === 'string' ? r.focus : '',
       at,
+      promptVersion: typeof r.promptVersion === 'string' ? r.promptVersion : '',
+      createdAt: typeof r.createdAt === 'number' && Number.isFinite(r.createdAt) ? r.createdAt : 0,
+    };
+    out.push({
+      // 老版本存的没有编号：照同一个算法补一个
+      id: typeof r.id === 'string' && ID_RE.test(r.id) ? r.id : dossierId(stamp),
+      ...stamp,
       sections,
       quotes: Array.isArray(r.quotes) ? r.quotes.filter((q): q is string => typeof q === 'string' && q.length > 0).slice(0, 16) : [],
       runs: sanitizeRuns(r.runs),
       partial: r.partial === true,
       model: typeof r.model === 'string' ? r.model : '',
+    });
+  }
+  return out;
+}
+
+/** 磁盘上读回来的索引 → 合法的索引行；坏的、重复的丢掉，永不抛。 */
+export function sanitizeDossierIndex(raw: unknown): DossierMeta[] {
+  if (!Array.isArray(raw)) return [];
+  const out: DossierMeta[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const r = item as Record<string, unknown>;
+    if (typeof r.id !== 'string' || !ID_RE.test(r.id) || seen.has(r.id)) continue;
+    if (typeof r.name !== 'string' || !r.name.trim()) continue;
+    const at = sanitizePos(r.at);
+    if (!at) continue;
+    seen.add(r.id);
+    out.push({
+      id: r.id,
+      name: r.name.trim(),
+      focus: typeof r.focus === 'string' ? r.focus : '',
+      at,
+      partial: r.partial === true,
       promptVersion: typeof r.promptVersion === 'string' ? r.promptVersion : '',
       createdAt: typeof r.createdAt === 'number' && Number.isFinite(r.createdAt) ? r.createdAt : 0,
     });

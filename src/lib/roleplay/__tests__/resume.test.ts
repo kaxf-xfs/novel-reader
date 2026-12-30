@@ -46,8 +46,8 @@ function controllerWith(reply: (req: FakeRequest, n: number) => FakeReply, mode:
     return '{}';
   });
   const deps: RoleplayDeps = { fs: b.fs, store, config: TEST_CONFIG, fetchStream: fetch, fetchPlain: fetch, now: () => 1000 };
-  const session = newSession({ bookId: 'book-1', mode, target: { name: '阿岚' }, persona: { kind: 'book', name: '石九' }, quality: 'fast', now: 5 });
-  const c = new RoleplayController({ getDeps: () => deps, book: b.book, chapters: b.chapters, getPos: () => POS, now: () => 2000, flushMs: 0 }, session);
+  const session = newSession({ bookId: 'book-1', mode, target: { name: '阿岚' }, persona: { kind: 'book', name: '石九' }, quality: 'fast', at: POS, now: 5 });
+  const c = new RoleplayController({ getDeps: () => deps, book: b.book, chapters: b.chapters, now: () => 2000, flushMs: 0 }, session);
   const idle = async () => {
     for (let i = 0; i < 400; i++) {
       if (!c.getState().busy && !c.getState().cardsBusy) return;

@@ -57,8 +57,8 @@ SIZE=375x667 ./shot.sh reader-dark-bar           # 换一台手机的尺寸 → 
 | `rpcard-<主题>` / `rpcard-<主题>-long` | 人物卡底部的「问 AI」+「和 TA 入戏」；`long` 是名字很长时改成上下排 |
 | `rpgate-<主题>` / `rpgate-<主题>-config` | 没同意外发 / 没配置 AI 时的引导 |
 | `rphome-<主题>` | 首页，有存档。`-empty` 没有存档，`-loading` 读取中，`-broken` 有一档读不出来 |
-| `rpnew-<主题>` | 新开一档（对话，已选对方）。`-blank` 什么都没选，`-story` 番外 + 由头灵感，`-ideas` 正在想由头（先立传），`-custom` 自己设一个人物，`-customtidy` 同上、滚到设定框下的「整理一下」，`-customtidied` 设定刚整理过（出「撤销」），`-customtidying` 正在整理 |
-| `rpchat-<主题>` | 对话页，聊了几轮。`-empty` 空档，`-dossier` 正在立传，`-thinking` 等对方开口，`-writing` 正在出字，`-error` 出错，`-stopped` 被停下，`-cut` 锁屏 / 切走时断了（接着写 / 重写），`-notice`「换一个写法」没换成，`-more`「更多」菜单 |
+| `rpnew-<主题>` | 新开一档（对话，已选对方）。`-blank` 什么都没选，`-story` 番外 + 由头灵感，`-ideas` 正在想由头（先立传），`-custom` 自己设一个人物，`-customtidy` 同上、滚到设定框下的「整理一下」，`-customtidied` 设定刚整理过（出「撤销」），`-customtidying` 正在整理，`-when` 挑时间点的那一页（从哪里起），`-early` 挑了更早的一章之后 |
+| `rpchat-<主题>` | 对话页，聊了几轮。`-empty` 空档，`-dossier` 正在立传，`-thinking` 等对方开口，`-writing` 正在出字，`-error` 出错，`-stopped` 被停下，`-cut` 锁屏 / 切走时断了（接着写 / 重写），`-notice`「换一个写法」没换成，`-more`「更多」菜单，`-ask` 读远了再点开旧存档（顶上问要不要让 TA 知道后来的事），`-askmore` 同上、点开「更多」，`-preparing` 正在备小传（重立 / 挪时间点） |
 | `rpstory-<主题>` | 番外页，正文开头。`-cards` 行动卡展开一张，`-writing` 正在写，`-dossier` 正在翻原文，`-cardsbusy` 正在出卡，`-nocards` 卡没出成，`-error` 这一段没写成，`-cut` 写到一半断了（接着写 / 从头重写），`-compose` 自己写一句，`-edit` 修改一张卡 |
 | `rpdossier-<主题>` / `rpdossier-<主题>-none` | 人物小传页 / 还没立过 |
 

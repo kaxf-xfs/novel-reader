@@ -27,6 +27,21 @@ export function samePos(a: ReadPos, b: ReadPos): boolean {
   return comparePos(a, b) === 0;
 }
 
+/** 几个位置里最靠后的那个（null / undefined 跳过）；一个都没有返回 null。 */
+export function maxPos(...list: (ReadPos | null | undefined)[]): ReadPos | null {
+  let best: ReadPos | null = null;
+  for (const p of list) if (p && (!best || comparePos(p, best) > 0)) best = p;
+  return best ? { ...best } : null;
+}
+
+/**
+ * 图鉴、读书笔记给到第几章（含）：时间点所在的那一章通常还没读完，只给到前一章；
+ * 时间点正好是这一章的最后一段（wholeChapter）时，这一章已经整章读过，给到这一章。
+ */
+export function codexCutoff(pos: ReadPos, wholeChapter = false): number {
+  return wholeChapter ? pos.chapterIdx : pos.chapterIdx - 1;
+}
+
 /** 把任意来源的位置收成合法值（负数、小数、越界章号都夹回去）。 */
 export function clampPos(pos: ReadPos, chapterCount: number): ReadPos {
   const last = Math.max(0, chapterCount - 1);

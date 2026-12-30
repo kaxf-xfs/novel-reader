@@ -241,9 +241,8 @@ describe('一整轮（端到端防剧透）', () => {
 describe('RoleplayController', () => {
   function controller(mode: 'chat' | 'story', reply?: Parameters<typeof setup>[0]) {
     const s = setup(reply);
-    const session = newSession({ bookId: 'book-1', mode, target: { name: '阿岚' }, persona: { kind: 'book', name: '石九' }, quality: 'fast', now: 5 });
-    let pos = POS;
-    const c = new RoleplayController({ getDeps: () => s.deps, book: s.b.book, chapters: s.b.chapters, getPos: () => pos, now: () => 2000, flushMs: 0 }, session);
+    const session = newSession({ bookId: 'book-1', mode, target: { name: '阿岚' }, persona: { kind: 'book', name: '石九' }, quality: 'fast', at: POS, now: 5 });
+    const c = new RoleplayController({ getDeps: () => s.deps, book: s.b.book, chapters: s.b.chapters, now: () => 2000, flushMs: 0 }, session);
     const states: ControllerState[] = [];
     c.subscribe((st) => states.push(st));
     const idle = async () => {
@@ -254,7 +253,7 @@ describe('RoleplayController', () => {
       }
       throw new Error('controller did not settle');
     };
-    return { ...s, c, states, idle, setPos: (p: typeof POS) => (pos = p) };
+    return { ...s, c, states, idle };
   }
 
   it('对话：说一句 → 对方回应写成 → 存档落盘；每一轮记着当时读到的位置', async () => {
@@ -327,8 +326,8 @@ describe('RoleplayController', () => {
 
   it('读过的部分里没有这个人：给出入戏自己的说法', async () => {
     const s = setup();
-    const session = newSession({ bookId: 'book-1', mode: 'chat', target: { name: '路人甲' }, persona: { kind: 'custom', name: '我' }, quality: 'fast' });
-    const c = new RoleplayController({ getDeps: () => s.deps, book: s.b.book, chapters: s.b.chapters, getPos: () => POS, flushMs: 0 }, session);
+    const session = newSession({ bookId: 'book-1', mode: 'chat', target: { name: '路人甲' }, persona: { kind: 'custom', name: '我' }, quality: 'fast', at: POS });
+    const c = new RoleplayController({ getDeps: () => s.deps, book: s.b.book, chapters: s.b.chapters, flushMs: 0 }, session);
     c.send('在吗');
     for (let i = 0; i < 100 && c.getState().busy; i++) await new Promise((r) => setTimeout(r, 5));
     expect(c.getState().session.turns[1].errorText).toContain('读过的部分里还没有写到路人甲');
@@ -378,9 +377,9 @@ describe('RoleplayController', () => {
 
   it('只剩读者那句话（还没出字就被杀掉）：重试是补写这一轮，不再追加一句，由头还是由头', async () => {
     const s = setup();
-    const session = newSession({ bookId: 'book-1', mode: 'story', target: { name: '阿岚' }, persona: { kind: 'book', name: '石九' }, quality: 'fast' });
+    const session = newSession({ bookId: 'book-1', mode: 'story', target: { name: '阿岚' }, persona: { kind: 'book', name: '石九' }, quality: 'fast', at: POS });
     session.turns = [userTurn('夜里，帐中', 'premise')];
-    const c = new RoleplayController({ getDeps: () => s.deps, book: s.b.book, chapters: s.b.chapters, getPos: () => POS, flushMs: 0 }, session);
+    const c = new RoleplayController({ getDeps: () => s.deps, book: s.b.book, chapters: s.b.chapters, flushMs: 0 }, session);
     expect(c.retry()).toBe(true);
     for (let i = 0; i < 300 && (c.getState().busy || c.getState().cardsBusy || c.getState().session.turns.length < 2); i++) await new Promise((r) => setTimeout(r, 5));
     const turns = c.getState().session.turns;
@@ -449,16 +448,15 @@ describe('RoleplayController', () => {
     expect(last.cardsFailed).toBeUndefined();
   });
 
-  it('读者读到了后面再回来接着聊：新的一轮按新的位置', async () => {
-    const { c, idle, setPos } = controller('chat');
+  it('每一轮都盖着存档自己的时间点（不看屏幕翻到哪；钉住的各种情况见 progress.test.ts）', async () => {
+    const { c, idle } = controller('chat');
     c.send('在吗');
     await idle();
-    setPos({ chapterIdx: 2, blockIdx: 1 });
     c.send('后来呢');
     await idle();
-    const turns = c.getState().session.turns;
-    expect(turns[1].pos).toEqual(POS);
-    expect(turns[3].pos).toEqual({ chapterIdx: 2, blockIdx: 1 });
+    const { session } = c.getState();
+    expect(session.at).toEqual(POS);
+    expect(session.turns.map((t) => t.pos)).toEqual([POS, POS, POS, POS]);
   });
 
   it('离开这个存档之后不再通知界面', async () => {

@@ -25,6 +25,8 @@ export interface RoleplayHomeProps {
   chapterLabel: string;
   /** 阅读主题（头像字标用）。 */
   theme: Theme;
+  /** 章名（存档行写明这场戏停在哪一章）。 */
+  chapterTitle: (chapterIdx: number) => string;
   /** 这本书的存档；null = 还在读。 */
   sessions: SessionMeta[] | null;
   /** 点了但读不出来的那一档。 */
@@ -45,7 +47,7 @@ export function confirmDelete(target: string, mode: RoleplayMode, onYes: () => v
   ]);
 }
 
-export function RoleplayHome({ chapterLabel, theme, sessions, brokenId, onNew, onOpen, onDelete, onClose, now = Date.now }: RoleplayHomeProps) {
+export function RoleplayHome({ chapterLabel, chapterTitle, theme, sessions, brokenId, onNew, onOpen, onDelete, onClose, now = Date.now }: RoleplayHomeProps) {
   const p = usePalette();
   return (
     <View style={styles.root} testID="rp-home">
@@ -105,7 +107,7 @@ export function RoleplayHome({ chapterLabel, theme, sessions, brokenId, onNew, o
                   scale={1}
                   style={styles.rowMain}
                   testID={`rp-save-${m.id}`}
-                  accessibilityLabel={`${MODE_LABEL[m.mode]}：${m.target}，你是${m.persona.name}。接着来`}
+                  accessibilityLabel={`${MODE_LABEL[m.mode]}：${m.target}，你是${m.persona.name}，停在${chapterTitle(m.at.chapterIdx)}。接着来`}
                 >
                   <Avatar name={m.target} theme={theme} size={44} />
                   <View style={styles.rowText}>
@@ -123,6 +125,10 @@ export function RoleplayHome({ chapterLabel, theme, sessions, brokenId, onNew, o
                     </Text>
                     <Text style={[styles.rowWhen, { color: p.faint }]} numberOfLines={1}>
                       {[m.rounds > 0 ? `${m.rounds} ${m.mode === 'chat' ? '轮' : '段'}` : '', formatWhen(m.updatedAt, now())].filter(Boolean).join(' · ')}
+                    </Text>
+                    {/* 这场戏停在书里哪儿：章名单独一行，长了从尾巴省略，不挤掉轮数和时间 */}
+                    <Text style={[styles.rowWhen, { color: p.faint }]} numberOfLines={1} testID={`rp-save-at-${m.id}`}>
+                      {`停在 ${chapterTitle(m.at.chapterIdx)}`}
                     </Text>
                   </View>
                 </Tap>
@@ -162,7 +168,7 @@ const styles = StyleSheet.create({
 
   sectionLabel: { marginTop: space.xxxl, marginBottom: space.xs },
 
-  row: { flexDirection: 'row', alignItems: 'center', minHeight: 76 },
+  row: { flexDirection: 'row', alignItems: 'center', minHeight: 92 },
   rowMain: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: space.md, paddingVertical: space.md, minHeight: HIT },
   rowText: { flex: 1, minWidth: 0 },
   rowHead: { flexDirection: 'row', alignItems: 'center', gap: space.sm },

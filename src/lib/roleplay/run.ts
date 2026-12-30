@@ -3,6 +3,9 @@
  *
  * 防剧透的边界都在下层（passages.ts 只读已读原文，dossier.ts 按阅读位置取小传）；
  * 这里只保证每一步拿的都是同一个 pos。
+ *
+ * pos 是「这场戏的时间点」：新开时读者定的（默认眼下，也可以往前选），存档钉着它，
+ * 不跟着屏幕翻到哪走。存档还钉着自己用的那份小传（pinnedId）：有它就一直用它，不再重立。
  */
 
 import { AiError } from '../ai/client';
@@ -14,7 +17,7 @@ import {
 } from './dossier';
 import { complete, generate, resolveModel } from './engine';
 import { chooseExcerpts, formatExcerpts, readChapterBlocksUpTo, scanCharacterRuns, type NameSet, type PassageRun } from './passages';
-import type { ReadPos } from './position';
+import { posLE, type ReadPos } from './position';
 import {
   cardsMessages, chatMessages, dropTargetCards, parseCards, parseIdeas, premiseIdeasMessages, storyMessages, tidyNoteMessages, weighMessages, type PromptContext,
 } from './prompts';
@@ -35,7 +38,7 @@ export interface RoleplayDeps {
 export interface BookScope {
   book: BookRecord;
   chapters: ChapterRecord[];
-  /** 读者眼下读到的位置。这一轮里所有东西都以它为界。 */
+  /** 这场戏的时间点（读者读到过的某个位置）。这一轮里所有东西都以它为界。 */
   pos: ReadPos;
 }
 
@@ -55,6 +58,10 @@ export interface EnsureDossierParams extends BookScope {
   signal?: AbortSignal;
   /** 测试用：扫原文的时间上限。 */
   scanBudgetMs?: number;
+  /** 存档钉着的那一份（编号）。还在、对得上人、不晚于 pos，就用它，不看新不新。 */
+  pinnedId?: string;
+  /** 读者点了「重立小传」：不管手里有没有，按 pos 重立一份；立不成就报错，不拿旧的顶。 */
+  force?: boolean;
 }
 
 export interface EnsuredDossier {
@@ -63,18 +70,49 @@ export interface EnsuredDossier {
   fresh: PassageRun[];
   /** 这次是不是新立的（花了一次模型调用）。 */
   built: boolean;
+  /**
+   * 这一份已经过期、该重立，但重立没成（或刚失败过、还在等下次再试）：先拿它加上新读到的原文顶着。
+   * 顶着用的不能往存档上钉——钉了就不再判过期，一次断网会把一份过期的小传锁死。
+   */
+  fallback?: true;
 }
 
 /**
- * 取这个人的小传；没有、或者之后又读了不少他的戏，就按眼下的位置重立一份。
- * 重立失败而手里有旧的，就先用旧的（加上新读到的原文），不让一次失败挡住整场。
+ * 取这个人的小传。
+ *  - 存档钉着一份（pinnedId）：就用它。这场戏从头到尾是同一个人，不因为别处又立了新的而换底。
+ *  - 没钉：取不晚于 pos 的最近一份；没有、或者它之后到 pos 之间又有不少他的戏，就按 pos 重立。
+ *    重立失败而手里有旧的，先用旧的（加上新读到的原文），不让一次失败挡住整场——
+ *    这时带上 fallback 标记：只是顶一下，调用方不能把它当成「这一档的小传」钉住，过一阵还要再试。
+ *  - force：读者要重立，直接立。
  */
 export async function ensureDossier(deps: RoleplayDeps, p: EnsureDossierParams): Promise<EnsuredDossier> {
   const { book, chapters, pos, who, signal } = p;
   const focusName = p.focus?.name ?? '';
   const now = deps.now ?? Date.now;
-  const list = await deps.store.loadDossiers(book.id);
-  const current = pickDossier(list, who.name, focusName, pos);
+  const usable = (d: Dossier | null): d is Dossier => !!d && d.name === who.name && d.focus === focusName && posLE(d.at, pos);
+  let current: Dossier | null = null;
+  let pinned = false;
+  if (!p.force) {
+    if (p.pinnedId) {
+      const d = await deps.store.loadDossier(book.id, p.pinnedId);
+      // 钉着的那份晚于时间点（不该发生）就不用：防剧透的门不为它开。
+      if (usable(d)) {
+        current = d;
+        pinned = true;
+      }
+    }
+    if (!current) {
+      // 索引里挑中的那份打不开（文件坏了）：换下一份，不拿它卡住。
+      let metas = await deps.store.listDossiers(book.id);
+      for (let i = 0; i < 4 && !current; i++) {
+        const meta = pickDossier(metas, who.name, focusName, pos);
+        if (!meta) break;
+        const d = await deps.store.loadDossier(book.id, meta.id);
+        if (usable(d)) current = d;
+        else metas = metas.filter((m) => m.id !== meta.id);
+      }
+    }
+  }
   const posKey = `${book.id}|${who.name}|${focusName}|${pos.chapterIdx}:${pos.blockIdx}`;
   let fresh: PassageRun[] = [];
   if (current) {
@@ -89,16 +127,17 @@ export async function ensureDossier(deps: RoleplayDeps, p: EnsureDossierParams):
       ).runs;
       if (!signal?.aborted) remember(freshCache, freshKey, fresh);
     }
-    if (!isDossierStale(current, pos, fresh)) return { dossier: current, fresh, built: false };
+    if (pinned || !isDossierStale(current, pos, fresh)) return { dossier: current, fresh, built: false };
     // 这个位置刚重立失败过：先用旧的，隔一阵再试，不让每一轮都白等一分钟、白花一次钱。
     const failedAt = rebuildFailed.get(posKey);
-    if (failedAt !== undefined && now() - failedAt < REBUILD_RETRY_MS) return { dossier: current, fresh, built: false };
+    if (failedAt !== undefined && now() - failedAt < REBUILD_RETRY_MS) return { dossier: current, fresh, built: false, fallback: true };
   }
 
   p.onStage?.({ kind: 'dossier', who: who.name, step: 'scan' });
   const scan = await scanCharacterRuns(deps, { book, chapters, pos, target: who, focus: p.focus, budgetMs: p.scanBudgetMs, signal });
   if (signal?.aborted) throw new AiError('cancelled', '已取消');
   if (scan.runs.length === 0) {
+    // 扫不到新段落时旧的本来就不算过期，不是顶着用（不带 fallback）。
     if (current) return { dossier: current, fresh, built: false };
     throw new RoleplayError('not-found', `读过的部分里还没有写到${who.name}`);
   }
@@ -142,7 +181,7 @@ export async function ensureDossier(deps: RoleplayDeps, p: EnsureDossierParams):
     const cancelled = signal?.aborted || (e instanceof AiError && e.kind === 'cancelled');
     if (current && !cancelled) {
       remember(rebuildFailed, posKey, now());
-      return { dossier: current, fresh, built: false };
+      return { dossier: current, fresh, built: false, fallback: true };
     }
     throw e;
   }
@@ -190,23 +229,36 @@ export async function readRecentTail(deps: { fs: FileGateway }, scope: BookScope
 export interface PrepareParams extends BookScope {
   target: NameSet;
   persona: Persona;
-  codexNotesFor?: (name: string) => string | undefined;
+  /** 图鉴里记的这个人的事。pos 是这场戏的时间点：只许给到那时为止的。 */
+  codexNotesFor?: (name: string, pos: ReadPos) => string | undefined;
   onStage?: (stage: RoleplayStage) => void;
   signal?: AbortSignal;
   scanBudgetMs?: number;
+  /** 存档钉着的两份小传（编号）。 */
+  pins?: { target?: string; persona?: string };
+  /** 读者点了「重立小传」：两个人都按 pos 重立。 */
+  force?: boolean;
+}
+
+/** 备好的底子，外加「哪一份小传只是顶着用的」。 */
+export interface PreparedContext extends PromptContext {
+  /** 重立没成、先拿旧的顶着的那几份（见 EnsuredDossier.fallback）。存档不钉它们。 */
+  fallback?: { target?: true; persona?: true };
 }
 
 /** 备好这一轮要用的全部底子：对方的小传、读者代入的人的小传（书里的人才有）、读到这里。 */
-export async function prepareContext(deps: RoleplayDeps, p: PrepareParams): Promise<PromptContext> {
+export async function prepareContext(deps: RoleplayDeps, p: PrepareParams): Promise<PreparedContext> {
   const { book, chapters, pos, target, persona, signal } = p;
   const personaNames: NameSet | null = persona.kind === 'book' ? { name: persona.name, aliases: persona.aliases } : null;
   const targetJob = ensureDossier(deps, {
-    book, chapters, pos, who: target, focus: personaNames, codexNotes: p.codexNotesFor?.(target.name), onStage: p.onStage, signal, scanBudgetMs: p.scanBudgetMs,
+    book, chapters, pos, who: target, focus: personaNames, codexNotes: p.codexNotesFor?.(target.name, pos), onStage: p.onStage, signal, scanBudgetMs: p.scanBudgetMs,
+    pinnedId: p.pins?.target, force: p.force,
   });
   // 读者代入的是书里的人：也给他立一份（番外里要写他；对话里对方得知道面前是谁）。并着立，省等待。
   const personaJob = personaNames
     ? ensureDossier(deps, {
-        book, chapters, pos, who: personaNames, focus: target, codexNotes: p.codexNotesFor?.(personaNames.name), onStage: p.onStage, signal, scanBudgetMs: p.scanBudgetMs,
+        book, chapters, pos, who: personaNames, focus: target, codexNotes: p.codexNotesFor?.(personaNames.name, pos), onStage: p.onStage, signal, scanBudgetMs: p.scanBudgetMs,
+        pinnedId: p.pins?.persona, force: p.force,
       }).catch((e: unknown) => {
         // 他的小传立不成不挡路（对方的小传里本来就写了两人的关系）；但取消、Key 不对这类要照常报。
         if (e instanceof RoleplayError) return null;
@@ -222,7 +274,11 @@ export async function prepareContext(deps: RoleplayDeps, p: PrepareParams): Prom
       recent = `（上面的小传写成之后，读者又读到了这些）\n${freshText}\n\n${recent}`;
     }
   }
-  return { bookTitle: book.title, chapters, target: t.dossier, persona, personaDossier: pd?.dossier ?? null, recent };
+  const fallback = { ...(t.fallback ? { target: true as const } : {}), ...(pd?.fallback ? { persona: true as const } : {}) };
+  return {
+    bookTitle: book.title, chapters, target: t.dossier, persona, personaDossier: pd?.dossier ?? null, recent,
+    ...(fallback.target || fallback.persona ? { fallback } : {}),
+  };
 }
 
 /** 模型偶尔会在开头加个标题、在末尾加一句「未完待续」：去掉。 */
@@ -258,7 +314,7 @@ export interface RunTurnResult {
   cutOff: boolean;
   /** 这次是整段返回的（没能逐字显示）。 */
   whole: boolean;
-  ctx: PromptContext;
+  ctx: PreparedContext;
   /** 先替对方算的那笔账（开了 weigh 才有）。 */
   weigh?: string;
 }

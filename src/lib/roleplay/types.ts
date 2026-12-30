@@ -77,6 +77,37 @@ export interface RoleplaySession {
   createdAt: number;
   updatedAt: number;
   turns: RoleplayTurn[];
+  /**
+   * 这场戏的时间点：对方只知道书里到这里为止的事。新开时定下，之后每一轮都按它取材，
+   * 不跟着屏幕翻到哪走；只有读者点了「让 TA 知道后来的事」才往后挪。
+   * 老版本的存档没有这一项，读回来时取最后一轮的位置。
+   */
+  at: ReadPos;
+  /** 这场戏用的是哪一份小传（编号）。立好 / 取到之后记下，之后一直用这一份。 */
+  dossiers?: SessionDossiers;
+  /**
+   * 读者被问过「要不要让 TA 知道后来的事」、选了不换：那时读到的位置。
+   * 之后读得更远（到了更后面的章）才再问，不是每次点开都问。
+   */
+  keptAt?: ReadPos;
+  /**
+   * 时间点正好落在这一章的最后一段（新开时挑的「读完这一章的时候」）：这一章算整章读完，
+   * 图鉴和读书笔记可以给到这一章。没有这个标记时，时间点所在的那一章按「还没读完」算（给到前一章）。
+   * 时间点一挪就去掉。
+   */
+  atEnd?: true;
+  /**
+   * 这一档不主动问「要不要让 TA 知道后来的事」：新开时读者故意挑了比眼下早的时间点，或者被问过两次都选了不换。
+   * 「更多」里的入口一直在。时间点一挪就去掉（挪过之后读远了可以再问）。
+   */
+  quiet?: true;
+}
+
+export interface SessionDossiers {
+  /** 对方的小传。 */
+  target?: string;
+  /** 读者代入的人的小传（书里的人才有）。 */
+  persona?: string;
 }
 
 /** 存档列表里的一行（不带正文）。 */
@@ -91,8 +122,10 @@ export interface SessionMeta {
   rounds: number;
   /** 最后一轮的开头几十个字。 */
   preview: string;
-  /** 最近一轮产生时读到的位置。 */
+  /** 这场戏的时间点（停在书里哪儿）。 */
   at: ReadPos;
+  /** 这一档用着的小传编号（清理小传时靠它知道哪些不能丢）。 */
+  dossierIds: string[];
 }
 
 export interface RoleplayPrefs {

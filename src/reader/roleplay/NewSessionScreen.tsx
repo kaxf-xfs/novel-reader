@@ -1,30 +1,37 @@
 /**
- * 入戏 · 新开一档：和谁、我是谁、玩法、文笔，一屏定完，底部一个「开始」。
+ * 入戏 · 新开一档：和谁、我是谁、从哪里起、玩法、文笔，一屏定完，底部一个「开始」。
+ *
+ * 「从哪里起」是这场戏的时间点：默认眼下，也可以往前挑任意一章（上限是读到过的最远的地方），
+ * 不用为了入戏把书翻回去。定下之后存档就钉在那里。选了更早的时间点，人物名单也换成那时的图鉴。
  *
  * 这一页只做选择，不发请求——例外是读者自己点的两个：「帮我想几个」（番外的由头灵感）和
  * 「自己设一个」设定框下的「整理一下」（语音输入的设定修错字、理顺）。
  * 「开始」之后才建存档；立传、写第一轮都在存档页里做，等待也在那里说清楚。
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Keyboard, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { AiError } from '../../lib/ai/client';
 import type { Codex } from '../../lib/ai/codex';
 import type { BookRecord, ChapterRecord } from '../../lib/import/repository';
 import { codexNameSet } from '../../lib/roleplay/codexNotes';
 import { newSession, roleplayErrorText } from '../../lib/roleplay/controller';
-import { pickDossier } from '../../lib/roleplay/dossier';
-import type { ReadPos } from '../../lib/roleplay/position';
+import { DOSSIER_PROMPT_VERSION, pickDossier, type DossierMeta } from '../../lib/roleplay/dossier';
+import { readChapterBlocksUpTo } from '../../lib/roleplay/passages';
+import { clampPos, codexCutoff, comparePos, maxPos, posLE, type ReadPos } from '../../lib/roleplay/position';
 import { runPremiseIdeas, tidyPersonaNote, type RoleplayDeps } from '../../lib/roleplay/run';
 import type { RoleplayStore } from '../../lib/roleplay/store';
 import { RoleplayError, type Persona, type RoleplayMode, type RoleplayPrefs, type RoleplayQuality, type RoleplaySession, type RoleplayStage } from '../../lib/roleplay/types';
+import { Icon } from '../../writer/icons';
 import { animateLayout } from '../../writer/story/parts';
 import { GUTTER, insets, radius, space, type } from '../../writer/theme';
 import { Button, Field, NavBar, Notice, Skeleton, Tap, usePalette } from '../../writer/ui';
 import { PeoplePicker } from './PeoplePicker';
 import { FieldLabel, LiveCard, QualityPicker, QuietNote, ScopeLine, Segmented, TextAction } from './parts';
 import { bookPersona, orderedPeople, resolveTypedName, topPerson, type PersonOption } from './people';
-import { firstTimeNotice, stageLine } from './stageText';
+import { useBackLayer } from './layers';
+import { chapterTitleAt, firstTimeNotice, newPointNotice, stageLine } from './stageText';
+import { TimePointScreen, type When, type WhenChoice } from './TimePointScreen';
 import { useKeyboardUp } from './useKeyboardUp';
 
 /** 「我是」先露几个人。 */
@@ -48,19 +55,26 @@ export interface NewSessionPreset {
   premise?: string;
   ideas?: string[];
   ideasStage?: RoleplayStage;
+  /** 直接摆出挑好的时间点 / 打开「从哪里起」那一页。 */
+  when?: When;
+  showWhen?: boolean;
 }
 
 export interface NewSessionProps {
   book: BookRecord;
   chapters: ChapterRecord[];
-  /** 已按阅读进度过滤过的图鉴。 */
+  /** 已按阅读进度过滤过的图鉴（眼下的）。 */
   codex: Codex;
+  /** 按任意一章过滤的图鉴（cutoff = 读完的最后一章）。选了更早的时间点时，人物名单用那时的。不传就一直用 codex。 */
+  codexAt?: (cutoffChapter: number) => Codex;
   presentNames: string[];
   getPos: () => ReadPos;
+  /** 读到过的最远的位置：时间点最远选到这里。 */
+  furthest: ReadPos;
   chapterLabel: string;
   store: RoleplayStore;
   getDeps: () => RoleplayDeps;
-  codexNotesFor: (name: string) => string | undefined;
+  codexNotesFor: (name: string, pos: ReadPos, wholeChapter?: boolean) => string | undefined;
   initialMode: RoleplayMode;
   /** 从人物卡进来时预选的对方。 */
   initialTarget?: string | null;
@@ -117,10 +131,29 @@ function defaultPersona(people: PersonOption[], last: Persona | undefined, targe
 }
 
 function Form(props: NewSessionProps & { prefs: RoleplayPrefs }) {
-  const { book, chapters, codex, presentNames, getPos, chapterLabel, store, getDeps, codexNotesFor, initialTarget, onBack, onStart, preset, prefs } = props;
+  const { book, chapters, presentNames, getPos, chapterLabel, store, getDeps, codexNotesFor, initialTarget, onBack, onStart, preset, prefs } = props;
   const p = usePalette();
   const keyboardUp = useKeyboardUp();
-  const people = useMemo(() => orderedPeople(codex, presentNames), [codex, presentNames]);
+
+  // ── 从哪里起（这场戏的时间点） ──────────────────────────────────────────
+  // 眼下的位置在打开这一页时取一次：读者在这一页里不会翻书。
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const nowPos = useMemo(() => clampPos(getPos(), chapters.length), [chapters.length]);
+  const furthest = useMemo(() => clampPos(maxPos(props.furthest, nowPos) ?? nowPos, chapters.length), [props.furthest, nowPos, chapters.length]);
+  const [when, setWhen] = useState<When>(preset?.when ?? { kind: 'now' });
+  const [showWhen, setShowWhen] = useState(!!preset?.showWhen);
+  const at = when.kind === 'now' ? nowPos : when.at;
+  /** 挑的是「读完这一章的时候」：这一章算整章读完，这一章才出场的人也能选。 */
+  const whole = when.kind === 'chapter' && !!when.whole;
+  useBackLayer(showWhen, () => setShowWhen(false));
+
+  // 选了别的时间点：人物名单、别名都按那时的图鉴来（那时还没出场的人不列）。
+  const codexAt = props.codexAt;
+  const codex = useMemo(
+    () => (when.kind !== 'now' && codexAt ? codexAt(codexCutoff(at, whole)) : props.codex),
+    [when.kind, codexAt, at.chapterIdx, whole, props.codex], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  const people = useMemo(() => orderedPeople(codex, when.kind === 'now' ? presentNames : []), [codex, presentNames, when.kind]);
 
   const [mode, setMode] = useState<RoleplayMode>(props.initialMode);
 
@@ -228,10 +261,10 @@ function Form(props: NewSessionProps & { prefs: RoleplayPrefs }) {
       const list = await runPremiseIdeas(getDeps(), {
         book,
         chapters,
-        pos: getPos(),
+        pos: at,
         target: codexNameSet(codex, targetName),
         persona: personaObj,
-        codexNotesFor,
+        codexNotesFor: (name, pos) => codexNotesFor(name, pos, whole),
         signal: ctrl.signal,
         onStage: (stage) => {
           if (mounted.current && !ctrl.signal.aborted) setIdeasRun((r) => (r ? { ...r, stage } : r));
@@ -297,23 +330,53 @@ function Form(props: NewSessionProps & { prefs: RoleplayPrefs }) {
   };
   const canUndoTidy = !!tidyUndo && customNote === tidyUndo.after;
 
-  // ── 第一次和这个人入戏要先立小传：提前说一声 ────────────────────────────
+  // ── 这个时间点有没有现成的小传：没有就提前说一声要等 ─────────────────────
   const focusName = personaObj?.kind === 'book' ? personaObj.name : '';
-  const [needsDossier, setNeedsDossier] = useState(false);
+  const [metas, setMetas] = useState<DossierMeta[]>([]);
   useEffect(() => {
-    if (!targetName) {
-      setNeedsDossier(false);
-      return;
-    }
     let alive = true;
-    void store.loadDossiers(book.id).then((list) => {
-      if (alive) setNeedsDossier(!pickDossier(list, targetName, focusName, getPos()));
-    });
+    void store.listDossiers(book.id).then((list) => alive && setMetas(list));
     return () => {
       alive = false;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [store, book.id, targetName, focusName]);
+    // 「帮我想几个」会顺带立传：想完再读一次
+  }, [store, book.id, ideas.length]);
+  /** 这两个人立过小传的位置（能直接挑的）：不超过读到的最远处，同一个位置只列一次，从后往前。 */
+  const points = useMemo(() => {
+    const seen = new Set<string>();
+    return metas
+      .filter((m) => !!targetName && m.name === targetName && m.focus === focusName && m.promptVersion === DOSSIER_PROMPT_VERSION && posLE(m.at, furthest))
+      .sort((a, b) => comparePos(b.at, a.at) || b.createdAt - a.createdAt)
+      .filter((m) => {
+        const key = `${m.at.chapterIdx}:${m.at.blockIdx}`;
+        return !seen.has(key) && !!seen.add(key);
+      });
+  }, [metas, targetName, focusName, furthest]);
+  const needsDossier = !!targetName && !pickDossier(metas, targetName, focusName, at);
+  const everBuilt = metas.some((m) => m.name === targetName && m.promptVersion === DOSSIER_PROMPT_VERSION);
+
+  /** 第几次挑时间点。挑「读完某一章」要先读一遍那一章有几段，是异步的：晚回来的结果不是最新那次挑的就不要了。 */
+  const pickSeq = useRef(0);
+  const pickWhen = async (choice: WhenChoice) => {
+    const seq = (pickSeq.current += 1);
+    setShowWhen(false);
+    if (choice.kind === 'now') return setWhen({ kind: 'now' });
+    if (choice.kind === 'point') return setWhen({ kind: 'point', at: choice.at });
+    const c = Math.min(Math.max(0, choice.chapterIdx), furthest.chapterIdx);
+    // 最远的那一章只到读到的那一段；更早的章算读完，位置落在这一章的最后一段。
+    let blockIdx = furthest.blockIdx;
+    let whole = false;
+    if (c < furthest.chapterIdx) {
+      try {
+        const blocks = await readChapterBlocksUpTo(getDeps().fs, book, chapters, c, { chapterIdx: c + 1, blockIdx: 0 });
+        blockIdx = Math.max(0, blocks.length - 1);
+        whole = true;
+      } catch {
+        blockIdx = 0; // 这一章读不出来：退到只看到章名，宁可少给不多给
+      }
+    }
+    if (mounted.current && seq === pickSeq.current) setWhen({ kind: 'chapter', at: { chapterIdx: c, blockIdx }, whole });
+  };
 
   // ── 能不能开始；不能的话差什么 ──────────────────────────────────────────
   const blocker = ((): string | null => {
@@ -323,6 +386,11 @@ function Form(props: NewSessionProps & { prefs: RoleplayPrefs }) {
       return personaMode === 'manual' ? '还差：写上你代入的人的名字' : '还差：选一下你是谁';
     }
     if (personaObj.name === targetName) return '对方和你不能是同一个人';
+    // 选了更早的时间点、名单换成了那时的图鉴：点选的人那时还没出场
+    if (when.kind !== 'now' && people.length > 0) {
+      if (targetMode === 'pick' && !people.some((x) => x.name === targetName)) return `那个时候书里还没写到${targetName}：换个时间点，或者换个人`;
+      if (personaMode === 'pick' && !people.some((x) => x.name === personaObj.name)) return `那个时候书里还没写到${personaObj.name}：换个时间点，或者换个人`;
+    }
     if (mode === 'story' && !premise.trim()) return '还差：写一句由头（想不出来就点「帮我想几个」）';
     return null;
   })();
@@ -338,6 +406,10 @@ function Form(props: NewSessionProps & { prefs: RoleplayPrefs }) {
       persona: personaObj,
       scene: mode === 'chat' ? scene : undefined,
       quality,
+      at,
+      atEnd: whole,
+      // 故意挑了比眼下早的时间点：这一档就是要停在那儿，之后不主动问要不要挪（「更多」里能点）。
+      quiet: comparePos(at, nowPos) < 0,
     });
     void store.savePrefs({ ...prefs, chatQuality: qualities.chat, storyQuality: qualities.story, lastPersona: personaObj });
     onStart(session, mode === 'story' ? premise.trim() : undefined);
@@ -353,8 +425,21 @@ function Form(props: NewSessionProps & { prefs: RoleplayPrefs }) {
   };
   const [scrolled, setScrolled] = useState(false);
 
-  const summary = personaObj && targetName ? `你是${personaObj.name}，${mode === 'chat' ? `和${targetName}对话` : `写一段和${targetName}的番外`}` : '';
-  const hint = blocker ?? (needsDossier ? firstTimeNotice(targetName) : summary);
+  const atTitle = chapterTitleAt(chapters, at.chapterIdx);
+  const summary =
+    personaObj && targetName
+      ? `你是${personaObj.name}，${mode === 'chat' ? `和${targetName}对话` : `写一段和${targetName}的番外`}${when.kind === 'now' ? '' : `，从「${atTitle}」起`}`
+      : '';
+  const hint = blocker ?? (needsDossier ? (everBuilt ? newPointNotice(targetName) : firstTimeNotice(targetName)) : summary);
+  const whenTitle = when.kind === 'now' ? `眼下 · ${atTitle}` : atTitle;
+  const whenSub =
+    when.kind === 'now'
+      ? '你现在读到的地方'
+      : when.kind === 'point' && !needsDossier
+        ? '这里立过小传，不用等'
+        : at.chapterIdx === furthest.chapterIdx
+          ? '你读到过的最远的地方'
+          : '读完这一章的时候';
   const ideasLine = ideasRun ? stageLine({ stage: ideasRun.stage, kind: 'ideas', target: targetName }) : null;
 
   return (
@@ -490,6 +575,31 @@ function Form(props: NewSessionProps & { prefs: RoleplayPrefs }) {
             )}
           </View>
 
+          {/* 从哪里起 */}
+          <View style={styles.section}>
+            <FieldLabel label="从哪里起" note="TA 只知道到这里为止的事" />
+            <Tap
+              onPress={() => {
+                Keyboard.dismiss();
+                setShowWhen(true);
+              }}
+              scale={0.985}
+              testID="rp-when"
+              accessibilityLabel={`从哪里起：${whenTitle}，${whenSub}。点了可以改`}
+              style={[styles.when, { backgroundColor: p.surface, borderColor: p.outline }]}
+            >
+              <View style={styles.whenText}>
+                <Text style={[styles.whenTitle, { color: p.text }]} numberOfLines={1} testID="rp-when-title">
+                  {whenTitle}
+                </Text>
+                <Text style={[styles.whenSub, { color: p.muted }]} numberOfLines={1}>
+                  {whenSub}
+                </Text>
+              </View>
+              <Icon name="chevronRight" size={18} color={p.faint} />
+            </Tap>
+          </View>
+
           {/* 玩法 */}
           <View style={styles.section} onLayout={(e) => (sectionY.current.mode = e.nativeEvent.layout.y)}>
             <FieldLabel label="玩法" note={mode === 'chat' ? '你一句、TA 一句' : '写一段书里没写的戏，约 3000 字'} />
@@ -587,6 +697,21 @@ function Form(props: NewSessionProps & { prefs: RoleplayPrefs }) {
           <Button label="开始" onPress={start} disabled={!!blocker} testID="rp-start" />
         </View>
       </KeyboardAvoidingView>
+
+      {showWhen && (
+        <View style={StyleSheet.absoluteFill}>
+          <TimePointScreen
+            chapters={chapters}
+            now={nowPos}
+            furthest={furthest}
+            selected={when}
+            target={targetName}
+            points={points}
+            onPick={(choice) => void pickWhen(choice)}
+            onBack={() => setShowWhen(false)}
+          />
+        </View>
+      )}
     </View>
   );
 }
@@ -600,6 +725,11 @@ const styles = StyleSheet.create({
   below: { marginTop: space.md },
   stacked: { marginTop: space.sm },
   note: { ...type.caption, lineHeight: 17, marginTop: space.sm },
+
+  when: { flexDirection: 'row', alignItems: 'center', gap: space.md, borderRadius: radius.md, borderWidth: 1, paddingHorizontal: 14, paddingVertical: 10, minHeight: 56 },
+  whenText: { flex: 1, minWidth: 0 },
+  whenTitle: { ...type.callout, fontWeight: '500' },
+  whenSub: { ...type.caption, marginTop: 2 },
 
   tidyRow: { flexDirection: 'row', alignItems: 'center', gap: space.sm, marginTop: 2 },
   tidyAction: { paddingRight: 0 },

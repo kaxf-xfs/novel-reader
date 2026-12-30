@@ -152,7 +152,9 @@ export function StoryView({ state, actions, rs, colorDialogue, startedAt, onOpen
         ))}
 
         <View style={styles.footer} testID="rp-story-footer">
-          {busy && (
+          {/* 备小传（重立 / 挪时间点）的进度由存档页顶上那条说，这里不重复；「停下」底下也留一个，拇指够得着 */}
+          {busy && state.preparing && <TextAction label="停下" onPress={() => actions.stop()} testID="rp-stop" style={styles.stop} />}
+          {busy && !state.preparing && (
             <>
               <LiveCard text={line.text} detail={line.detail} hint={stayHint} startedAt={startedAt} style={styles.live} />
               <TextAction label="停下" onPress={() => actions.stop()} testID="rp-stop" style={styles.stop} />

@@ -4,18 +4,26 @@
  * 和问书对话同一套机制：每样东西一个小 JSON 文件，走 SettingsGateway，不动数据库表。
  *  - rp-index-<书>.json     这本书的存档列表（不带正文，打开「入戏」首页只读它）
  *  - rp-s-<书>-<档>.json    一个存档的全部内容
- *  - rp-dossier-<书>.json   这本书立过的人物小传
+ *  - rp-dx-<书>.json        这本书立过的人物小传的索引（谁、哪个位置、哪版；不带正文）
+ *  - rp-d-<书>-<编号>.json  一份小传的全部内容
+ *  - rp-far-<书>.json       这本书读到过的最远的位置（新开入戏选时间点的上限）
  *  - rp-prefs.json          偏好（文笔档、上次代入的是谁）
+ *
+ * 小传以前是整本书挤在一个文件里（rp-dossier-<书>.json），每份带着两万多字的原文摘录，所以只敢留三版。
+ * 现在一份一个文件：每一轮只读索引和用到的那两份，留多少份都不拖慢。老文件第一次用到时拆开，
+ * 拆完原样留着不动（退回老版本的 App 还能读到它）。
+ *
+ * 存档钉着自己用的小传（SessionMeta.dossierIds）：清理小传时先看存档列表，被存档用着的不丢。
  *
  * sanitize* 是信任边界，永不抛；读写失败一律吞掉——存档丢了不该让入戏用不了。
  * 文件网关没有「删除」，删存档 = 从列表里拿掉 + 把那个文件写成空。
  */
 
 import type { SettingsGateway } from '../settings/store';
-import { sanitizeDossiers, upsertDossier, type Dossier } from './dossier';
-import { sanitizePos, type ReadPos } from './position';
+import { metaOfDossier, pruneDossiers, sanitizeDossierIndex, sanitizeDossiers, type Dossier, type DossierMeta } from './dossier';
+import { comparePos, sanitizePos, type ReadPos } from './position';
 import type {
-  ActionCard, Persona, RoleplayMode, RoleplayPrefs, RoleplayQuality, RoleplaySession, RoleplayTurn, SessionMeta, TurnKind, TurnStatus,
+  ActionCard, Persona, RoleplayMode, RoleplayPrefs, RoleplayQuality, RoleplaySession, RoleplayTurn, SessionDossiers, SessionMeta, TurnKind, TurnStatus,
 } from './types';
 
 /** 每本书最多留这么多个存档（超出丢最久没动的）。 */
@@ -37,8 +45,18 @@ export function indexFileName(bookId: string): string {
 export function sessionFileName(bookId: string, sessionId: string): string {
   return `rp-s-${safeId(bookId)}-${safeId(sessionId)}.json`;
 }
+/** 老版本的小传文件（整本书一个）。现在只在第一次用到时读它、拆开，之后不再写。 */
 export function dossierFileName(bookId: string): string {
   return `rp-dossier-${safeId(bookId)}.json`;
+}
+export function dossierIndexFileName(bookId: string): string {
+  return `rp-dx-${safeId(bookId)}.json`;
+}
+export function dossierItemFileName(bookId: string, dossierId: string): string {
+  return `rp-d-${safeId(bookId)}-${safeId(dossierId)}.json`;
+}
+export function furthestFileName(bookId: string): string {
+  return `rp-far-${safeId(bookId)}.json`;
 }
 export const PREFS_FILE = 'rp-prefs.json';
 
@@ -109,6 +127,28 @@ export function sanitizeTurns(raw: unknown): RoleplayTurn[] {
   return out.slice(-MAX_TURNS);
 }
 
+const DOSSIER_ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
+
+function dossierRef(v: unknown): string | undefined {
+  return typeof v === 'string' && DOSSIER_ID_RE.test(v) ? v : undefined;
+}
+
+export function sanitizeSessionDossiers(raw: unknown): SessionDossiers | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  const out: SessionDossiers = {};
+  const target = dossierRef(r.target);
+  const persona = dossierRef(r.persona);
+  if (target) out.target = target;
+  if (persona) out.persona = persona;
+  return target || persona ? out : undefined;
+}
+
+/** 这一档用着的小传编号。 */
+export function sessionDossierIds(d: SessionDossiers | undefined): string[] {
+  return [...new Set([d?.target, d?.persona].filter((x): x is string => !!x))];
+}
+
 export function sanitizeSession(raw: unknown): RoleplaySession | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
@@ -118,6 +158,7 @@ export function sanitizeSession(raw: unknown): RoleplaySession | null {
   if (!persona) return null;
   const mode: RoleplayMode = r.mode === 'story' ? 'story' : 'chat';
   const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+  const turns = sanitizeTurns(r.turns);
   const session: RoleplaySession = {
     id: r.id,
     bookId: typeof r.bookId === 'string' ? r.bookId : '',
@@ -130,9 +171,17 @@ export function sanitizeSession(raw: unknown): RoleplaySession | null {
     quality: quality(r.quality, mode === 'story' ? DEFAULT_PREFS.storyQuality : DEFAULT_PREFS.chatQuality),
     createdAt: num(r.createdAt),
     updatedAt: num(r.updatedAt),
-    turns: sanitizeTurns(r.turns),
+    turns,
+    // 老版本的存档不记时间点：每一轮本来就记了当时的位置，取最后一轮的。
+    at: sanitizePos(r.at) ?? turns[turns.length - 1]?.pos ?? { chapterIdx: 0, blockIdx: 0 },
   };
   if (typeof r.scene === 'string' && r.scene.trim()) session.scene = r.scene.trim().slice(0, 2000);
+  const dossiers = sanitizeSessionDossiers(r.dossiers);
+  if (dossiers) session.dossiers = dossiers;
+  const keptAt = sanitizePos(r.keptAt);
+  if (keptAt) session.keptAt = keptAt;
+  if (r.atEnd === true) session.atEnd = true;
+  if (r.quiet === true) session.quiet = true;
   return session;
 }
 
@@ -151,7 +200,8 @@ export function metaOf(session: RoleplaySession): SessionMeta {
     updatedAt: session.updatedAt,
     rounds: written.length,
     preview: previewSource.replace(/\s+/g, ' ').trim().slice(0, 60),
-    at: lastAny?.pos ?? { chapterIdx: 0, blockIdx: 0 },
+    at: { ...session.at },
+    dossierIds: sessionDossierIds(session.dossiers),
   };
 }
 
@@ -178,6 +228,7 @@ export function sanitizeIndex(raw: unknown): SessionMeta[] {
       rounds: Math.max(0, Math.floor(num(r.rounds))),
       preview: typeof r.preview === 'string' ? r.preview.slice(0, 80) : '',
       at: sanitizePos(r.at) ?? { chapterIdx: 0, blockIdx: 0 },
+      dossierIds: Array.isArray(r.dossierIds) ? [...new Set(r.dossierIds.map(dossierRef).filter((x): x is string => !!x))].slice(0, 4) : [],
     });
   }
   return out.sort((a, b) => b.updatedAt - a.updatedAt);
@@ -201,9 +252,21 @@ export interface RoleplayStore {
   /** 存一个存档，同时更新列表。 */
   saveSession(session: RoleplaySession): Promise<void>;
   deleteSession(bookId: string, sessionId: string): Promise<void>;
+  /** 这本书立过的小传的索引（不带正文）。挑哪一份只看它。 */
+  listDossiers(bookId: string): Promise<DossierMeta[]>;
+  /** 按编号取一份小传；没有、坏了返回 null。 */
+  loadDossier(bookId: string, dossierId: string): Promise<Dossier | null>;
+  /** 这本书全部小传的全文（测试、离线工具用；App 里每一轮不走这个）。 */
   loadDossiers(bookId: string): Promise<Dossier[]>;
-  /** 放进一份新立的小传（读-并-写排队做：两个人的小传并着立时不会互相盖掉）。 */
+  /**
+   * 放进一份新立的小传（读-并-写排队做：两个人的小传并着立时不会互相盖掉），顺带清理没用的旧档——
+   * 存档用着的不丢（规则见 pruneDossiers）。
+   */
   putDossier(bookId: string, dossier: Dossier): Promise<void>;
+  /** 这本书读到过的最远的位置；没记过返回 null。 */
+  loadFurthest(bookId: string): Promise<ReadPos | null>;
+  /** 读到了这里：比记着的更靠后才写，只进不退。 */
+  noteFurthest(bookId: string, pos: ReadPos): Promise<void>;
   loadPrefs(): Promise<RoleplayPrefs>;
   savePrefs(prefs: RoleplayPrefs): Promise<void>;
 }
@@ -241,13 +304,87 @@ async function writeJson(gateway: SettingsGateway, value: unknown): Promise<void
 
 export function createGatewayRoleplayStore(gatewayFor: (fileName: string) => SettingsGateway): RoleplayStore {
   // 同一本书的列表读改写要排队，不然连着存两次会互相盖掉。
-  const queues = new Map<string, Promise<void>>();
-  const enqueue = (bookId: string, job: () => Promise<void>): Promise<void> => {
-    const next = (queues.get(bookId) ?? Promise.resolve()).then(job, job);
-    queues.set(bookId, next);
+  const queues = new Map<string, Promise<unknown>>();
+  const enqueue = <T>(key: string, job: () => Promise<T>): Promise<T> => {
+    const next = (queues.get(key) ?? Promise.resolve()).then(job, job);
+    queues.set(key, next.catch(() => undefined));
     return next;
   };
   const readIndex = async (bookId: string) => sanitizeIndex(await readJson(gatewayFor(indexFileName(bookId))));
+
+  const dossierQueue = (bookId: string) => `dossier:${bookId}`;
+  /**
+   * 小传索引。只在小传的队列里调。索引还没有（老版本）：把老的整本文件拆成一份一个文件，再建索引；
+   * 老文件不动。没读成返回 READ_FAILED——调用方不能拿空的去覆盖。
+   */
+  const dossierIndex = async (bookId: string): Promise<DossierMeta[] | typeof READ_FAILED> => {
+    const raw = await readJsonStrict(gatewayFor(dossierIndexFileName(bookId)));
+    if (raw === READ_FAILED) return READ_FAILED;
+    if (Array.isArray(raw)) return sanitizeDossierIndex(raw);
+    const legacy = await readJsonStrict(gatewayFor(dossierFileName(bookId)));
+    if (legacy === READ_FAILED) return READ_FAILED;
+    const seen = new Set<string>();
+    const list = sanitizeDossiers(legacy).filter((d) => !seen.has(d.id) && !!seen.add(d.id));
+    // 有一份没写成就先不建索引（建了以后就不再拆了，那一份会找不回来）：这次当没读成，下次再拆。
+    for (const d of list) {
+      try {
+        await gatewayFor(dossierItemFileName(bookId, d.id)).write(JSON.stringify(d));
+      } catch {
+        return READ_FAILED;
+      }
+    }
+    const metas = list.map(metaOfDossier);
+    await writeJson(gatewayFor(dossierIndexFileName(bookId)), metas);
+    return metas;
+  };
+  const listDossiers = async (bookId: string): Promise<DossierMeta[]> => {
+    const index = await enqueue(dossierQueue(bookId), () => dossierIndex(bookId));
+    return index === READ_FAILED ? [] : index;
+  };
+  const loadDossier = async (bookId: string, dossierId: string): Promise<Dossier | null> => {
+    if (!DOSSIER_ID_RE.test(dossierId)) return null;
+    const index = await listDossiers(bookId); // 顺带保证老文件已经拆开
+    const gateway = gatewayFor(dossierItemFileName(bookId, dossierId));
+    let raw = await readJsonStrict(gateway);
+    // 存档钉着的就是这一份：偶尔一次没读成就当它没了、去换一份，代价太大，再读一次。
+    if (raw === READ_FAILED) raw = await readJsonStrict(gateway);
+    if (raw === READ_FAILED) return null;
+    const d = sanitizeDossiers([raw])[0];
+    if (!d) {
+      // 文件没了 / 坏了，索引里还挂着：摘掉，不然每次挑都挑到这份打不开的。
+      if (index.some((m) => m.id === dossierId)) {
+        await enqueue(dossierQueue(bookId), async () => {
+          const now = await dossierIndex(bookId);
+          if (now === READ_FAILED || !now.some((m) => m.id === dossierId)) return;
+          await writeJson(gatewayFor(dossierIndexFileName(bookId)), now.filter((m) => m.id !== dossierId));
+        });
+      }
+      return null;
+    }
+    return { ...d, id: dossierId };
+  };
+  /**
+   * 存档列表里记着的、正在用的小传编号。不知道谁在用就返回 null（调用方只加不丢）：
+   * 列表没读成、或者内容坏了（写到一半被杀，解析不了 / 不是数组）都算——坏了的列表读出来像是
+   * 「一个存档都没有」，照着它清会把存档钉着的小传清掉。列表文件根本不在（这本书还没有存档）才算没人用。
+   */
+  const referencedDossiers = async (bookId: string): Promise<Set<string> | null> => {
+    let text: string | null;
+    try {
+      text = await gatewayFor(indexFileName(bookId)).read();
+    } catch {
+      return null;
+    }
+    if (!text) return new Set();
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text) as unknown;
+    } catch {
+      return null;
+    }
+    if (!Array.isArray(raw)) return null;
+    return new Set(sanitizeIndex(raw).flatMap((m) => m.dossierIds));
+  };
 
   return {
     listSessions: readIndex,
@@ -280,15 +417,39 @@ export function createGatewayRoleplayStore(gatewayFor: (fileName: string) => Set
         await writeJson(gatewayFor(indexFileName(bookId)), sanitizeIndex(rawIndex).filter((m) => m.id !== sessionId));
       });
     },
+    listDossiers,
+    loadDossier,
     async loadDossiers(bookId) {
-      return sanitizeDossiers(await readJson(gatewayFor(dossierFileName(bookId))));
+      const metas = await listDossiers(bookId);
+      const all = await Promise.all(metas.map((m) => loadDossier(bookId, m.id)));
+      return all.filter((d): d is Dossier => !!d);
     },
     putDossier(bookId, dossier) {
-      return enqueue(`dossier:${bookId}`, async () => {
-        // 没读成就不写：宁可这一份下次重立，也不把这本书别的小传盖掉。
-        const raw = await readJsonStrict(gatewayFor(dossierFileName(bookId)));
+      return enqueue(dossierQueue(bookId), async () => {
+        if (!DOSSIER_ID_RE.test(dossier.id)) return;
+        // 索引没读成就不写：宁可这一份下次重立，也不把这本书别的小传的索引盖掉。
+        const index = await dossierIndex(bookId);
+        if (index === READ_FAILED) return;
+        await writeJson(gatewayFor(dossierItemFileName(bookId, dossier.id)), dossier);
+        const { keep, drop } = pruneDossiers(index, metaOfDossier(dossier), await referencedDossiers(bookId));
+        // 先改索引再清文件：清到一半被打断，索引里也已经没有它们了。
+        await writeJson(gatewayFor(dossierIndexFileName(bookId)), keep);
+        for (const gone of drop) await writeJson(gatewayFor(dossierItemFileName(bookId, gone.id)), null);
+      });
+    },
+    async loadFurthest(bookId) {
+      return sanitizePos(await readJson(gatewayFor(furthestFileName(bookId))));
+    },
+    noteFurthest(bookId, pos) {
+      return enqueue(`far:${bookId}`, async () => {
+        const next = sanitizePos(pos);
+        if (!next) return;
+        // 没读成就不写：不知道原来记到哪，写了可能把它改小。
+        const raw = await readJsonStrict(gatewayFor(furthestFileName(bookId)));
         if (raw === READ_FAILED) return;
-        await writeJson(gatewayFor(dossierFileName(bookId)), upsertDossier(sanitizeDossiers(raw), dossier));
+        const old = sanitizePos(raw);
+        if (old && comparePos(next, old) <= 0) return;
+        await writeJson(gatewayFor(furthestFileName(bookId)), next);
       });
     },
     async loadPrefs() {
