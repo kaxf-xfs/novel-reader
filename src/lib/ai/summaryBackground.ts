@@ -36,8 +36,33 @@ export function summaryBackground(codex: Codex, beforeIdx: number): string | und
     return `- ${c.name}${aliases.length ? `（又叫：${aliases.join('、')}）` : ''}${identity ? `：${clip(identity, MAX_IDENTITY_CHARS)}` : ''}`;
   });
 
-  const kin = visible.relations
-    .filter((r) => KIN_KINDS.has(r.kind) && (topNames.has(r.from) || topNames.has(r.to)))
+  const candidates = visible.relations.filter((r) => KIN_KINDS.has(r.kind) && (topNames.has(r.from) || topNames.has(r.to)));
+
+  // 同一对人的「亲属」说法不一（不同说明都留在图鉴里），或者正反两个方向都有（长幼写反了一条）：
+  // 哪条对说不准，这一对不写进背景——背景是当「已知」喂给后面每一章小结的，宁可不说也别说错。
+  const pairKey = (a: string, b: string) => [a, b].sort().join('\u0000');
+  const kinPairs = new Map<string, { notes: Set<string>; froms: Set<string> }>();
+  for (const r of candidates) {
+    if (r.kind !== '亲属') continue;
+    const key = pairKey(r.from, r.to);
+    let seen = kinPairs.get(key);
+    if (!seen) kinPairs.set(key, (seen = { notes: new Set(), froms: new Set() }));
+    const note = r.note?.trim();
+    if (note) seen.notes.add(note);
+    seen.froms.add(r.from);
+  }
+  const written = new Set<string>();
+  const kin = candidates
+    .filter((r) => {
+      if (r.kind !== '亲属') return true;
+      const key = pairKey(r.from, r.to);
+      const seen = kinPairs.get(key)!;
+      if (seen.notes.size > 1 || seen.froms.size > 1) return false;
+      // 说法一致的一对只写一行：有说明的那条（另一条是没带说明的同一件事）
+      if (written.has(key) || (seen.notes.size === 1 && !r.note?.trim())) return false;
+      written.add(key);
+      return true;
+    })
     .slice(0, MAX_RELATIONS)
     .map((r) => {
       const label = r.note ? `${r.kind}（${r.note}）` : r.kind;

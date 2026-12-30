@@ -152,6 +152,21 @@ export async function ensureCodex(deps: EnsureCodexDeps, params: EnsureCodexPara
     };
     const totalChapters = cutoff + 1;
 
+    // 进度条的总进度（只增不减）。按章算份量：这一批里真要做小结的章，小结占 SUMMARY_WEIGHT、抽取占剩下的；
+    // 不用做小结的章（关了自动整理、小结已经是当前版本）整章都算给抽取——不然小结那份会在开头白白跳一大截。
+    let settledChapters = coveredUptoIdx + 1; // 已经整批做完的章
+    let batchLen = 0;
+    let batchSummaryTotal = 0; // 这一批要做小结的章数
+    let batchSummaryDone = 0;
+    let batchExtracted = 0;
+    let lastRatio = 0;
+    const ratioNow = () => {
+      const extractShare = batchLen ? (batchLen - SUMMARY_WEIGHT * batchSummaryTotal) / batchLen : 0;
+      const r = (settledChapters + SUMMARY_WEIGHT * batchSummaryDone + extractShare * batchExtracted) / totalChapters;
+      lastRatio = Math.max(lastRatio, Math.min(1, r));
+      return lastRatio;
+    };
+
     // Bulk-fetch the chapter summaries ONCE into an idx→record map, instead of
     // re-fetching per chapter / per batch inside the loop below (each fetch is a
     // native-bridge round-trip — the real-device freeze). ensureSummaries gets
@@ -177,7 +192,7 @@ export async function ensureCodex(deps: EnsureCodexDeps, params: EnsureCodexPara
       if (upto < 0) return;
       await ensureSummaries(summarizeDeps, {
         book, chapters, cutoff: upto, model, signal, upgradeStale: summaryMode, fillMissing: autoOn,
-        onProgress: (d, t) => onProgress?.(d, t, 'summarize', { done: Math.max(0, upto + 1 - t + d), total: totalChapters }),
+        onProgress: (d, t) => onProgress?.(d, t, 'summarize', { done: Math.max(0, upto + 1 - t + d), total: totalChapters, ratio: ratioNow() }),
       });
     };
 
@@ -211,10 +226,8 @@ export async function ensureCodex(deps: EnsureCodexDeps, params: EnsureCodexPara
     let doneBlocks = 0;
     // 按章数的进度：从已经存好的位置数起，做完一块加一块的章数。
     let doneChapters = coveredUptoIdx + 1;
-    // 小结备到了第几章（章数）。小结和抽取交替做，进度条用两者加权，只增不减。
+    // 小结备到了第几章（章数），只在真做了小结时才往前走。
     let summarizedChapters = coveredUptoIdx + 1;
-    const ratioNow = () =>
-      Math.min(1, (SUMMARY_WEIGHT * Math.min(summarizedChapters, totalChapters) + (1 - SUMMARY_WEIGHT) * Math.min(doneChapters, totalChapters)) / totalChapters);
     const chapterProgress = () => ({ done: Math.min(doneChapters, totalChapters), total: totalChapters, ratio: ratioNow() });
 
     for (let bi = 0; bi < blocks.length; bi += CHECKPOINT_EVERY_BLOCKS) {
@@ -223,6 +236,10 @@ export async function ensureCodex(deps: EnsureCodexDeps, params: EnsureCodexPara
       const batchIdx = batch.flat();
       const from = batchIdx[0];
       const to = batchIdx[batchIdx.length - 1];
+      batchLen = batchIdx.length;
+      batchSummaryTotal = 0;
+      batchSummaryDone = 0;
+      batchExtracted = 0;
 
       // 先把这一批的小结备好：autoOn 补缺；strict 把旧版本的重做，并带上前面几批整理出来的人物背景
       //（图鉴此刻只覆盖到 from 之前，背景里不会有这批及以后的内容）。
@@ -237,12 +254,13 @@ export async function ensureCodex(deps: EnsureCodexDeps, params: EnsureCodexPara
           cached: summaryByIdx,
           onSummary: (r) => summaryByIdx.set(r.idx, r),
           onProgress: (d, t) => {
+            batchSummaryTotal = Math.min(t, batchLen);
+            batchSummaryDone = Math.min(d, batchSummaryTotal);
             summarizedChapters = Math.max(summarizedChapters, to + 1 - t + d);
             onProgress?.(d, t, 'summarize', { done: Math.min(summarizedChapters, totalChapters), total: totalChapters, ratio: ratioNow() });
           },
         });
       }
-      summarizedChapters = Math.max(summarizedChapters, to + 1);
       throwIfCancelled();
 
       const codexBlocks: CodexBlock[] = batch.map((idxs) => ({
@@ -281,6 +299,7 @@ export async function ensureCodex(deps: EnsureCodexDeps, params: EnsureCodexPara
             onBlock: (i, r) => {
               got[i] = r;
               doneChapters += batch[i].length;
+              batchExtracted += batch[i].length;
               saveContiguous();
             },
             onProgress: (d) => onProgress?.(doneBlocks + d, blocks.length, 'extract', chapterProgress()),
@@ -297,6 +316,11 @@ export async function ensureCodex(deps: EnsureCodexDeps, params: EnsureCodexPara
       codex = plain(mergeCodex(codex, results));
       for (const r of results) for (const i of r.missedIdx ?? []) missed.add(i);
       doneBlocks += batch.length;
+      settledChapters += batchLen;
+      batchLen = 0;
+      batchSummaryTotal = 0;
+      batchSummaryDone = 0;
+      batchExtracted = 0;
       onProgress?.(doneBlocks, blocks.length, 'extract', chapterProgress());
 
       // 这一批已经全部做完：先存再看要不要停，别把做好的丢掉。

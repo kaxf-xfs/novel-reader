@@ -172,12 +172,16 @@ function findCharacterIndex(
  */
 function matchByGivenName(chars: Character[], roster: Roster, nameKey: string): number {
   const SEP = /[·・‧•]/u;
+  // 第一段是称号（「水神·伊佐露缇」的「水神」）：称号会换人当（无职里水神、剑神、北神都不止一任），
+  // 不能凭它认人。两个方向都不认：「水神·伊佐露缇」不并进「水神」，新来的「水神」也不并进「水神·伊佐露缇」。
+  const TITLE_END = /[神王帝皇圣尊后君侯爵仙祖]$/u;
   if (SEP.test(nameKey)) {
     const given = nameKey.split(SEP)[0].trim();
-    if (Array.from(given).length < 2 || isGenericAppellation(given)) return -1;
+    if (Array.from(given).length < 2 || isGenericAppellation(given) || TITLE_END.test(given)) return -1;
     const byName = roster.byName.get(given);
     return byName !== undefined ? byName : soleAliasOwner(roster, given);
   }
+  if (TITLE_END.test(nameKey)) return -1;
   let found = -1;
   for (const [otherKey, i] of roster.byName) {
     if (!SEP.test(otherKey) || otherKey.split(SEP)[0].trim() !== nameKey) continue;
@@ -307,8 +311,14 @@ function mergeCharacterInto(base: Character, incoming: Character, aliases: TextA
   };
 }
 
+/**
+ * 关系去重键。「亲属」把说明也算进去：父子、兄妹、叔侄现在都叫「亲属」，只按 from / to / kind 去重的话
+ * 同一对人只留得住最早那条说明，第一条读错了（父女）后面对的（兄妹）就进不来。不同说明都留下，
+ * 哪条对由用的地方自己判断（summaryBackground 遇到说法不一的这一对干脆不写）。其它 kind 不变。
+ */
 function relationKey(r: Relation): string {
-  return `${normalize(r.from)} ${normalize(r.to)} ${normalize(r.kind)}`;
+  const base = `${normalize(r.from)} ${normalize(r.to)} ${normalize(r.kind)}`;
+  return normalize(r.kind) === '亲属' ? `${base} ${normalize(r.note ?? '')}` : base;
 }
 
 /**
@@ -381,10 +391,11 @@ export function mergeCodex(existing: Codex, blockResults: CodexBlockResult[]): C
           ...incoming,
           aliases: acceptAliases(characters, roster, -1, incoming.name, [], incoming.aliases, otherBlockNames, contested),
         };
-        // 新人的名字就是他的了：别人身上和它一样、或只差一个字的别名拿掉
+        // 新人的名字就是他的了：别人身上和它完全一样的别名拿掉。「只差一个字」只用来挡新别名
+        //（acceptAliases），不删已有的：新来一个读错的「希露弗」，不能把希露菲叶特的正确别名「希露菲」删了。
         for (let i = 0; i < characters.length; i++) {
           const c = characters[i];
-          const kept = c.aliases.filter((a) => normalize(a.text) !== nameKey && !isNearName(a.text, incoming.name));
+          const kept = c.aliases.filter((a) => normalize(a.text) !== nameKey);
           if (kept.length !== c.aliases.length) characters[i] = { ...c, aliases: kept };
         }
         characters.push(fresh);

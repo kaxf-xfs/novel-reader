@@ -224,14 +224,86 @@ describe('mergeCodex — 认人规则（审计翻车实例）', () => {
       ]);
     });
 
-    it('「希露弗」先挂上了、希露菲后出场：希露菲另立一条，那个只差一个字的别名被收回', () => {
+    it('「希露弗」先挂上了、希露菲后出场：希露菲另立一条；已有的别名不因为只差一个字被删（复审 S4）', () => {
       const merged = mergeCodex(EMPTY_CODEX, [
         block(20, [char({ name: '鲁迪乌斯', aliases: al(20, '希露弗', '鲁迪') })]),
-        block(25, [char({ name: '希露菲' })]),
-        block(40, [char({ name: '希露弗' })]), // 以后真有人这么写，也不会认成鲁迪
+        block(25, [char({ name: '希露菲', identity: al(25, '白发少女') })]),
       ]);
-      expect(names(merged)).toEqual(['鲁迪乌斯', '希露菲', '希露弗']);
-      expect(aliasesOf(merged, '鲁迪乌斯')).toEqual(['鲁迪']);
+      expect(names(merged)).toEqual(['鲁迪乌斯', '希露菲']);
+      expect(who(merged, '鲁迪乌斯').identity).toEqual([]);
+      // 已知代价：这个错别名留在鲁迪身上了（以前会被删）。删它的那条规则分不清「错别名」和下面那条的「正确别名」。
+      expect(aliasesOf(merged, '鲁迪乌斯')).toEqual(['希露弗', '鲁迪']);
+    });
+
+    it('复审 S4：新人「希露弗」进表，不删希露菲叶特的正确别名「希露菲」；之后单叫「希露菲」的还对得上人', () => {
+      const merged = mergeCodex(EMPTY_CODEX, [
+        block(10, [char({ name: '希露菲叶特', aliases: al(10, '希露菲') })]),
+        block(40, [char({ name: '希露弗' })]), // 读错的名字，另立一条
+        block(60, [char({ name: '希露菲', identity: al(60, '魔法大学学生') })]),
+      ]);
+      expect(names(merged)).toEqual(['希露菲叶特', '希露弗']);
+      expect(aliasesOf(merged, '希露菲叶特')).toEqual(['希露菲']);
+      expect(who(merged, '希露菲叶特').identity).toEqual(al(60, '魔法大学学生'));
+    });
+
+    it('复审 S4：同辈名字只差一个字（王卓文 / 王卓武），新人进表不删别人的别名；完全同名的别名照旧拿掉', () => {
+      const merged = mergeCodex(EMPTY_CODEX, [
+        block(10, [char({ name: '王家大少', aliases: al(10, '王卓文', '卓文哥') })]),
+        block(20, [char({ name: '王卓武' })]),
+      ]);
+      expect(names(merged)).toEqual(['王家大少', '王卓武']);
+      expect(aliasesOf(merged, '王家大少')).toEqual(['王卓文', '卓文哥']);
+      // 同一块里把「王家大少」和「卓文哥」分开列成两个人：「卓文哥」另立一条，成了他的正式名字，从王家大少身上拿掉
+      const split = mergeCodex(merged, [block(30, [char({ name: '王家大少' }), char({ name: '卓文哥' })])]);
+      expect(names(split)).toEqual(['王家大少', '王卓武', '卓文哥']);
+      expect(aliasesOf(split, '王家大少')).toEqual(['王卓文']);
+    });
+
+    it('复审 S3：「水神·伊佐露缇」不并进只叫「水神」的人（称号会换人当）；反过来也不并', () => {
+      const merged = mergeCodex(EMPTY_CODEX, [
+        block(50, [char({ name: '水神', identity: al(50, '列妲，水神流当代宗主') })]),
+        block(200, [char({ name: '水神·伊佐露缇', identity: al(200, '新任水神') })]),
+      ]);
+      expect(names(merged)).toEqual(['水神', '水神·伊佐露缇']);
+      expect(aliasesOf(merged, '水神')).toEqual([]);
+      expect(who(merged, '水神').identity).toEqual(al(50, '列妲，水神流当代宗主'));
+
+      const reversed = mergeCodex(EMPTY_CODEX, [
+        block(50, [char({ name: '剑王·基列奴' })]),
+        block(200, [char({ name: '剑王', identity: al(200, '另一位剑王') })]),
+      ]);
+      expect(names(reversed)).toEqual(['剑王·基列奴', '剑王']);
+    });
+
+    it('复审 S3 没误伤：普通译名的全名和第一段照样接上', () => {
+      const merged = mergeCodex(EMPTY_CODEX, [
+        block(5, [char({ name: '保罗' })]),
+        block(9, [char({ name: '保罗·格雷拉特', identity: al(9, '剑士') })]),
+        block(12, [char({ name: '伊佐露缇·克鲁埃尔' })]),
+        block(15, [char({ name: '伊佐露缇', identity: al(15, '水神流剑士') })]),
+      ]);
+      expect(names(merged)).toEqual(['保罗', '伊佐露缇·克鲁埃尔']);
+      expect(who(merged, '保罗').identity).toEqual(al(9, '剑士'));
+      expect(who(merged, '伊佐露缇·克鲁埃尔').identity).toEqual(al(15, '水神流剑士'));
+    });
+
+    it('复审 B2：同一对人的「亲属」说明不同，两条都留下，后来对的不会被最早那条顶掉；别的关系照旧只留第一条', () => {
+      const rel = (maxIdx: number, relations: { from: string; to: string; kind: string; note?: string }[]): CodexBlockResult => ({
+        maxIdx,
+        partial: { characters: [], terms: [], relations: relations.map((r) => ({ ...r, idx: maxIdx })) },
+      });
+      const merged = mergeCodex(EMPTY_CODEX, [
+        block(20, [char({ name: '艾伦' }), char({ name: '艾莉丝' })]),
+        rel(29, [{ from: '艾伦', to: '艾莉丝', kind: '亲属', note: '父女' }, { from: '艾伦', to: '艾莉丝', kind: '朋友', note: '青梅竹马' }]),
+        rel(60, [{ from: '艾伦', to: '艾莉丝', kind: '亲属', note: '兄妹' }, { from: '艾伦', to: '艾莉丝', kind: '朋友', note: '同窗' }]),
+        rel(90, [{ from: '艾伦', to: '艾莉丝', kind: '亲属', note: '兄妹' }, { from: '艾伦', to: '艾莉丝', kind: '亲属' }]),
+      ]);
+      expect(merged.relations).toEqual([
+        { from: '艾伦', to: '艾莉丝', kind: '亲属', note: '父女', idx: 29 },
+        { from: '艾伦', to: '艾莉丝', kind: '朋友', note: '青梅竹马', idx: 29 },
+        { from: '艾伦', to: '艾莉丝', kind: '亲属', note: '兄妹', idx: 60 },
+        { from: '艾伦', to: '艾莉丝', kind: '亲属', idx: 90 },
+      ]);
     });
 
     it('无职：艾莉丝被安上希露菲的外貌「白发少女」，不会并进希露菲', () => {

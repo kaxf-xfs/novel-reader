@@ -241,12 +241,21 @@ describe('buildGroupedRoster — ordering', () => {
 
 // v3 词表：kind 是词表里的一个词，说明在 note；旧数据 / 模型把说明写进 kind 时带括注。
 describe('v3 关系词表接到界面', () => {
-  it('带括注的 kind 也能归类；「亲属」算树类', () => {
+  it('带括注的 kind 也能归类；「亲属」只有上下辈的算树类（复审 S2）', () => {
     expect(baseKind('师徒（记名弟子）')).toBe('师徒');
     expect(baseKind('亲属(父子)')).toBe('亲属');
     expect(isTreeKind('师徒（记名弟子）')).toBe(true);
     expect(isTreeKind('亲属（父子）')).toBe(true);
-    expect(isTreeKind('亲属')).toBe(true);
+    expect(isTreeKind('亲属')).toBe(false); // 没说是什么亲：不挂
+    expect(isTreeKind('亲属', '父子')).toBe(true);
+    for (const note of ['母子', '父女', '母女', '养父子', '祖孙', '叔侄', '舅甥', '姑侄', '婆媳', '翁婿', '父子，亲生']) {
+      expect(isTreeKind('亲属', note)).toBe(true);
+    }
+    for (const note of ['兄妹', '姐弟', '兄弟', '堂兄弟', '表姐妹', '同父异母兄妹', '妯娌', '远亲']) {
+      expect(isTreeKind('亲属', note)).toBe(false);
+    }
+    expect(isTreeKind('亲属（兄妹）')).toBe(false);
+    expect(isTreeKind('父子')).toBe(true); // 旧图鉴的自由文本照旧
     expect(isTreeKind('主仆')).toBe(true);
     expect(isTreeKind('不和')).toBe(false);
     expect(isTreeKind('敌对（要害对方）')).toBe(false);
@@ -279,6 +288,39 @@ describe('v3 关系词表接到界面', () => {
     expect(node('鲁迪乌斯').depth).toBe(1);
     expect(node('鲁迪乌斯').chips).toEqual([{ otherName: '艾莉丝', kind: '不和（挨过她的拳头）' }]);
     expect(node('保罗').chips).toEqual([]);
+  });
+
+  it('复审 S2：兄妹不挂成父子——保罗是两人的父亲，鲁迪乌斯和诺伦平级，兄妹关系当标签', () => {
+    const g = [{ name: '格雷拉特家', idx: 1 }];
+    const characters = [char({ name: '保罗', groups: g }), char({ name: '鲁迪乌斯', groups: g }), char({ name: '诺伦', groups: g })];
+    const relations: Relation[] = [
+      { from: '鲁迪乌斯', to: '诺伦', kind: '亲属', note: '兄妹', idx: 1 },
+      { from: '保罗', to: '鲁迪乌斯', kind: '亲属', note: '父子', idx: 2 },
+      { from: '保罗', to: '诺伦', kind: '亲属', note: '父女', idx: 3 },
+    ];
+    const [section] = buildGroupedRoster(characters, relations);
+    const node = (name: string) => section.nodes.find((n) => n.name === name)!;
+    expect(node('保罗').depth).toBe(0);
+    expect(node('鲁迪乌斯').depth).toBe(1);
+    expect(node('诺伦').depth).toBe(1);
+    expect(node('鲁迪乌斯').chips).toEqual([{ otherName: '诺伦', kind: '亲属（兄妹）' }]);
+    expect(node('诺伦').chips).toEqual([{ otherName: '鲁迪乌斯', kind: '亲属（兄妹）' }]);
+  });
+
+  it('复审 S2 / B2：同一对人既有「父女」又有「兄妹」，说不准哪条对，都当标签，不挂树', () => {
+    const g = [{ name: '伯雷亚斯家', idx: 1 }];
+    const characters = [char({ name: '艾伦', groups: g }), char({ name: '艾莉丝', groups: g })];
+    const relations: Relation[] = [
+      { from: '艾伦', to: '艾莉丝', kind: '亲属', note: '父女', idx: 29 },
+      { from: '艾伦', to: '艾莉丝', kind: '亲属', note: '兄妹', idx: 60 },
+    ];
+    const [section] = buildGroupedRoster(characters, relations);
+    const node = (name: string) => section.nodes.find((n) => n.name === name)!;
+    expect(node('艾莉丝').depth).toBe(0);
+    expect(node('艾伦').chips).toEqual([
+      { otherName: '艾莉丝', kind: '亲属（父女）' },
+      { otherName: '艾莉丝', kind: '亲属（兄妹）' },
+    ]);
   });
 
   it('人物卡：列表用带说明的写法，关系图连线用短写法', () => {

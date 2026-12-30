@@ -680,6 +680,50 @@ describe('ensureCodex — v3 小结重做、人物背景、漏章', () => {
     expect((await repo.getSummary('b1', 1, 0))?.promptVersion).toBe(SUMMARY_PROMPT_VERSION);
   });
 
+  it('复审 S7：这一批没有小结要做时，总进度不先跳一大截，整章的份量都算给抽取', async () => {
+    const s = await setup(75);
+    for (let i = 0; i < 75; i++) {
+      await s.repo.putSummary({ bookId: 'b1', level: 0, idx: i, model: 'm', promptVersion: SUMMARY_PROMPT_VERSION, summary: `新${i}`, createdAt: 1 });
+    }
+    await s.repo.putCodex({ bookId: 'b1', coveredUptoIdx: 29, model: 'm', promptVersion: CODEX_PROMPT_VERSION, json: JSON.stringify({ characters: [], terms: [], relations: [] }), updatedAt: 1 });
+    const ratios: number[] = [];
+    await ensureCodex(
+      { chat: fakeCodexChat(), summarizeChat: jest.fn(async () => 'S'), polishChat: defaultPolishChat(), fs: s.fs, repo: s.repo },
+      {
+        book: s.book, chapters: s.chapters, cutoff: 74, model: 'm', autoOn: true,
+        onProgress: (_d, _t, _phase, ch) => {
+          if (ch?.ratio !== undefined) ratios.push(ch.ratio);
+        },
+      },
+    );
+    // 章小结都是当前版本，没有要做的。已存 30 章，做完第一块（15 章）= 45/75。以前小结那 80% 的份量一开头就整批记上，第一下就是 0.92。
+    expect(ratios[0]).toBeCloseTo(45 / 75, 5);
+    expect(ratios.every((r, i) => i === 0 || r >= ratios[i - 1])).toBe(true);
+    expect(ratios[ratios.length - 1]).toBe(1);
+  });
+
+  it('复审 S7：收尾补小结时报的进度也带 ratio（不让进度条退回按 done/total 算）', async () => {
+    const s = await setup(20);
+    for (let i = 0; i < 19; i++) {
+      await s.repo.putSummary({ bookId: 'b1', level: 0, idx: i, model: 'm', promptVersion: SUMMARY_PROMPT_VERSION, summary: `新${i}`, createdAt: 1 });
+    }
+    // 图鉴已经覆盖到第 19 章，可第 19 章的小结不在了：没有新章可抽，收尾那次检查会把它补上
+    await s.repo.putCodex({ bookId: 'b1', coveredUptoIdx: 19, model: 'm', promptVersion: CODEX_PROMPT_VERSION, json: JSON.stringify({ characters: [], terms: [], relations: [] }), updatedAt: 1 });
+    const summarizeChat = jest.fn(async () => 'S');
+    const seen: ({ done: number; total: number; ratio?: number } | undefined)[] = [];
+    await ensureCodex(
+      { chat: fakeCodexChat(), summarizeChat, polishChat: defaultPolishChat(), fs: s.fs, repo: s.repo },
+      {
+        book: s.book, chapters: s.chapters, cutoff: 19, model: 'm', autoOn: true,
+        onProgress: (_d, _t, phase, ch) => {
+          if (phase === 'summarize') seen.push(ch);
+        },
+      },
+    );
+    expect(summarizeChat).toHaveBeenCalledTimes(1);
+    expect(seen).toEqual([{ done: 20, total: 20, ratio: 1 }]);
+  });
+
   it('进度条的总进度（ratio）只增不减，小结和抽取交替也一样', async () => {
     const { repo, fs, book, chapters } = await seededOld(80);
     const ratios: number[] = [];
