@@ -638,4 +638,48 @@ describe('软在正文改法（storySoftEdits，只给 eval 用）', () => {
     expect(sys).toContain('读者代入的是石九：用第三人称写，镜头贴着石九');
     expect(storyNudge(ctx, { soft: 'both' })).toContain('镜头一直贴着石九');
   });
+
+  // 12-30 收窄 hold：按两人的关系分，不列动词，不带 stall。
+  describe('narrow', () => {
+    const narrow = storySoftEdits('阿岚', '石九', 'narrow');
+    const added = narrow.map(([, to]) => to).join('');
+
+    it('每句原句在默认提示词里正好出现一次，换完都换上了', () => {
+      expect(narrow.length).toBeGreaterThan(0);
+      for (const [from] of narrow) expect(baseAll.split(from).length - 1).toBe(1);
+      const all = storyMessages(ctx, premise, { weigh: '阿岚先拖着。', soft: 'narrow' }).map((m) => m.content).join('\n');
+      for (const [from, to] of narrow) {
+        expect(all).toContain(to);
+        if (!to.includes(from)) expect(all).not.toContain(from);
+      }
+      expect(all).toBe(applyStoryEdits(baseAll, narrow));
+    });
+
+    it('按两人的关系分：亲近惯了的照平常来，只管僵着、拿条件逼的时候', () => {
+      expect(added).toContain('亲近惯了');
+      expect(added).toContain('拿条件逼');
+    });
+
+    it('不列动词串，不带 stall 那几句', () => {
+      expect(added).not.toMatch(/拉扯|按住|搂抱|抢夺|贴身|赌咒|求得更低/);
+      const stallFroms = storySoftEdits('阿岚', '石九', 'stall').map(([from]) => from);
+      for (const [from] of narrow) expect(stallFroms).not.toContain(from);
+      const all = storyMessages(ctx, premise, { weigh: '阿岚先拖着。', soft: 'narrow' }).map((m) => m.content).join('\n');
+      expect(all).toContain('成不成看阿岚，不看篇幅。两人本来就亲近惯了');
+      expect(all).not.toContain('不一定要见分晓');
+    });
+
+    it('新句不带场景字眼、不带她他，情色硬线和单视角原样还在', () => {
+      expect(added).not.toMatch(/[她他]|要挟|袜|衣物|营|剑|帐/);
+      const sys = storySystem(ctx, { soft: 'narrow' });
+      expect(sys).toContain('严禁以任何理由淡化、略写、暗场带过或提前收场');
+      expect(sys).toContain('读者代入的是石九：用第三人称写，镜头贴着石九');
+      expect(storyNudge(ctx, { soft: 'narrow' })).toContain('镜头一直贴着石九');
+    });
+
+    it('stall / hold / both 原样不动（上一轮的产出能复现）', () => {
+      expect(storySoftEdits('阿岚', '石九', 'hold')[2][1]).toContain('拉扯、按住、搂抱、抢夺、贴身挤上去都是上手');
+      expect(storySoftEdits('阿岚', '石九', 'both')).toHaveLength(8);
+    });
+  });
 });

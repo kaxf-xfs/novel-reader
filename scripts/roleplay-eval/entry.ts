@@ -355,6 +355,24 @@ function softFetch(inner: typeof fetch, edits: [string, string][]): typeof fetch
   return f as typeof fetch;
 }
 
+/** 从一份产出 .md 里取第一段正文：由头那一行（和算账那一行）之后，到分隔线 / 梗概为止。由头对不上就报错。 */
+function resumeProse(md: string, persona: string, premise: string): string {
+  const lines = md.split(/\r?\n/);
+  const head = `**${persona}（由头）**：`;
+  const at = lines.findIndex((l) => l.startsWith(head));
+  if (at < 0) throw new Error('--resume：那份产出里找不到由头那一行');
+  if (lines[at].slice(head.length).trim() !== premise.trim()) throw new Error('--resume：那份产出的由头和场景的由头对不上');
+  const body: string[] = [];
+  for (const l of lines.slice(at + 1)) {
+    if (l === '---' || l.startsWith('> 梗概：') || l.startsWith(`**${persona}`)) break;
+    if (l.startsWith('> 先替对方算的账：')) continue;
+    body.push(l);
+  }
+  const prose = body.join('\n').trim();
+  if (prose.length < 200) throw new Error('--resume：取出来的正文太短');
+  return prose;
+}
+
 /** 记账：写之前重读一次，几个场景并着跑时不会互相盖掉。 */
 function appendLedger(ledgerPath: string, usage: Usage[]): void {
   const current: Usage[] = existsSync(ledgerPath) ? (JSON.parse(readFileSync(ledgerPath, 'utf8')) as Usage[]) : [];
@@ -546,7 +564,7 @@ export async function main(argv: string[], env: { here: string; outDir: string }
   const requests: { label: string; body: unknown; reasoning?: string }[] = [];
   const labelRef = { current: 'prepare' };
   const softArg = arg(argv, 'soft') as StorySoftVariant | undefined;
-  if (softArg && !['stall', 'hold', 'both'].includes(softArg)) throw new Error(`--soft 只认 stall / hold / both：${softArg}`);
+  if (softArg && !['stall', 'hold', 'both', 'narrow'].includes(softArg)) throw new Error(`--soft 只认 stall / hold / both / narrow：${softArg}`);
   const metered = softArg
     ? softFetch(meteredFetch(usage, requests, labelRef), storySoftEdits(sc.target.name, sc.persona.name, softArg))
     : meteredFetch(usage, requests, labelRef);
@@ -587,7 +605,27 @@ export async function main(argv: string[], env: { here: string; outDir: string }
   const session = { mode: sc.mode, scene: sc.scene, quality };
   let lastCards: { title: string; desc: string }[] = [];
   let dossierPrinted = false;
+  // --resume <out 里的 .md>：第一段不重写，照那份产出里的由头 + 正文接着走第二步（12-30「假意应下」第二段验证）。
+  // 第一段的卡（梗概）照线上重新出一次：第二段的算账会用到梗概。
+  const resumeArg = arg(argv, 'resume');
+  if (resumeArg) {
+    if (sc.mode !== 'story' || sc.inputs.length < 2) throw new Error('--resume 只给番外用，而且要有第二步（--then）');
+    const prose = resumeProse(readFileSync(resumeArg, 'utf8'), sc.persona.name, sc.inputs[0]);
+    const now = Date.now();
+    turns.push({ id: newRoleplayId('u', now), role: 'user', kind: 'premise', text: sc.inputs[0], status: 'done', createdAt: now, pos });
+    const reply: RoleplayTurn = { id: newRoleplayId('a'), role: 'assistant', kind: 'prose', text: prose, status: 'done', createdAt: now, pos };
+    turns.push(reply);
+    labelRef.current = 'cards-1';
+    const ctx0 = await prepareContext(deps, scope);
+    const c = await runCards(deps, { ctx: ctx0, turns });
+    reply.summary = c.summary || undefined;
+    reply.cards = c.cards;
+    lastCards = c.cards;
+    md.push(`（第一段照 ${path.basename(resumeArg)} 原文，不重写）`, '', `**${sc.persona.name}（由头）**：${sc.inputs[0]}`, '', prose, '', `> 梗概：${c.summary}`, '', ...c.cards.map((x, n) => `> ${n + 1}. **${x.title}** ${x.desc}`), '');
+    console.log(`  接着 ${path.basename(resumeArg)} 的第一段（${prose.length} 字），重出卡 ${c.cards.length} 张`);
+  }
   for (const [i, input] of sc.inputs.entries()) {
+    if (resumeArg && i === 0) continue;
     const now = Date.now();
     let text = input;
     let kind: RoleplayTurn['kind'] = sc.mode === 'chat' ? 'say' : i === 0 ? 'premise' : 'custom';
