@@ -293,3 +293,49 @@ describe('章小结 v3', () => {
     expect(await repo.getSummary('b1', 1, 0)).toBeNull();
   });
 });
+
+// 2026-12-30 验证：无职索引 60 有 5865 字正文，却被写成「（本章没有正文）」。
+describe('ensureSummaries — 有正文却说没有正文', () => {
+  async function seed(bodies: string[]) {
+    const repo = new InMemoryBookRepository();
+    const fs = new FakeFileGateway();
+    const book = await seedReader(repo, fs, { bookId: 'b1', chapters: bodies.map((body, i) => ({ title: `第${i + 1}章`, body })) });
+    return { repo, fs, book, chapters: await repo.getChapters('b1') };
+  }
+  const LONG = '他推开门，看见屋里坐着一个人。'.repeat(20); // 300 字
+  const EMPTY = '（本章没有正文）';
+
+  it('正文够长：重做一次，收下第二次的', async () => {
+    const { repo, fs, book, chapters } = await seed([LONG]);
+    const chat = jest.fn<Promise<string>, [ChatMessage[], AbortSignal?]>().mockResolvedValueOnce(EMPTY).mockResolvedValueOnce('- 他进了屋');
+    await ensureSummaries({ chat, fs, repo }, { book, chapters, cutoff: 0, model: 'm' });
+    expect(chat).toHaveBeenCalledTimes(2);
+    expect(chat.mock.calls[1][0]).toEqual(chat.mock.calls[0][0]); // 同一份请求，不改提示词
+    expect((await repo.getSummary('b1', 0, 0))?.summary).toBe('- 他进了屋');
+  });
+
+  it('重做了还这么说：收下，不再试', async () => {
+    const { repo, fs, book, chapters } = await seed([LONG]);
+    const chat = jest.fn(async () => ` ${EMPTY}\n`);
+    const seen: number[] = [];
+    await ensureSummaries({ chat, fs, repo }, { book, chapters, cutoff: 0, model: 'm', onProgress: (d) => seen.push(d) });
+    expect(chat).toHaveBeenCalledTimes(2);
+    expect((await repo.getSummary('b1', 0, 0))?.summary).toContain('本章没有正文');
+    expect(seen).toEqual([1]); // 重做不多算一章
+  });
+
+  it('正文真的很短 / 只有标题：不重做', async () => {
+    const { repo, fs, book, chapters } = await seed(['', '请假一天。']);
+    const chat = jest.fn(async () => EMPTY);
+    await ensureSummaries({ chat, fs, repo }, { book, chapters, cutoff: 1, model: 'm' });
+    expect(chat).toHaveBeenCalledTimes(2); // 两章各一次
+  });
+
+  it('正常小结里顺带提到这几个字：不重做', async () => {
+    const { repo, fs, book, chapters } = await seed([LONG]);
+    const normal = `- 他进了屋，屋里的人是他失散多年的师兄。\n- 作者在章末说「本章没有正文以外的附注」。${'后面还有别的要点。'.repeat(5)}`;
+    const chat = jest.fn(async () => normal);
+    await ensureSummaries({ chat, fs, repo }, { book, chapters, cutoff: 0, model: 'm' });
+    expect(chat).toHaveBeenCalledTimes(1);
+  });
+});

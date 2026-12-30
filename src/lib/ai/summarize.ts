@@ -12,12 +12,23 @@ import { storedSummaryBackground, type SummaryBackgroundFn } from './summaryBack
 /**
  * v3（2026-12-30，审计第一轮）：「关系变化」挪到事件前面（原来排在后面，最容易被截断砍掉）；
  * 明说戏称 / 内心话 / 设想 / 原著里的事 / 作者的话不算事实；拿不准指谁就照原文叫法写；
- * 可以带几行「已知人物」背景（见 summaryBackground.ts）。输出上限也从 700 提到 1200（ReaderScreen）。
+ * 可以带几行「已知人物」背景（见 summaryBackground.ts）。输出上限也从 700 提到 1200（ReaderScreen；同日第三轮再提到 1600）。
  */
 export const SUMMARY_PROMPT_VERSION = 'v3';
 export const ARC_SIZE = 25;
 
-export type SummarizeFn = (messages: ChatMessage[], signal?: AbortSignal) => Promise<string>;
+/**
+ * 空章误判兜底（2026-12-30 验证：无职索引 60 有 5865 字正文，小结却是「（本章没有正文）」，320 章里 1 章）。
+ * 正文不少于这么多字、小结却只有那一句，就重做一次。
+ */
+const EMPTY_RETRY_MIN_BODY = 200;
+/** 整条小结就是「（本章没有正文）」这一句（容忍括号、空白的出入）；正常小结里顺带提到这几个字不算。 */
+function saysNoBody(summary: string): boolean {
+  const s = summary.trim();
+  return s.length <= 20 && s.includes('本章没有正文');
+}
+
+export type SummarizeFn =(messages: ChatMessage[], signal?: AbortSignal) => Promise<string>;
 
 /** background = 「已知人物」几行（只含这一章之前已经揭示的内容）；没有就不带。 */
 export function chapterSummaryMessages(title: string, body: string, background?: string): ChatMessage[] {
@@ -156,7 +167,13 @@ export async function ensureSummaries(deps: Deps, params: EnsureSummariesParams)
     const nl = text.indexOf('\n');
     const title = nl >= 0 ? text.slice(0, nl) : text;
     const body = nl >= 0 ? text.slice(nl + 1) : '';
-    const summary = await chat(chapterSummaryMessages(title, body, background(i)), signal);
+    const messages = chapterSummaryMessages(title, body, background(i));
+    let summary = await chat(messages, signal);
+    // 正文明明够长却说没有正文：重做一次；再这么说就收下（不无限重试）。
+    if (body.trim().length >= EMPTY_RETRY_MIN_BODY && saysNoBody(summary)) {
+      throwIfCancelled();
+      summary = await chat(messages, signal);
+    }
     throwIfCancelled();
     const record: SummaryRecord = {
       bookId: book.id, level: 0, idx: i, model, promptVersion: SUMMARY_PROMPT_VERSION, summary, createdAt: Date.now(),

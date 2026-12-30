@@ -1,8 +1,8 @@
 # 图鉴离线重跑（codex-audit）
 
-用 esbuild 把 `src/lib/ai` 的生产代码原样打包，在整本样本书上真跑一遍，产出图鉴 JSON，拿去对照原文审。不抄提示词，调模型的参数照 `ReaderScreen.tsx` 里那三个适配器（小结 1200 token、抽取 8000、润色 900；超时都是 `chatComplete` 默认的 60 秒）。
+用 esbuild 把 `src/lib/ai` 的生产代码原样打包，在整本样本书上真跑一遍，产出图鉴 JSON，拿去对照原文审。不抄提示词，调模型的参数照 `ReaderScreen.tsx` 里那三个适配器（小结 1600 token、抽取 16000、润色 2000；超时都是 `chatComplete` 默认的 60 秒）。
 
-`build` 走的就是线上「重建图鉴」那条路（2026-12-30 起）：直接调 `ensureCodex`（`autoOn`），由它按批（75 章）先备这一批的章小结（带前面几批整理出的人物背景）、再抽取，最后润色。输出目录是空的 → 没有旧图鉴 → `strict`，等价于 `forceRebuild`。加 `--prewarm 1` 才会像旧版那样先一口气把小结做完（不带人物背景，并发 `--sum-concurrency`，默认 10），只在要对比「有没有背景」时用。
+`build` 走的就是线上「重建图鉴」那条路（2026-12-30 起）：直接调 `ensureCodex`（`autoOn`），由它按批（40 章）先备这一批的章小结（带前面几批整理出的人物背景）、再抽取，最后润色。输出目录是空的 → 没有旧图鉴 → `strict`，等价于 `forceRebuild`。加 `--prewarm 1` 才会像旧版那样先一口气把小结做完（不带人物背景，并发 `--sum-concurrency`，默认 10），只在要对比「有没有背景」时用。
 
 ⚠️ 会把样本书正文发到模型服务（默认 DeepSeek，key 读 `D:/Games/API_KEY.txt` 的 deepseek 行，不回显）。产出写到 `--out` 指定的目录，不要放进仓库。
 
@@ -29,7 +29,7 @@ node scripts/codex-audit/run.mjs variant --variant C --book "$BOOK" --chapters 3
 | `codex.json` | 图鉴（人物 / 设定 / 关系），未按阅读进度过滤 |
 | `codex-calls.json` | 每次抽取 / 润色的请求和模型原始输出、`finishReason`——定位「错在哪一步」靠它 |
 | `codex-readable.md` | 人物（按重要度）、设定、关系、悬空关系、界面分组（`buildGroupedRoster`）、入戏笔记（`codexNotes`） |
-| `codex-calls.json` 里的 `out` / `ms` | 这次请求的输出 token 和用时（看 8000 的余量、离 60 秒超时多远） |
+| `codex-calls.json` 里的 `out` / `ms` | 这次请求的输出 token 和用时（看 16000 的余量、离 60 秒超时多远） |
 | `usage.json` | token、花费、用时，按小结 / 抽取 / 润色分开；`errors` 是超时、断网这类失败后重试的次数（线上没有这层重试，这里只为长跑不断） |
 | `usage-log.json` | 每次请求的明细；断了重跑时接着记账 |
 
