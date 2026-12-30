@@ -49,6 +49,14 @@ function edgeBack(u: U) {
   act(() => swipe.props.onBack());
 }
 
+/**
+ * 等某个东西从屏幕上消失。不要写成 `waitFor(() => expect(query()).toBeNull())`：东西还在的时候，
+ * jest 为了拼报错信息会把整棵 fiber 树打印一遍，一次要两三秒，而且是同步的——这期间定时器全被堵住，
+ * 浮层的收起动画（16ms 就该回来）根本没机会跑完，查两次就超过 8 秒。`not.toBeOnTheScreen()` 只打印那一个节点，查一次几毫秒。
+ * 见 docs/reports/2026-12-30-roleplay-layers-flake.md。
+ */
+const gone = (query: () => unknown) => waitFor(() => expect(query()).not.toBeOnTheScreen());
+
 const modalCount = (u: U) => u.UNSAFE_getAllByType(Modal).length;
 
 /** 第一次写正文：先出半截，然后连接断掉；之后的照常回。 */
@@ -94,14 +102,14 @@ describe('左边缘右滑：一层一层退，最外层才关', () => {
     fireEvent.press(u.getByTestId('rp-more'));
     expect(await u.findByTestId('rp-more-sheet')).toBeTruthy();
     edgeBack(u);
-    await waitFor(() => expect(u.queryByTestId('rp-more-sheet')).toBeNull());
+    await gone(() => u.queryByTestId('rp-more-sheet'));
     expect(u.getByTestId('rp-session-chat')).toBeTruthy();
 
     fireEvent.press(u.getByTestId('rp-more'));
     fireEvent.press(await u.findByTestId('rp-more-dossier'));
     expect(await u.findByText('人物小传')).toBeTruthy();
     edgeBack(u);
-    await waitFor(() => expect(u.queryByText('人物小传')).toBeNull());
+    await gone(() => u.queryByText('人物小传'));
     expect(u.getByTestId('rp-session-chat')).toBeTruthy();
 
     edgeBack(u);
@@ -115,7 +123,7 @@ describe('左边缘右滑：一层一层退，最外层才关', () => {
     fireEvent.press(await u.findByTestId('rp-story-compose'));
     expect(await u.findByTestId('rp-step-sheet')).toBeTruthy();
     edgeBack(u);
-    await waitFor(() => expect(u.queryByTestId('rp-step-sheet')).toBeNull());
+    await gone(() => u.queryByTestId('rp-step-sheet'));
     expect(u.getByTestId('rp-session-story')).toBeTruthy();
   });
 
@@ -152,7 +160,7 @@ describe('入戏里不套原生 Modal', () => {
       expect(await u.findByTestId('reader-settings-inline')).toBeTruthy();
       expect(modalCount(u)).toBe(1);
       edgeBack(u);
-      await waitFor(() => expect(u.queryByTestId('reader-settings-inline')).toBeNull());
+      await gone(() => u.queryByTestId('reader-settings-inline'));
 
       fireEvent.press(await u.findByTestId('rp-story-compose'));
       expect(await u.findByTestId('rp-step-sheet')).toBeTruthy();
