@@ -16,8 +16,8 @@ export interface CodexStatusBarProps {
     done: number;
     total: number;
     phase?: 'summarize' | 'extract' | 'polish';
-    /** 按章数的进度，从已存档的位置数起（润色阶段没有）。 */
-    chapters?: { done: number; total: number };
+    /** 按章数的进度，从已存档的位置数起（润色阶段没有）。ratio = 进度条用的总进度（梳理和整理交替做，只增不减）。 */
+    chapters?: { done: number; total: number; ratio?: number };
   } | null;
   error: string | null;
   complete: boolean;
@@ -25,6 +25,8 @@ export interface CodexStatusBarProps {
   pendingChapters: number;
   currentChapterLabel: string;
   versionMismatch: boolean;
+  /** 抽取时没整理全的章（标题）。不传 = 没有。 */
+  missedChapters?: string[];
   /** 图鉴还是空的：页面中间已经有「开始整理」，这里就不再摆一个做同一件事的按钮。 */
   suppressCompletePrompt?: boolean;
   onComplete: () => void;
@@ -47,11 +49,17 @@ export function CodexStatusBar(p: CodexStatusBarProps) {
       ? `${verb} · ${counted} ${ch.done} / 共 ${ch.total} 章`
       : `${verb} ${progress.done}/${progress.total}…`;
   const ratio = ch
-    ? Math.min(1, Math.max(0, ch.done / ch.total))
+    ? Math.min(1, Math.max(0, ch.ratio ?? ch.done / ch.total))
     : progress && progress.total > 0
       ? Math.min(1, Math.max(0, progress.done / progress.total))
       : null;
   const showComplete = !complete && !busy && !error && hasReadChapters && !p.suppressCompletePrompt;
+  const missed = p.missedChapters ?? [];
+  const MISSED_SHOWN = 3;
+  const missedText =
+    missed.length > 0
+      ? `有 ${missed.length} 章内容太多，人物和设定没整理全：${missed.slice(0, MISSED_SHOWN).join('、')}${missed.length > MISSED_SHOWN ? ' 等' : ''}。重建图鉴会再试一次（消耗 API）。`
+      : null;
 
   return (
     <View style={styles.wrap}>
@@ -59,6 +67,7 @@ export function CodexStatusBar(p: CodexStatusBarProps) {
         <View testID="codex-busy" style={[styles.box, { borderColor: theme.border }]}>
           <View style={[styles.track, { backgroundColor: theme.border }]}>
             <View
+              testID="codex-progress-fill"
               style={{
                 width: ratio !== null ? `${Math.round(ratio * 100)}%` : '35%',
                 height: '100%',
@@ -107,11 +116,18 @@ export function CodexStatusBar(p: CodexStatusBarProps) {
         </View>
       )}
 
-      {versionMismatch && !busy && (
+      {(versionMismatch || missedText) && !busy && (
         <View style={styles.rebuildWrap}>
-          <Text style={[styles.sub, { color: theme.subtle }]}>
-            图鉴是用旧的模型/提示词整理的，重建会重新整理全部已读内容（消耗 API）。
-          </Text>
+          {versionMismatch && (
+            <Text testID="codex-version-hint" style={[styles.sub, { color: theme.subtle }]}>
+              图鉴是用旧的模型/提示词整理的。重建会把已读章节重新梳理、重新整理一遍（消耗 API，几百章的长篇约十来分钟）。
+            </Text>
+          )}
+          {missedText && (
+            <Text testID="codex-missed" style={[styles.sub, { color: theme.subtle }]}>
+              {missedText}
+            </Text>
+          )}
           {confirmingRebuild ? (
             <View style={styles.row}>
               <Pressable

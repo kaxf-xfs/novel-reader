@@ -3,6 +3,7 @@ import type { BookRecord, BookRepository, ChapterRecord } from '../import/reposi
 import { readChapterText } from '../reader/readChapter';
 import { AiError, type ChatMessage } from './client';
 import { SUMMARY_PROMPT_VERSION, chapterSummaryMessages, type SummarizeFn } from './summarize';
+import { storedSummaryBackground } from './summaryBackground';
 
 const DAY_MS = 86_400_000;
 const DEFAULT_WINDOW = 6;
@@ -90,13 +91,14 @@ export async function generateRecentRecap(
   }
   const total = missing.length;
   let done = 0;
+  const background = total > 0 ? await storedSummaryBackground(deps.repo, params.book.id) : () => undefined;
   for (const i of missing) {
     if (params.signal?.aborted) throw new AiError('cancelled', 'AI 已取消');
     const raw = await readChapterText(deps.fs, params.book.normalizedPath, params.chapters[i]); // i ≤ cutoff → spoiler-safe
     const nl = raw.indexOf('\n');
     const title = nl >= 0 ? raw.slice(0, nl) : raw;
     const body = nl >= 0 ? raw.slice(nl + 1) : '';
-    const summary = await deps.chat(chapterSummaryMessages(title, body), params.signal);
+    const summary = await deps.chat(chapterSummaryMessages(title, body, background(i)), params.signal);
     if (params.signal?.aborted) throw new AiError('cancelled', 'AI 已取消');
     await deps.repo.putSummary({
       bookId: params.book.id,

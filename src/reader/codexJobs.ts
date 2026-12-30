@@ -29,8 +29,8 @@ export interface CodexProgress {
   done: number;
   total: number;
   phase?: CodexPhase;
-  /** 按章数的进度（从已存档的位置数起）；润色阶段没有。 */
-  chapters?: { done: number; total: number };
+  /** 按章数的进度（从已存档的位置数起）；润色阶段没有。ratio = 进度条用的总进度。 */
+  chapters?: { done: number; total: number; ratio?: number };
 }
 
 /** 整理要用的东西。页面挂着时会不断放进最新的（比如用户改了模型），重试 / 续跑时现取。 */

@@ -6,6 +6,7 @@ import { AppState } from 'react-native';
 
 import { AiError, type ChatMessage, type ChatResult } from '../../lib/ai/client';
 import { CODEX_PROMPT_VERSION, __resetCodexLocks } from '../../lib/ai/ensureCodex';
+import { SUMMARY_PROMPT_VERSION } from '../../lib/ai/summarize';
 import { aiErrorText } from '../../lib/ai/errorText';
 import { InMemoryBookRepository } from '../../lib/import/repository';
 import { setKeepAwake } from '../../lib/keepAwake';
@@ -40,7 +41,7 @@ async function setup(chapterCount: number, chat: Chat): Promise<{ env: CodexJobE
   const chapters = Array.from({ length: chapterCount }, (_, i) => ({ title: `第${i + 1}章`, body: `正文${i + 1}` }));
   const book = await seedReader(repo, fs, { bookId: 'b1', chapters });
   for (let i = 0; i < chapterCount; i++) {
-    await repo.putSummary({ bookId: 'b1', level: 0, idx: i, model: 'm', promptVersion: 'v2', summary: `摘要#${i}#`, createdAt: 1 });
+    await repo.putSummary({ bookId: 'b1', level: 0, idx: i, model: 'm', promptVersion: SUMMARY_PROMPT_VERSION, summary: `摘要#${i}#`, createdAt: 1 });
   }
   const polishChat = jest.fn(async (): Promise<ChatResult> => ({ content: '{}', finishReason: 'stop' }));
   return {
@@ -156,8 +157,8 @@ describe('页面不看了不停，按停才停', () => {
     });
     startCodexJob(env, { cutoff: 44 });
     await until(() => !state().busy);
-    expect(chapters[0]).toEqual({ done: 30, total: 45 }); // 已存 15 章，不从 0 数
-    expect(chapters[chapters.length - 1]).toEqual({ done: 45, total: 45 });
+    expect(chapters[0]).toMatchObject({ done: 30, total: 45 }); // 已存 15 章，不从 0 数
+    expect(chapters[chapters.length - 1]).toMatchObject({ done: 45, total: 45, ratio: 1 });
     expect(state().progress).toBeNull(); // 收场后不留进度
   });
 });

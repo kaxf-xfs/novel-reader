@@ -2,10 +2,16 @@
  * 增量 8 Task 4a: 已读图鉴的单块抽取。红线：所有 idx 由本文件盖章为块的
  * maxIdx，绝不采信 LLM 自报的 idx 字段（下面的 Raw* 类型干脆不声明 idx 字段，
  * 就算 LLM 塞进 JSON 也读不到）。finishReason==='length' 触发二分重试。
+ *
+ * v3（2026-12-30，审计第一轮）：
+ *  - 提示词加「只收人 / 别名只收专名 / 关系用固定词表 + 一句说明 + 方向约定 + 只记持续的」；
+ *  - 抽取结果进合并前做一遍机械清洗（泛称别名、撞到别人名字的别名、词表外的关系、自己对自己）；
+ *  - 截断 / 坏 JSON 不再悄悄整块丢：先把已经写完整的条目抢救出来，再重试一次，
+ *    还不行就把这几章记进 missedIdx（界面会提示「有几章没整理全」）。
  */
 
 import { AiError, type ChatMessage, type ChatResult } from './client';
-import type { Character, Codex, Relation, Term, TermCategory } from './codex';
+import { RELATION_KINDS, type Character, type Codex, type Relation, type Term, type TermCategory } from './codex';
 import { runPool } from './summarize';
 
 export interface CodexSummaryItem {
@@ -25,12 +31,15 @@ export interface RosterEntry {
 export interface CodexBlockResult {
   maxIdx: number;
   partial: Partial<Codex>;
+  /** 这一块里没整理全的章（截断 / 坏 JSON，重试后仍然如此）。没有就不带。 */
+  missedIdx?: number[];
 }
 
 type CodexChatFn = (messages: ChatMessage[], signal?: AbortSignal) => Promise<ChatResult>;
 
 const VALID_CATEGORIES: ReadonlySet<string> = new Set(['境界', '势力', '功法', '地理', '物品', '其它']);
 const MAX_SPLIT_DEPTH = 4;
+const NOTE_MAX = 24;
 
 interface RawCharacter {
   name?: unknown;
@@ -49,12 +58,29 @@ interface RawRelation {
   from?: unknown;
   to?: unknown;
   kind?: unknown;
+  note?: unknown;
 }
 interface RawExtraction {
   characters?: RawCharacter[];
   terms?: RawTerm[];
   relations?: RawRelation[];
 }
+
+/**
+ * 抽取规矩（审计变体 B 实测过的那一段，加了「不和」一档）。
+ * 改这里的措辞等于换了一版没测过的提示词：动之前先看 docs/reports/2026-12-30-codex-prompt-summary-fix.md。
+ */
+const EXTRACT_RULES =
+  '补充要求（优先于上面的说明）：\n' +
+  '1. characters 只收人：有名字的人，或没有名字、但在这批里反复出场、有固定叫法的要紧角色。组织、动物、器物、系统提示这类不是人的东西不进 characters；只露一面的路人不收。\n' +
+  '2. 已知名册里有这个人，name 就照名册里的写法原样写，不要换成全名或别的称呼。\n' +
+  '3. aliases 只收这个人专有的叫法：全名、小名、绰号、封号、化名。不收：辈分和亲属称呼（师兄、老师、哥哥、夫君、三叔）、职位（门主、长老）、代词和泛称（我、主角、少女、老者）、外貌描写（白发少女）、别人的名字。' +
+  '两个人是不是同一个人拿不准时，当成两个人，不要互相写进 aliases。\n' +
+  `4. relations 只记到这批结束时还成立的、持续的关系，不记一次性的举动（交谈、行礼、送东西、切磋一场）。kind 只能从这些词里选一个：${RELATION_KINDS.join('、')}。` +
+  '每条再带一个 "note"（12 字以内，说清具体是什么，如「父子」「表面师徒，暗中利用」）。' +
+  '方向：师徒是师→徒，亲属是长→幼，主仆是主→仆，上下级是上→下，其余随意。同一对人在这批里关系变了，只写最后的样子。' +
+  '「敌对」只用在原文明写了一方要害另一方、或两方是敌对阵营的时候；有过节、口角、吃醋、互相看不顺眼，但没到要害对方的，用「不和」；比试切磋、一时误会不算关系，不要记。每批 relations 不超过 30 条。\n' +
+  '5. 每个人的 events 不超过 6 条，只记要紧的。';
 
 function extractMessages(block: CodexBlock, roster: RosterEntry[]): ChatMessage[] {
   const rosterText = roster.length
@@ -70,10 +96,12 @@ function extractMessages(block: CodexBlock, roster: RosterEntry[]): ChatMessage[
         '你是中文小说的信息抽取助手。请从给定的一批章节小结中抽取人物、世界观词条、人物关系，只输出一个 JSON 对象，' +
         '格式：{"characters":[{"name":"","aliases":[""],"identity":[""],"origin":[""],"groups":[""],"events":[""]}],' +
         '"terms":[{"name":"","category":"境界|势力|功法|地理|物品|其它","def":""}],' +
-        '"relations":[{"from":"","to":"","kind":""}]}。' +
+        '"relations":[{"from":"","to":"","kind":"","note":""}]}。' +
         '人物的 name 用其在这批小结中首次出现时的称呼；如果小结里透露了该人物的其他称呼、真实姓名，把新称呼放进 aliases，不要修改 name。' +
         'relations 的 from/to 必须是本次输出的 characters 中的 name，或已知名册中的人物，否则不要输出这条关系。' +
         '只依据给定文本抽取，不要编造信息；输出的 JSON 不需要、也不应该包含任何章节序号或 idx 字段。\n\n' +
+        EXTRACT_RULES +
+        '\n\n' +
         rosterText,
     },
     { role: 'user', content: summariesText },
@@ -86,10 +114,64 @@ function parseJsonBlock(raw: string): RawExtraction | null {
   if (!candidate) return null;
   try {
     const parsed = JSON.parse(candidate) as unknown;
-    return parsed && typeof parsed === 'object' ? (parsed as RawExtraction) : null;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as RawExtraction) : null;
   } catch {
     return null;
   }
+}
+
+/**
+ * 从写到一半的 JSON 里把已经写完整的条目抢救出来：切到「顶层数组里最后一个写完的元素」，
+ * 再把没合上的括号补上。一条完整的都没有就返回 null。
+ */
+function salvageJson(raw: string): RawExtraction | null {
+  const start = raw.indexOf('{');
+  if (start < 0) return null;
+  const s = raw.slice(start);
+  const stack: string[] = [];
+  let inString = false;
+  let escaped = false;
+  let cut = -1;
+  let closers = '';
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === '{' || ch === '[') stack.push(ch);
+    else if (ch === '}' || ch === ']') {
+      stack.pop();
+      if (stack.length === 0) {
+        cut = i + 1;
+        closers = '';
+        break;
+      }
+      if (stack.length === 2 && stack[0] === '{' && stack[1] === '[') {
+        cut = i + 1; // 顶层数组里刚写完一个元素
+        closers = ']}';
+      } else if (stack.length === 1 && ch === ']') {
+        cut = i + 1; // 一个顶层数组整个写完了
+        closers = '}';
+      }
+    }
+  }
+  if (cut < 0) return null;
+  try {
+    const parsed = JSON.parse(s.slice(0, cut) + closers) as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as RawExtraction) : null;
+  } catch {
+    return null;
+  }
+}
+
+function entryCount(raw: RawExtraction | null): number {
+  if (!raw) return 0;
+  const len = (v: unknown) => (Array.isArray(v) ? v.length : 0);
+  return len(raw.characters) + len(raw.terms) + len(raw.relations);
 }
 
 function stringArray(v: unknown): string[] {
@@ -97,23 +179,96 @@ function stringArray(v: unknown): string[] {
   return v.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).map((x) => x.trim());
 }
 
-function stampBlock(raw: RawExtraction, maxIdx: number): Partial<Codex> {
+function arrayOf<T>(v: unknown): T[] {
+  return Array.isArray(v) ? (v as T[]) : [];
+}
+
+// ── 机械清洗 ────────────────────────────────────────────────────────────────────────────
+
+/** 泛称：代词、辈分和亲属称呼、职位、没名字的叫法、单个字。这些当别名会把不相干的人并到一起。 */
+const GENERIC_ALIAS =
+  /^(我|他|她|你|主角|主人公|叙述者|穿越者|系统|少年|少女|男子|女子|男人|女人|青年|老者|老人|老头|小孩|孩子|小子|丫头|姑娘|公子|小姐|大小姐|少爷|大少爷|夫人|老爷|大人|殿下|陛下|前辈|道友|小友|兄弟|朋友|同伴|妻子|丈夫|夫君|娘子|老婆|老公|父亲|母亲|爹|娘|爸爸|妈妈|爷爷|奶奶|祖父|祖母|儿子|女儿|哥哥|姐姐|弟弟|妹妹|兄长|大哥|二哥|三哥|大姐|小妹|叔父|叔叔|三叔|伯父|舅舅|师父|师傅|师尊|老师|徒弟|弟子|师兄|师弟|师姐|师妹|师叔|师伯|师侄|门主|帮主|掌门|长老|堂主|国王|王子|公主|队长|首领|老大|神|主人|仆人|女仆|管家|胖子|丑汉|.)$/u;
+
+export function isGenericAlias(text: string): boolean {
+  return GENERIC_ALIAS.test(text.trim());
+}
+
+/** 词表外、但意思明确的常见写法 → 词表里的词。亲属类把原词留作说明（「父子」比「亲属」有用）。 */
+const KIN_WORDS = ['父子', '母子', '父女', '母女', '兄弟', '姐妹', '兄妹', '姐弟', '祖孙', '叔侄', '养父子', '亲缘', '血缘', '家族'];
+const KIND_SYNONYMS: Record<string, string> = {
+  师父: '师徒', 师傅: '师徒', 徒弟: '师徒', 师生: '师徒',
+  夫妇: '夫妻', 情侣: '恋人', 恋爱: '恋人',
+  君臣: '上下级', 主从: '主仆',
+  队友: '同伴', 伙伴: '同伴', 好友: '朋友', 挚友: '朋友', 友人: '朋友',
+  同盟: '盟友', 结盟: '盟友',
+  仇敌: '敌对', 敌人: '敌对', 仇人: '敌对', 死敌: '敌对',
+  对手: '竞争', 摩擦: '不和', 结怨: '不和',
+};
+
+/** 把模型写的 kind / note 收成「词表里的一个词 + 一句说明」；收不进词表的返回 null（这条关系不要）。 */
+export function normalizeRelationKind(kindRaw: string, noteRaw?: unknown): { kind: string; note?: string } | null {
+  let kind = kindRaw.trim();
+  let note = typeof noteRaw === 'string' ? noteRaw.trim() : '';
+  const bracket = /^(.+?)\s*[（(]\s*(.+?)\s*[）)]\s*$/u.exec(kind);
+  if (bracket) {
+    kind = bracket[1].trim();
+    if (!note) note = bracket[2].trim();
+  }
+  if (!RELATION_KINDS.includes(kind)) {
+    if (KIN_WORDS.includes(kind)) {
+      if (!note) note = kind;
+      kind = '亲属';
+    } else if (KIND_SYNONYMS[kind]) {
+      kind = KIND_SYNONYMS[kind];
+    } else {
+      return null;
+    }
+  }
+  if (note === kind) note = '';
+  if ([...note].length > NOTE_MAX) note = [...note].slice(0, NOTE_MAX).join('');
+  return note ? { kind, note } : { kind };
+}
+
+/** 名册 →「名字或别名 → 名册里的条目名」（先到先得）。 */
+function rosterOwners(roster: RosterEntry[]): Map<string, string> {
+  const owner = new Map<string, string>();
+  for (const r of roster) if (!owner.has(r.name)) owner.set(r.name, r.name);
+  for (const r of roster) for (const a of r.aliases) if (a && !owner.has(a)) owner.set(a, r.name);
+  return owner;
+}
+
+function stampBlock(raw: RawExtraction, maxIdx: number, roster: RosterEntry[]): Partial<Codex> {
+  const owner = rosterOwners(roster);
+  const rawCharacters = arrayOf<RawCharacter>(raw.characters).filter(
+    (rc) => rc && typeof rc.name === 'string' && rc.name.trim(), // 坏实体跳过，不影响其余
+  );
+  const batchNames = new Set(rawCharacters.map((rc) => (rc.name as string).trim()));
+
   const characters: Character[] = [];
-  for (const rc of raw.characters ?? []) {
-    if (!rc || typeof rc.name !== 'string' || !rc.name.trim()) continue; // 坏实体跳过，不影响其余
+  for (const rc of rawCharacters) {
+    const name = (rc.name as string).trim();
+    const self = owner.get(name) ?? name;
+    const aliases: string[] = [];
+    for (const a of stringArray(rc.aliases)) {
+      if (a === name || aliases.includes(a)) continue;
+      if (isGenericAlias(a)) continue; // 泛称
+      const other = owner.get(a);
+      if ((other && other !== self) || batchNames.has(a)) continue; // 撞到别人的名字 / 别名
+      aliases.push(a);
+    }
     characters.push({
-      name: rc.name.trim(),
-      aliases: stringArray(rc.aliases).map((text) => ({ text, idx: maxIdx })),
+      name,
+      aliases: aliases.map((text) => ({ text, idx: maxIdx })),
       identity: stringArray(rc.identity).map((text) => ({ text, idx: maxIdx })),
       origin: stringArray(rc.origin).map((text) => ({ text, idx: maxIdx })),
-      groups: stringArray(rc.groups).map((name) => ({ name, idx: maxIdx })),
+      groups: stringArray(rc.groups).map((n) => ({ name: n, idx: maxIdx })),
       firstChapterIdx: maxIdx,
       events: stringArray(rc.events).map((text) => ({ text, idx: maxIdx })),
     });
   }
 
   const terms: Term[] = [];
-  for (const rt of raw.terms ?? []) {
+  for (const rt of arrayOf<RawTerm>(raw.terms)) {
     if (!rt || typeof rt.name !== 'string' || !rt.name.trim()) continue;
     if (typeof rt.def !== 'string' || !rt.def.trim()) continue;
     const category: TermCategory = VALID_CATEGORIES.has(rt.category as string)
@@ -123,13 +278,24 @@ function stampBlock(raw: RawExtraction, maxIdx: number): Partial<Codex> {
   }
 
   const relations: Relation[] = [];
-  for (const rr of raw.relations ?? []) {
+  for (const rr of arrayOf<RawRelation>(raw.relations)) {
     if (!rr || typeof rr.from !== 'string' || typeof rr.to !== 'string' || typeof rr.kind !== 'string') continue;
-    if (!rr.from.trim() || !rr.to.trim() || !rr.kind.trim()) continue;
-    relations.push({ from: rr.from.trim(), to: rr.to.trim(), kind: rr.kind.trim(), idx: maxIdx });
+    const from = rr.from.trim();
+    const to = rr.to.trim();
+    if (!from || !to || !rr.kind.trim()) continue;
+    if (from === to || (owner.get(from) ?? from) === (owner.get(to) ?? to)) continue; // 自己对自己
+    const norm = normalizeRelationKind(rr.kind, rr.note);
+    if (!norm) continue; // 词表外的关系（多半是一次性举动）
+    if (relations.some((r) => r.from === from && r.to === to && r.kind === norm.kind)) continue;
+    relations.push({ from, to, ...norm, idx: maxIdx });
   }
 
   return { characters, terms, relations };
+}
+
+interface BlockOutcome {
+  partial: Partial<Codex>;
+  missed: number[];
 }
 
 async function extractOneBlock(
@@ -138,9 +304,10 @@ async function extractOneBlock(
   roster: RosterEntry[],
   signal: AbortSignal | undefined,
   depth: number,
-): Promise<Partial<Codex>> {
+): Promise<BlockOutcome> {
   const maxIdx = Math.max(...block.items.map((it) => it.idx));
-  const result = await chat(extractMessages(block, roster), signal);
+  const messages = extractMessages(block, roster);
+  const result = await chat(messages, signal);
   const truncated = result.finishReason === 'length';
 
   if (truncated && block.items.length > 1 && depth < MAX_SPLIT_DEPTH) {
@@ -148,15 +315,35 @@ async function extractOneBlock(
     const left = await extractOneBlock(chat, { items: block.items.slice(0, mid) }, roster, signal, depth + 1);
     const right = await extractOneBlock(chat, { items: block.items.slice(mid) }, roster, signal, depth + 1);
     return {
-      characters: [...(left.characters ?? []), ...(right.characters ?? [])],
-      terms: [...(left.terms ?? []), ...(right.terms ?? [])],
-      relations: [...(left.relations ?? []), ...(right.relations ?? [])],
+      partial: {
+        characters: [...(left.partial.characters ?? []), ...(right.partial.characters ?? [])],
+        terms: [...(left.partial.terms ?? []), ...(right.partial.terms ?? [])],
+        relations: [...(left.partial.relations ?? []), ...(right.partial.relations ?? [])],
+      },
+      missed: [...left.missed, ...right.missed],
     };
   }
 
-  const parsed = parseJsonBlock(result.content);
-  if (!parsed) return { characters: [], terms: [], relations: [] }; // 坏 JSON：整块跳过，不炸
-  return stampBlock(parsed, maxIdx);
+  if (!truncated) {
+    const parsed = parseJsonBlock(result.content);
+    if (parsed) return { partial: stampBlock(parsed, maxIdx, roster), missed: [] };
+  }
+
+  // 拆不动了还截断，或者返回的不是合法 JSON：先留下已经写完整的条目，再重试一次。
+  let best = salvageJson(result.content);
+  if (signal?.aborted) throw new AiError('cancelled', 'AI 已取消');
+  const again = await chat(messages, signal);
+  if (again.finishReason !== 'length') {
+    const parsed = parseJsonBlock(again.content);
+    if (parsed) return { partial: stampBlock(parsed, maxIdx, roster), missed: [] };
+  }
+  const second = salvageJson(again.content);
+  if (entryCount(second) > entryCount(best)) best = second;
+  // 还是不行：能留的留下，并把这几章记下来（不悄悄丢）。
+  return {
+    partial: best ? stampBlock(best, maxIdx, roster) : { characters: [], terms: [], relations: [] },
+    missed: block.items.map((it) => it.idx),
+  };
 }
 
 export async function extractCodex(
@@ -180,8 +367,8 @@ export async function extractCodex(
     async ({ b, i }) => {
       if (signal?.aborted) throw new AiError('cancelled', 'AI 已取消');
       const maxIdx = Math.max(...b.items.map((it) => it.idx));
-      const partial = await extractOneBlock(deps.chat, b, roster, signal, 0);
-      results[i] = { maxIdx, partial };
+      const { partial, missed } = await extractOneBlock(deps.chat, b, roster, signal, 0);
+      results[i] = missed.length ? { maxIdx, partial, missedIdx: missed } : { maxIdx, partial };
       params.onBlock?.(i, results[i]);
       done += 1;
       onProgress?.(done, blocks.length);
