@@ -3,6 +3,7 @@ import { fireEvent } from '@testing-library/react-native';
 import { EMPTY_CODEX, type Character, type Codex } from '../../lib/ai/codex';
 import { renderWithSettings } from '../../test-utils/render';
 import { CodexModal, type CodexModalProps } from '../CodexModal';
+import { CODEX_BUSY_HINT } from '../CodexStatusBar';
 
 const base: CodexModalProps = {
   visible: true,
@@ -82,7 +83,25 @@ describe('CodexModal — states', () => {
       <CodexModal {...base} codex={codex} busy progress={{ done: 2, total: 10, phase: 'polish' }} />,
     );
     expect(getByTestId('codex-progress')).toHaveTextContent('正在润色人物简介 2/10…', { exact: false });
-    expect(getByText('可以先关掉继续看书，回来接着看')).toBeTruthy();
+    expect(getByText(CODEX_BUSY_HINT)).toBeTruthy();
+  });
+
+  // 2026-12-30：进度按章数显示，从已经存好的位置数起；说明写清「离开也接着整理，要停按停止」。
+  it('shows chapter-based progress ("已整理 x / 共 y 章") when the job reports chapters', () => {
+    const { getByTestId } = renderWithSettings(
+      <CodexModal {...base} codex={codex} busy progress={{ done: 2, total: 20, phase: 'extract', chapters: { done: 120, total: 300 } }} />,
+    );
+    expect(getByTestId('codex-progress')).toHaveTextContent('正在整理人物和设定 · 已整理 120 / 共 300 章');
+    expect(getByTestId('codex-busy-hint')).toHaveTextContent('离开这本书也接着整理，要停按「停止」', { exact: false });
+    expect(getByTestId('codex-busy-hint')).toHaveTextContent('回来自动接着整理', { exact: false });
+    expect(getByTestId('codex-cancel')).toBeTruthy();
+  });
+
+  it('summarize phase counts chapters too ("已梳理 x / 共 y 章")', () => {
+    const { getByTestId } = renderWithSettings(
+      <CodexModal {...base} codex={codex} busy progress={{ done: 5, total: 200, phase: 'summarize', chapters: { done: 105, total: 300 } }} />,
+    );
+    expect(getByTestId('codex-progress')).toHaveTextContent('正在梳理已读章节 · 已梳理 105 / 共 300 章');
   });
 
   it('busy without progress still renders a status line; content stays visible', () => {

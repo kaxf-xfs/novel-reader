@@ -166,6 +166,8 @@ export async function extractCodex(
     roster: RosterEntry[];
     signal?: AbortSignal;
     onProgress?: (done: number, total: number) => void;
+    /** 每做完一块就报一次（i = 这一块在 blocks 里的位置）；在 onProgress 之前调。 */
+    onBlock?: (i: number, result: CodexBlockResult) => void;
     concurrency?: number;
   },
 ): Promise<CodexBlockResult[]> {
@@ -180,6 +182,7 @@ export async function extractCodex(
       const maxIdx = Math.max(...b.items.map((it) => it.idx));
       const partial = await extractOneBlock(deps.chat, b, roster, signal, 0);
       results[i] = { maxIdx, partial };
+      params.onBlock?.(i, results[i]);
       done += 1;
       onProgress?.(done, blocks.length);
     },

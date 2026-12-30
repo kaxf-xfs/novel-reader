@@ -5,6 +5,7 @@ import { sanitizeAiConfig, saveAiConfig } from '../../lib/ai/config';
 import { InMemoryBookRepository } from '../../lib/import/repository';
 import { InMemorySettingsGateway } from '../../lib/settings/store';
 import { resolveTheme } from '../../lib/settings/styles';
+import { __resetCodexJobs } from '../../reader/codexJobs';
 import { AiConfigProvider } from '../../settings/AiConfigContext';
 import { FakeFileGateway, seedReader } from '../../test-utils/fakes';
 import { renderWithSettings } from '../../test-utils/render';
@@ -517,9 +518,9 @@ describe('ReaderScreen', () => {
     expect(await findByTestId('codex-need-config')).toBeTruthy(); // 默认未配置 AI
   });
 
-  // 行为变更（AI 打磨）：整理长篇要好几分钟，不能逼读者盯着弹窗等。关掉弹窗整理照常进行
-  //（弹窗里写明了、也有「停止」），离开阅读页才中止——不会在阅读页关掉之后继续往外发书的内容。
-  it('keeps a codex extraction running when the modal is closed, and aborts it when the reader unmounts', async () => {
+  // 行为变更（2026-12-30 用户：「开始了之后不要自己断掉，除非我主动按停」）：整理长篇要很久，
+  // 关掉弹窗、离开阅读页（回书架）都照跑；回到这本书还看得到它在跑，按「停止」才真的停。
+  it('keeps a codex extraction running when the modal is closed AND when the reader unmounts; only 停止 aborts it', async () => {
     const { repo, fs } = setup();
     // progressChapterIndex:1 → cutoff=0，才有章节可供 ensureCodex 处理（cutoff<0 会直接短路，不会调用 chat）。
     await seedReader(repo, fs, { bookId: 'bcodexabort', chapters: CHAPTERS, progressChapterIndex: 1 });
@@ -532,14 +533,22 @@ describe('ReaderScreen', () => {
         apiKey: 'sk-test',
         model: 'deepseek-chat',
         consentAt: Date.now(),
-        autoSummarize: true, // autoOn=true → ensureCodex 会先走 ensureSummaries，真正打到 chatComplete/fetch
+        // 关着「自动整理」、摘要先备好：整理直接走到抽人物那一步。
+        autoSummarize: false,
       }),
     );
+    await repo.putSummary({ bookId: 'bcodexabort', level: 0, idx: 0, model: 'deepseek-chat', promptVersion: 'v2', summary: '第一章的事', createdAt: 1 });
 
     let capturedSignal: AbortSignal | undefined;
+    // 阅读页自己也会发请求（续读回顾等），那些跟着页面走、离开就取消；这里只认图鉴抽人物的请求。
+    const isCodexRequest = (init: RequestInit) => String(init.body).includes('信息抽取助手');
+    const codexCalls = () => fetchMock.mock.calls.filter(([, init]) => isCodexRequest(init)).length;
     const fetchMock = jest.fn((_url: string, init: RequestInit) => {
-      capturedSignal = init.signal as AbortSignal;
-      return new Promise(() => {}); // 永不 resolve —— 模拟一直在途的请求
+      if (isCodexRequest(init)) capturedSignal = init.signal as AbortSignal;
+      // 一直在途的请求：不会自己回来，只有被取消才结束（和真的 fetch 一样，取消时报 AbortError）。
+      return new Promise((_resolve, reject) => {
+        init.signal?.addEventListener('abort', () => reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })));
+      });
     });
     const originalFetch = global.fetch;
     global.fetch = fetchMock as unknown as typeof fetch;
@@ -555,26 +564,53 @@ describe('ReaderScreen', () => {
       tapSurface(getByTestId('reader-surface'));
       fireEvent.press(await findByText('图鉴'));
 
-      await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+      await waitFor(() => expect(codexCalls()).toBe(1), { timeout: 10000 });
       expect(capturedSignal?.aborted).toBe(false);
       // 进行中要明说「关掉也会继续」，并给出停止键
-      expect(await findByTestId('codex-busy')).toHaveTextContent('可以先关掉继续看书', { exact: false });
+      expect(await findByTestId('codex-busy', {}, { timeout: 10000 })).toHaveTextContent('离开这本书也接着整理', { exact: false });
 
       fireEvent.press(await findByTestId('codex-close'));
       await waitFor(() => expect(queryByTestId('codex-modal')).toBeNull());
       expect(capturedSignal?.aborted).toBe(false);
 
       // 再打开：还在跑，进度条还在，没有另起一个重复的整理
-      const callsBefore = fetchMock.mock.calls.length;
+      const callsBefore = codexCalls();
       // 点开面板时工具栏已经收起：再点一下正文把它叫出来
       tapSurface(getByTestId('reader-surface'));
       fireEvent.press(await findByText('图鉴'));
-      expect(await findByTestId('codex-busy')).toBeTruthy();
-      expect(fetchMock.mock.calls.length).toBe(callsBefore);
+      expect(await findByTestId('codex-busy', {}, { timeout: 10000 })).toBeTruthy();
+      expect(codexCalls()).toBe(callsBefore);
 
+      // 离开阅读页：不停
       unmount();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(capturedSignal?.aborted).toBe(false);
+
+      // 回到这本书：还在跑（没有另起一个），这时按「停止」才停
+      const back = renderWithSettings(
+        <AiConfigProvider gateway={aiGateway}>
+          <ReaderScreen repo={repo} fs={fs} bookId="bcodexabort" onBack={() => {}} />
+        </AiConfigProvider>,
+      );
+      await back.findByText(/内容二。/);
+      tapSurface(back.getByTestId('reader-surface'));
+      fireEvent.press(await back.findByText('图鉴'));
+      expect(await back.findByTestId('codex-busy', {}, { timeout: 10000 })).toBeTruthy();
+      expect(codexCalls()).toBe(callsBefore);
+      fireEvent.press(back.getByTestId('codex-cancel'));
       expect(capturedSignal?.aborted).toBe(true);
+      await waitFor(() => expect(back.queryByTestId('codex-busy')).toBeNull(), { timeout: 10000 });
+      // 按了停就是停：不会因为图鉴还开着（缓存这时才读完）又自己开始
+      await back.findByTestId('codex-empty-fresh', {}, { timeout: 10000 });
+      await new Promise((r) => setTimeout(r, 50));
+      expect(back.queryByTestId('codex-busy')).toBeNull();
+      expect(codexCalls()).toBe(callsBefore);
+      // 自己点「开始整理」才重新开始
+      fireEvent.press(back.getByTestId('codex-empty-start'));
+      await waitFor(() => expect(codexCalls()).toBe(callsBefore + 1), { timeout: 10000 });
+      back.unmount();
     } finally {
+      __resetCodexJobs();
       global.fetch = originalFetch;
     }
   });

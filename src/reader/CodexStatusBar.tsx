@@ -6,10 +6,19 @@ import type { Theme } from '../lib/settings/styles';
 
 export const CODEX_ERROR_COLOR = '#d9534f';
 
+/** 整理中的说明：开始了就一直整理，只有按「停止」才停。 */
+export const CODEX_BUSY_HINT = '离开这本书也接着整理，要停按「停止」。切到别的 App 或锁屏会暂停，回来自动接着整理。';
+
 export interface CodexStatusBarProps {
   theme: Theme;
   busy: boolean;
-  progress: { done: number; total: number; phase?: 'summarize' | 'extract' | 'polish' } | null;
+  progress: {
+    done: number;
+    total: number;
+    phase?: 'summarize' | 'extract' | 'polish';
+    /** 按章数的进度，从已存档的位置数起（润色阶段没有）。 */
+    chapters?: { done: number; total: number };
+  } | null;
   error: string | null;
   complete: boolean;
   hasReadChapters: boolean;
@@ -29,7 +38,19 @@ export function CodexStatusBar(p: CodexStatusBarProps) {
 
   const verb =
     progress?.phase === 'polish' ? '正在润色人物简介' : progress?.phase === 'summarize' ? '正在梳理已读章节' : '正在整理人物和设定';
-  const ratio = progress && progress.total > 0 ? Math.min(1, Math.max(0, progress.done / progress.total)) : null;
+  // 有按章数的进度就用它：「已整理 x / 共 y 章」，x 从已经存好的位置数起，不是每次从 0。
+  const ch = progress?.phase !== 'polish' && progress?.chapters && progress.chapters.total > 0 ? progress.chapters : null;
+  const counted = progress?.phase === 'summarize' ? '已梳理' : '已整理';
+  const progressText = !progress
+    ? `${verb}…`
+    : ch
+      ? `${verb} · ${counted} ${ch.done} / 共 ${ch.total} 章`
+      : `${verb} ${progress.done}/${progress.total}…`;
+  const ratio = ch
+    ? Math.min(1, Math.max(0, ch.done / ch.total))
+    : progress && progress.total > 0
+      ? Math.min(1, Math.max(0, progress.done / progress.total))
+      : null;
   const showComplete = !complete && !busy && !error && hasReadChapters && !p.suppressCompletePrompt;
 
   return (
@@ -49,9 +70,11 @@ export function CodexStatusBar(p: CodexStatusBarProps) {
           <View style={styles.row}>
             <View style={styles.flexText}>
               <Text testID="codex-progress" style={[styles.main, { color: theme.text }]}>
-                {progress ? `${verb} ${progress.done}/${progress.total}…` : `${verb}…`}
+                {progressText}
               </Text>
-              <Text style={[styles.sub, { color: theme.subtle }]}>可以先关掉继续看书，回来接着看</Text>
+              <Text testID="codex-busy-hint" style={[styles.sub, { color: theme.subtle }]}>
+                {CODEX_BUSY_HINT}
+              </Text>
             </View>
             <Pressable testID="codex-cancel" onPress={p.onCancel} hitSlop={8} style={({ pressed }) => [styles.textBtn, { opacity: pressed ? 0.6 : 1 }]}>
               <Text style={[styles.textBtnLabel, { color: theme.subtle }]}>停止</Text>
