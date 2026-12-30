@@ -34,7 +34,7 @@ const OK: ChatResult = {
   finishReason: 'stop',
 };
 
-/** 章节摘要都已经有了、「自动整理」关着：整理只会调抽人物的 chat，一块 15 章。 */
+/** 章节摘要都已经有了、「自动整理」关着：整理只会调抽人物的 chat，一块 8 章。 */
 async function setup(chapterCount: number, chat: Chat): Promise<{ env: CodexJobEnv; repo: InMemoryBookRepository }> {
   const repo = new InMemoryBookRepository();
   const fs = new FakeFileGateway();
@@ -104,11 +104,11 @@ afterEach(() => {
 describe('页面不看了不停，按停才停', () => {
   it('取消订阅（离开阅读页）任务照跑、请求不掐；stopCodexJob 才掐掉并收场', async () => {
     const h = hanging();
-    const { env } = await setup(15, h.chat);
+    const { env } = await setup(8, h.chat);
     const seen: CodexJobState[] = [];
     const off = subscribeCodexJob('b1', (s) => seen.push(s));
 
-    expect(startCodexJob(env, { cutoff: 14 })).toBe(true);
+    expect(startCodexJob(env, { cutoff: 7 })).toBe(true);
     await until(() => h.chat.mock.calls.length === 1);
     expect(state().busy).toBe(true);
 
@@ -118,7 +118,7 @@ describe('页面不看了不停，按停才停', () => {
     expect(state().busy).toBe(true);
 
     // 已经在跑：再点一次不另起一个
-    expect(startCodexJob(env, { cutoff: 14 })).toBe(false);
+    expect(startCodexJob(env, { cutoff: 7 })).toBe(false);
     expect(h.chat).toHaveBeenCalledTimes(1);
 
     // 回来（重新订阅）还能按停
@@ -149,16 +149,16 @@ describe('页面不看了不停，按停才停', () => {
 
   it('进度按章数报出来', async () => {
     const chat = jest.fn(async () => OK);
-    const { env, repo } = await setup(45, chat);
-    await repo.putCodex({ bookId: 'b1', coveredUptoIdx: 14, model: 'm', promptVersion: CODEX_PROMPT_VERSION, json: JSON.stringify({ characters: [], terms: [], relations: [] }), updatedAt: 1 });
+    const { env, repo } = await setup(24, chat);
+    await repo.putCodex({ bookId: 'b1', coveredUptoIdx: 7, model: 'm', promptVersion: CODEX_PROMPT_VERSION, json: JSON.stringify({ characters: [], terms: [], relations: [] }), updatedAt: 1 });
     const chapters: ({ done: number; total: number } | undefined)[] = [];
     subscribeCodexJob('b1', (s) => {
       if (s.progress?.phase === 'extract') chapters.push(s.progress.chapters);
     });
-    startCodexJob(env, { cutoff: 44 });
+    startCodexJob(env, { cutoff: 23 });
     await until(() => !state().busy);
-    expect(chapters[0]).toMatchObject({ done: 30, total: 45 }); // 已存 15 章，不从 0 数
-    expect(chapters[chapters.length - 1]).toMatchObject({ done: 45, total: 45, ratio: 1 });
+    expect(chapters[0]).toMatchObject({ done: 16, total: 24 }); // 已存 8 章，不从 0 数
+    expect(chapters[chapters.length - 1]).toMatchObject({ done: 24, total: 24, ratio: 1 });
     expect(state().progress).toBeNull(); // 收场后不留进度
   });
 });
@@ -166,9 +166,9 @@ describe('页面不看了不停，按停才停', () => {
 describe('整理时屏幕不自动锁', () => {
   it('开始打开；跑完放开', async () => {
     const chat = jest.fn(async () => OK);
-    const { env } = await setup(15, chat);
+    const { env } = await setup(8, chat);
     expect(keep).not.toHaveBeenCalled();
-    startCodexJob(env, { cutoff: 14 });
+    startCodexJob(env, { cutoff: 7 });
     expect(keep).toHaveBeenLastCalledWith(CODEX_KEEP_AWAKE_TAG, true);
     await until(() => !state().busy);
     expect(keep).toHaveBeenLastCalledWith(CODEX_KEEP_AWAKE_TAG, false);
@@ -176,8 +176,8 @@ describe('整理时屏幕不自动锁', () => {
 
   it('按停放开', async () => {
     const h = hanging();
-    const { env } = await setup(15, h.chat);
-    startCodexJob(env, { cutoff: 14 });
+    const { env } = await setup(8, h.chat);
+    startCodexJob(env, { cutoff: 7 });
     await until(() => h.chat.mock.calls.length === 1);
     expect(keep).toHaveBeenLastCalledWith(CODEX_KEEP_AWAKE_TAG, true);
     stopCodexJob('b1');
@@ -189,8 +189,8 @@ describe('整理时屏幕不自动锁', () => {
     const chat = jest.fn(async (): Promise<ChatResult> => {
       throw new AiError('auth', 'key 不对');
     });
-    const { env } = await setup(15, chat);
-    startCodexJob(env, { cutoff: 14 });
+    const { env } = await setup(8, chat);
+    startCodexJob(env, { cutoff: 7 });
     await until(() => !state().busy);
     expect(keep).toHaveBeenLastCalledWith(CODEX_KEEP_AWAKE_TAG, false);
   });
@@ -204,9 +204,9 @@ describe('断网 / 请求出错：有限次自动重试', () => {
       if (n <= 2) throw new AiError('network', '断网');
       return OK;
     });
-    const { env } = await setup(15, chat);
+    const { env } = await setup(8, chat);
     jest.useFakeTimers();
-    startCodexJob(env, { cutoff: 14 });
+    startCodexJob(env, { cutoff: 7 });
     await jest.advanceTimersByTimeAsync(10);
     expect(chat).toHaveBeenCalledTimes(1);
     expect(state().busy).toBe(true); // 等着重试，任务还在
@@ -219,16 +219,16 @@ describe('断网 / 请求出错：有限次自动重试', () => {
     await jest.advanceTimersByTimeAsync(10);
     expect(state().busy).toBe(false);
     expect(state().error).toBeNull();
-    expect(state().result?.res.coveredUptoIdx).toBe(14);
+    expect(state().result?.res.coveredUptoIdx).toBe(7);
   });
 
   it('连续失败 3 次才报错，然后停下，不再烧钱', async () => {
     const chat = jest.fn(async (): Promise<ChatResult> => {
       throw new AiError('network', '断网');
     });
-    const { env } = await setup(15, chat);
+    const { env } = await setup(8, chat);
     jest.useFakeTimers();
-    startCodexJob(env, { cutoff: 14 });
+    startCodexJob(env, { cutoff: 7 });
     await jest.advanceTimersByTimeAsync(CODEX_RETRY_DELAYS_MS[0] + CODEX_RETRY_DELAYS_MS[1] + 100);
     expect(chat).toHaveBeenCalledTimes(3);
     expect(state().busy).toBe(false);
@@ -238,7 +238,7 @@ describe('断网 / 请求出错：有限次自动重试', () => {
   });
 
   it('有进展就不算「连续」：每做完一块，失败次数重新数', async () => {
-    // 4 块（60 章）。每个请求第一次都失败、第二次成功：总共失败 4 次，但没有哪一次是连着 3 次没进展。
+    // 4 块（32 章）。每个请求第一次都失败、第二次成功：总共失败 4 次，但没有哪一次是连着 3 次没进展。
     const tried = new Set<string>();
     const chat = jest.fn(async (messages: ChatMessage[]): Promise<ChatResult> => {
       const key = /摘要#(\d+)#/.exec(JSON.stringify(messages))?.[1] ?? '?';
@@ -248,29 +248,29 @@ describe('断网 / 请求出错：有限次自动重试', () => {
       }
       return OK;
     });
-    const { env } = await setup(60, chat);
+    const { env } = await setup(32, chat);
     jest.useFakeTimers();
-    startCodexJob(env, { cutoff: 59 });
+    startCodexJob(env, { cutoff: 31 });
     await jest.advanceTimersByTimeAsync(120_000);
     expect(state().busy).toBe(false);
     expect(state().error).toBeNull();
-    expect(state().result?.res.coveredUptoIdx).toBe(59);
+    expect(state().result?.res.coveredUptoIdx).toBe(31);
   });
 
   it('有一块每次都慢失败、别的块先做完报了进度：不算「有进展」，3 次就报错停下', async () => {
-    // 3 块（45 章）。第一块每次都超时；它慢，同批另外两块先做完并报了进度——
+    // 3 块（24 章）。第一块每次都超时；它慢，同批另外两块先做完并报了进度——
     // 但第 1 块没完成，这两块不存档。以前这会把失败次数清零 → 永远重试、不报错。
     const chat = jest.fn(async (messages: ChatMessage[]): Promise<ChatResult> => {
       const idx = Number(/摘要#(\d+)#/.exec(JSON.stringify(messages))?.[1] ?? '-1');
-      if (idx < 15) {
+      if (idx < 8) {
         await new Promise((r) => setTimeout(r, 50));
         throw new AiError('timeout', '超时');
       }
       return OK;
     });
-    const { env } = await setup(45, chat);
+    const { env } = await setup(24, chat);
     jest.useFakeTimers();
-    startCodexJob(env, { cutoff: 44 });
+    startCodexJob(env, { cutoff: 23 });
     await jest.advanceTimersByTimeAsync(CODEX_RETRY_DELAYS_MS[0] + CODEX_RETRY_DELAYS_MS[1] + 2000);
     expect(state().busy).toBe(false);
     expect(state().error).toBe(aiErrorText(new AiError('timeout', 'x')));
@@ -283,8 +283,8 @@ describe('断网 / 请求出错：有限次自动重试', () => {
     const chat = jest.fn(async (): Promise<ChatResult> => {
       throw new AiError('auth', 'key 不对');
     });
-    const { env } = await setup(15, chat);
-    startCodexJob(env, { cutoff: 14 });
+    const { env } = await setup(8, chat);
+    startCodexJob(env, { cutoff: 7 });
     await until(() => !state().busy);
     expect(chat).toHaveBeenCalledTimes(1);
     expect(state().error).toBe(aiErrorText(new AiError('auth', 'x')));
@@ -297,14 +297,14 @@ describe('断网 / 请求出错：有限次自动重试', () => {
       if (n === 1) throw new AiError('network', '断网');
       return OK;
     });
-    const { env, repo } = await setup(15, chat);
+    const { env, repo } = await setup(8, chat);
     await repo.putCodex({
-      bookId: 'b1', coveredUptoIdx: 14, model: 'OLD', promptVersion: 'v0',
+      bookId: 'b1', coveredUptoIdx: 7, model: 'OLD', promptVersion: 'v0',
       json: JSON.stringify({ characters: [{ name: '老角色', aliases: [], identity: [], groups: [], firstChapterIdx: 0 }], terms: [], relations: [] }),
       updatedAt: 1,
     });
     jest.useFakeTimers();
-    startCodexJob(env, { cutoff: 14, forceRebuild: true });
+    startCodexJob(env, { cutoff: 7, forceRebuild: true });
     await jest.advanceTimersByTimeAsync(CODEX_RETRY_DELAYS_MS[0] + 100);
     expect(state().busy).toBe(false);
     expect(state().result?.res.codex.characters.map((c) => c.name)).toEqual(['主角']);
@@ -315,14 +315,14 @@ describe('断网 / 请求出错：有限次自动重试', () => {
       throw new AiError('network', '断网');
     });
     const good = jest.fn(async () => OK);
-    const { env } = await setup(15, bad);
+    const { env } = await setup(8, bad);
     jest.useFakeTimers();
-    startCodexJob(env, { cutoff: 14 });
+    startCodexJob(env, { cutoff: 7 });
     await jest.advanceTimersByTimeAsync(10);
     updateCodexJobEnv({ ...env, deps: { ...env.deps, chat: good } });
     await jest.advanceTimersByTimeAsync(CODEX_RETRY_DELAYS_MS[0] + 100);
     expect(good).toHaveBeenCalledTimes(1);
-    expect(state().result?.res.coveredUptoIdx).toBe(14);
+    expect(state().result?.res.coveredUptoIdx).toBe(7);
   });
 });
 
@@ -331,8 +331,8 @@ describe('切到别的 App / 锁屏：回来自动接着跑', () => {
     const h = hanging();
     let useHanging = true;
     const chat = jest.fn((m: ChatMessage[], s?: AbortSignal) => (useHanging ? h.chat(m, s) : Promise.resolve(OK)));
-    const { env } = await setup(15, chat);
-    startCodexJob(env, { cutoff: 14 });
+    const { env } = await setup(8, chat);
+    startCodexJob(env, { cutoff: 7 });
     await until(() => h.fails.length === 1);
 
     emitAppState('background');
@@ -349,15 +349,15 @@ describe('切到别的 App / 锁屏：回来自动接着跑', () => {
     await until(() => !state().busy);
     expect(chat).toHaveBeenCalledTimes(2);
     expect(state().error).toBeNull();
-    expect(state().result?.res.coveredUptoIdx).toBe(14);
+    expect(state().result?.res.coveredUptoIdx).toBe(7);
   });
 
   it('去过后台又回来、请求这时才断：同样不算失败，立刻接着跑', async () => {
     const h = hanging();
     let useHanging = true;
     const chat = jest.fn((m: ChatMessage[], s?: AbortSignal) => (useHanging ? h.chat(m, s) : Promise.resolve(OK)));
-    const { env } = await setup(15, chat);
-    startCodexJob(env, { cutoff: 14 });
+    const { env } = await setup(8, chat);
+    startCodexJob(env, { cutoff: 7 });
     await until(() => h.fails.length === 1);
     emitAppState('background');
     emitAppState('active');
@@ -370,8 +370,8 @@ describe('切到别的 App / 锁屏：回来自动接着跑', () => {
 
   it('在后台等着的时候按过停（回来之前）：回来不再续', async () => {
     const h = hanging();
-    const { env } = await setup(15, h.chat);
-    startCodexJob(env, { cutoff: 14 });
+    const { env } = await setup(8, h.chat);
+    startCodexJob(env, { cutoff: 7 });
     await until(() => h.fails.length === 1);
     emitAppState('background');
     h.fails[0](new AiError('network', '断'));

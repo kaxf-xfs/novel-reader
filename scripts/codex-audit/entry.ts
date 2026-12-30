@@ -149,9 +149,9 @@ function readJson<T>(file: string, fallback: T): T {
 }
 
 /**
- * 照线上「重建图鉴」那条路跑：直接调 ensureCodex（autoOn），由它按批（75 章）先备小结
+ * 照线上「重建图鉴」那条路跑：直接调 ensureCodex（autoOn），由它按批（40 章）先备小结
  *（带前面几批整理出的人物背景）再抽取，最后润色。新目录里没有旧图鉴 → strict，等价于 forceRebuild。
- * 三个适配器的参数照 ReaderScreen.tsx（小结 1200、抽取 8000、润色 900；超时都是 chatComplete 默认的 60 秒）。
+ * 三个适配器的参数照 ReaderScreen.tsx（小结 1600、抽取 16000、润色 2000；超时都是 chatComplete 默认的 60 秒）。
  * `--prewarm 1`：先一口气把章小结做完（不带人物背景，旧流程），只在要对比「有没有背景」时用。
  */
 async function build(argv: string[]): Promise<void> {
@@ -183,7 +183,7 @@ async function build(argv: string[]): Promise<void> {
   const summarizeChat = async (messages: ChatMessage[], sig?: AbortSignal) => {
     const m = metered('summarize');
     try {
-      return (await withRetry(() => chatComplete({ config, messages, signal: sig, maxTokens: 1200, temperature: 0.3, fetchImpl: m.f }), (kind, ms) => errors.push({ label: 'summarize', kind, ms }))).content;
+      return (await withRetry(() => chatComplete({ config, messages, signal: sig, maxTokens: 1600, temperature: 0.3, fetchImpl: m.f }), (kind, ms) => errors.push({ label: 'summarize', kind, ms }))).content;
     } finally { m.take(); }
   };
   const traced = (kind: string, maxTokens: number, temperature: number) => async (messages: ChatMessage[], sig?: AbortSignal): Promise<ChatResult> => {
@@ -233,7 +233,7 @@ async function build(argv: string[]): Promise<void> {
 
     let lastPrint = 0;
     const res = await ensureCodex(
-      { chat: traced('extract', 8000, 0.2), polishChat: traced('polish', 900, 0.3), summarizeChat, fs, repo },
+      { chat: traced('extract', 16000, 0.2), polishChat: traced('polish', 2000, 0.3), summarizeChat, fs, repo },
       { book, chapters, cutoff, model: config.model, autoOn: true,
         onCheckpoint: (upto) => { save(); console.log(`  已存到第 ${upto} 章｜$${total().toFixed(4)}｜${Math.round((Date.now() - t0) / 1000)}s`); },
         onProgress: (d, t, phase, ch) => {

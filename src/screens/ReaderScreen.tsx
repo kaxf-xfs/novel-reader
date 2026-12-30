@@ -104,10 +104,18 @@ interface ReturnPoint {
 
 /** 「本章出场」多看一屏：读者眼前正在看的这几段也算。 */
 const PRESENT_LOOKAHEAD_BLOCKS = 10;
-/** 章小结的输出上限（自动小结、图鉴补小结、续读回顾共用）。 */
-const SUMMARY_MAX_TOKENS = 1200;
-/** 图鉴抽取的输出上限。 */
-const CODEX_EXTRACT_MAX_TOKENS = 8000;
+/** 章小结的输出上限（自动小结、图鉴补小结、续读回顾共用）。1200 时 332 条里还有 1 条打满，放到 1600。 */
+const SUMMARY_MAX_TOKENS = 1600;
+/**
+ * 图鉴抽取的输出上限。8000 时离线验证最长一次写到 6617（83%），余量太小；DeepSeek 官方文档两个模型的
+ * `max_tokens` 都可填到 384K，放到 16000。
+ */
+const CODEX_EXTRACT_MAX_TOKENS = 16000;
+/**
+ * 图鉴润色的输出上限。900 时人合对了、每人碎片变多，一批 6 人写不完：无职 25 批里 3 批被截断、
+ * 整批丢掉，18 个人物没有简介（2026-12-30 离线验证）。
+ */
+const CODEX_POLISH_MAX_TOKENS = 2000;
 
 interface FlatBlockItem {
   key: string;
@@ -511,7 +519,7 @@ export function ReaderScreen({ repo, fs, bookId, onBack, chatStore, roleplayStor
   );
 
   // 增量7 T3：后台自动小结——章节前进后台静默补建/升级已读章的小结缓存，供
-  // AI 伴读复用（不打断阅读、无进度 UI）。maxTokens 1200：v3 小结实际常写到 700 多字，
+  // AI 伴读复用（不打断阅读、无进度 UI）。上限见 SUMMARY_MAX_TOKENS：v3 小结实际常写到 700 多字，
   // 700 时三成停在半句（砍掉的多是后面的关系 / 设定 / 伏笔）。
   const aiChat: SummarizeFn = useCallback(
     async (messages, sig) =>
@@ -522,20 +530,20 @@ export function ReaderScreen({ repo, fs, bookId, onBack, chatStore, roleplayStor
   );
 
   // 抽取要 finishReason 做截断二分判断，所以不能复用只返回 content 字符串的
-  // SummarizeFn；直接透传 chatComplete 的完整 ChatResult。maxTokens 8000：1600 时 15 章一块
-  // 根本写不完 JSON，一半请求被截断重来、整章作废（审计 2026-12-30）。8000 贴着 DeepSeek 的
-  // 输出上限，换别家模型要先试一块。
+  // SummarizeFn；直接透传 chatComplete 的完整 ChatResult。上限见 CODEX_EXTRACT_MAX_TOKENS：1600 时
+  // 一块根本写不完 JSON，一半请求被截断重来、整章作废（审计 2026-12-30）。换别家模型要先试一块，
+  // 看它的输出上限够不够。
   const codexChat = useCallback(
     async (messages: ChatMessage[], sig?: AbortSignal): Promise<ChatResult> =>
       chatComplete({ config: aiConfig, messages, signal: sig, maxTokens: CODEX_EXTRACT_MAX_TOKENS, temperature: 0.2, responseFormat: 'json_object' }),
     [aiConfig],
   );
 
-  // 润色 pass 的独立 chat 适配器：更低的 maxTokens（简介本身要求 60-140 字，
-  // 批量~6个实体一次调用，token 需求远小于抽取）；同样开 JSON mode。
+  // 润色 pass 的独立 chat 适配器：比抽取低的 maxTokens（简介本身要求 60-140 字，
+  // 批量~6个实体一次调用；上限见 CODEX_POLISH_MAX_TOKENS）；同样开 JSON mode。
   const polishChat: PolishChatFn = useCallback(
     async (messages: ChatMessage[], sig?: AbortSignal): Promise<ChatResult> =>
-      chatComplete({ config: aiConfig, messages, signal: sig, maxTokens: 900, temperature: 0.3, responseFormat: 'json_object' }),
+      chatComplete({ config: aiConfig, messages, signal: sig, maxTokens: CODEX_POLISH_MAX_TOKENS, temperature: 0.3, responseFormat: 'json_object' }),
     [aiConfig],
   );
   useAutoSummarize(
