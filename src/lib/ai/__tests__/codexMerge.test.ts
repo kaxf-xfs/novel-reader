@@ -184,3 +184,318 @@ describe('mergeCodex — 分批合并与一次合并等价', () => {
     expect(twice).toEqual(once);
   });
 });
+
+// 2026-12-30 认人规则重写。下面的名字都是两本长篇（无职、凡人）审计里真翻车的例子，
+// 见 docs/reports/2026-12-30-codex-merge-rules.md。
+describe('mergeCodex — 认人规则（审计翻车实例）', () => {
+  const block = (maxIdx: number, characters: Character[], relations: { from: string; to: string; kind: string }[] = []): CodexBlockResult => ({
+    maxIdx,
+    partial: {
+      characters: characters.map((c) => ({ ...c, firstChapterIdx: c.firstChapterIdx || maxIdx })),
+      terms: [],
+      relations: relations.map((r) => ({ ...r, idx: maxIdx })),
+    },
+  });
+  const al = (idx: number, ...texts: string[]) => texts.map((text) => ({ text, idx }));
+  const names = (codex: { characters: Character[] }) => codex.characters.map((c) => c.name);
+  const who = (codex: { characters: Character[] }, name: string): Character => {
+    const c = codex.characters.find((x) => x.name === name);
+    if (!c) throw new Error(`人物表里没有「${name}」`);
+    return c;
+  };
+  const aliasesOf = (codex: { characters: Character[] }, name: string) => who(codex, name).aliases.map((a) => a.text);
+
+  describe('不再把两个人并成一个', () => {
+    it('无职：鲁迪挂了错别名「希露弗」，希露菲不会被并进去，鲁迪的关系还是鲁迪的', () => {
+      const merged = mergeCodex(EMPTY_CODEX, [
+        block(5, [char({ name: '鲁迪乌斯' }), char({ name: '保罗' })], [{ from: '保罗', to: '鲁迪乌斯', kind: '父子' }]),
+        // 索引 20：小结把「希露菲」听成「希露弗」写反了，抽取给鲁迪挂了别名「希露弗」
+        block(20, [char({ name: '鲁迪乌斯', aliases: al(20, '希露弗') }), char({ name: '希露菲' })], [{ from: '鲁迪乌斯', to: '希露菲', kind: '朋友' }]),
+        // 索引 129：名册回喂，模型给希露菲也带上「希露弗」
+        block(129, [char({ name: '希露菲', aliases: al(129, '希露弗', '菲兹') }), char({ name: '鲁迪乌斯', aliases: al(129, '希露弗') })], [{ from: '鲁迪乌斯', to: '希露菲', kind: '夫妻' }]),
+      ]);
+      expect(names(merged).sort()).toEqual(['保罗', '希露菲', '鲁迪乌斯']);
+      expect(aliasesOf(merged, '鲁迪乌斯')).not.toContain('希露弗'); // 和别人名字只差一个字，不收
+      expect(aliasesOf(merged, '希露菲')).toEqual(['菲兹']);
+      expect(merged.relations).toEqual([
+        { from: '保罗', to: '鲁迪乌斯', kind: '父子', idx: 5 },
+        { from: '鲁迪乌斯', to: '希露菲', kind: '朋友', idx: 20 },
+        { from: '鲁迪乌斯', to: '希露菲', kind: '夫妻', idx: 129 },
+      ]);
+    });
+
+    it('「希露弗」先挂上了、希露菲后出场：希露菲另立一条，那个只差一个字的别名被收回', () => {
+      const merged = mergeCodex(EMPTY_CODEX, [
+        block(20, [char({ name: '鲁迪乌斯', aliases: al(20, '希露弗', '鲁迪') })]),
+        block(25, [char({ name: '希露菲' })]),
+        block(40, [char({ name: '希露弗' })]), // 以后真有人这么写，也不会认成鲁迪
+      ]);
+      expect(names(merged)).toEqual(['鲁迪乌斯', '希露菲', '希露弗']);
+      expect(aliasesOf(merged, '鲁迪乌斯')).toEqual(['鲁迪']);
+    });
+
+    it('无职：艾莉丝被安上希露菲的外貌「白发少女」，不会并进希露菲', () => {
+      const merged = mergeCodex(EMPTY_CODEX, [
+        block(30, [char({ name: '希露菲', aliases: al(30, '白发少女') }), char({ name: '艾莉丝' })]),
+        block(273, [char({ name: '艾莉丝', aliases: al(273, '白发少女', '红发狂犬', '艾莉丝大小姐'), identity: al(273, '小道场首席') })]),
+      ]);
+      expect(names(merged)).toEqual(['希露菲', '艾莉丝']);
+      expect(aliasesOf(merged, '希露菲')).toEqual([]); // 外貌描写不进别名
+      expect(aliasesOf(merged, '艾莉丝')).toEqual(['红发狂犬', '艾莉丝大小姐']);
+
+      const wordy = mergeCodex(EMPTY_CODEX, [
+        block(3, [char({ name: '洛琪希', aliases: al(3, '蓝发魔族小个子少女', '蓝妈妈', '家庭教师的老师', '老师') })]),
+      ]);
+      expect(aliasesOf(wordy, '洛琪希')).toEqual(['蓝妈妈']);
+      expect(who(merged, '希露菲').identity).toEqual([]);
+    });
+
+    it('无职：艾莉丝和艾伦共用绰号「小首席」——同一块里都要的谁也不给，分两块的先到先得，都不并人', () => {
+      const sameBlock = mergeCodex(EMPTY_CODEX, [
+        block(10, [char({ name: '艾伦' }), char({ name: '艾莉丝' })]),
+        block(60, [char({ name: '艾伦', aliases: al(60, '小首席') }), char({ name: '艾莉丝', aliases: al(60, '小首席') })]),
+      ]);
+      expect(names(sameBlock)).toEqual(['艾伦', '艾莉丝']);
+      expect(aliasesOf(sameBlock, '艾伦')).toEqual([]);
+      expect(aliasesOf(sameBlock, '艾莉丝')).toEqual([]);
+
+      const twoBlocks = mergeCodex(EMPTY_CODEX, [
+        block(60, [char({ name: '艾伦', aliases: al(60, '小首席') })]),
+        block(75, [char({ name: '艾莉丝', aliases: al(75, '小首席', '艾莉丝·伯雷亚斯·格雷拉特') })]),
+      ]);
+      expect(names(twoBlocks)).toEqual(['艾伦', '艾莉丝']);
+      expect(aliasesOf(twoBlocks, '艾伦')).toEqual(['小首席']);
+      expect(aliasesOf(twoBlocks, '艾莉丝')).toEqual(['艾莉丝·伯雷亚斯·格雷拉特']);
+    });
+
+    it('无职：写信的艾伦别名「我」、米里斯神别名「神」——代词和单字不认人', () => {
+      const merged = mergeCodex(EMPTY_CODEX, [
+        block(3, [char({ name: '系统', aliases: al(3, '我') }), char({ name: '洛琪希', aliases: al(3, '神', '洛琪希老师') })]),
+        block(90, [char({ name: '艾伦', aliases: al(90, '我') }), char({ name: '米里斯神', aliases: al(90, '神') })], [{ from: '艾伦', to: '洛琪希', kind: '通信' }]),
+      ]);
+      expect(names(merged)).toEqual(['系统', '洛琪希', '艾伦', '米里斯神']);
+      expect(aliasesOf(merged, '洛琪希')).toEqual(['洛琪希老师']);
+      expect(merged.relations).toEqual([{ from: '艾伦', to: '洛琪希', kind: '通信', idx: 90 }]);
+    });
+
+    it.each([
+      ['北王维德', '北王', '纳库尔贾德'],
+      ['第一王子', '第一王子', '大流士'],
+      ['猫娘杀手', '猫娘', '女仆猫娘'],
+      ['女仆阿里法', '兔耳娘', '兔耳刺客'],
+    ])('无职：%s 和已有人物共用别名「%s」，不并进 %s（不做别名对别名）', (incoming, shared, existing) => {
+      const merged = mergeCodex(EMPTY_CODEX, [
+        block(100, [char({ name: existing, aliases: al(100, shared) })]),
+        block(200, [char({ name: incoming, aliases: incoming === shared ? [] : al(200, shared), identity: al(200, `${incoming}的身份`) })]),
+      ]);
+      expect(names(merged)).toEqual([existing, incoming]);
+      expect(who(merged, existing).identity).toEqual([]);
+    });
+
+    it('凡人：模型随手输出「韩立, aliases:[曲魂]」，张铁不会并进韩立，墨大夫劫持的还是张铁', () => {
+      const merged = mergeCodex(EMPTY_CODEX, [
+        block(10, [char({ name: '韩立' }), char({ name: '张铁' }), char({ name: '墨大夫' })], [{ from: '韩立', to: '张铁', kind: '密友' }]),
+        block(65, [char({ name: '张铁' }), char({ name: '墨大夫' })], [{ from: '墨大夫', to: '张铁', kind: '劫持并炼成尸人' }]),
+        block(101, [char({ name: '韩立', aliases: al(101, '曲魂') })]),
+        block(104, [char({ name: '张铁', aliases: al(104, '曲魂') }), char({ name: '韩立' })], [{ from: '韩立', to: '曲魂', kind: '主仆' }]),
+        block(110, [char({ name: '曲魂', aliases: al(110, '张铁') })]), // 只在别名里带出张铁
+        block(120, [char({ name: '韩立' }), char({ name: '曲魂' })], [{ from: '韩立', to: '曲魂', kind: '驱使' }]),
+      ]);
+      // 「曲魂」先被韩立占了，张铁收不到；块 110 点名「曲魂 = 张铁」后两边打架，别名从韩立身上拿掉；
+      // 块 120 韩立、曲魂分开列，曲魂另立一条。张铁 / 曲魂是拆开了，但谁也没并进韩立。
+      expect(names(merged).sort()).toEqual(['墨大夫', '张铁', '曲魂', '韩立']);
+      expect(aliasesOf(merged, '张铁')).toEqual([]);
+      expect(aliasesOf(merged, '韩立')).toEqual([]);
+      expect(who(merged, '韩立').identity).toEqual([]);
+      expect(merged.relations).toContainEqual({ from: '墨大夫', to: '张铁', kind: '劫持并炼成尸人', idx: 65 });
+      expect(merged.relations).toContainEqual({ from: '韩立', to: '张铁', kind: '密友', idx: 10 });
+      expect(merged.relations.filter((r) => r.from === r.to)).toEqual([]); // 没有「韩立 → 韩立」
+      expect(merged.relations.filter((r) => r.from === '墨大夫' && r.to === '韩立')).toEqual([]);
+    });
+
+    it('凡人：韩立挂着错别名「曲魂」，同一块里韩立和曲魂分开列 → 当两个人，错别名收回', () => {
+      const merged = mergeCodex(EMPTY_CODEX, [
+        block(101, [char({ name: '韩立', aliases: al(101, '曲魂') })]),
+        block(120, [char({ name: '韩立' }), char({ name: '曲魂', identity: al(120, '尸人') })], [{ from: '韩立', to: '曲魂', kind: '驱使' }]),
+      ]);
+      expect(names(merged)).toEqual(['韩立', '曲魂']);
+      expect(aliasesOf(merged, '韩立')).toEqual([]);
+      expect(who(merged, '韩立').identity).toEqual([]);
+      expect(merged.relations).toEqual([{ from: '韩立', to: '曲魂', kind: '驱使', idx: 120 }]);
+    });
+
+    it('凡人：「胖子 / 大哥 / 少女」这类泛称不进别名，后来叫这个的人不会并进来', () => {
+      const merged = mergeCodex(EMPTY_CODEX, [
+        block(1, [char({ name: '韩立三叔', aliases: al(1, '胖子', '三叔') }), char({ name: '韩铸', aliases: al(1, '大哥', '韩立大哥') })]),
+        block(40, [char({ name: '张袖儿', aliases: al(40, '少女', '白衣少女') })]),
+        block(99, [char({ name: '胖子', identity: al(99, '王门主的亲信') })], [{ from: '胖子', to: '王门主', kind: '亲信' }]),
+        block(150, [char({ name: '大哥', identity: al(150, '劫匪头目') }), char({ name: '少女', identity: al(150, '掩月宗弟子') })]),
+      ]);
+      expect(names(merged)).toEqual(['韩立三叔', '韩铸', '张袖儿', '胖子', '大哥', '少女']);
+      expect(aliasesOf(merged, '韩立三叔')).toEqual([]);
+      expect(aliasesOf(merged, '韩铸')).toEqual(['韩立大哥']);
+      expect(aliasesOf(merged, '张袖儿')).toEqual([]);
+      expect(who(merged, '韩立三叔').identity).toEqual([]);
+      expect(who(merged, '张袖儿').identity).toEqual([]);
+      expect(merged.relations).toEqual([{ from: '胖子', to: '王门主', kind: '亲信', idx: 99 }]);
+    });
+
+    it('先以泛称「少女」登场、后来有了名字：带着「张袖儿」来的归张袖儿，不掉回泛称条目', () => {
+      const merged = mergeCodex(EMPTY_CODEX, [
+        block(30, [char({ name: '少女', identity: al(30, '山中偶遇') })]),
+        block(40, [char({ name: '张袖儿', aliases: al(40, '少女') })]),
+        block(50, [char({ name: '少女', aliases: al(50, '张袖儿'), identity: al(50, '张家小姐') })]),
+      ]);
+      expect(names(merged)).toEqual(['少女', '张袖儿']);
+      expect(who(merged, '张袖儿').identity).toEqual([{ text: '张家小姐', idx: 50 }]);
+      expect(aliasesOf(merged, '张袖儿')).toEqual([]);
+    });
+
+    it('旧图鉴里已经存下的泛称别名不再当钥匙', () => {
+      const legacy = { characters: [char({ name: '韩立三叔', aliases: al(1, '胖子') })], terms: [], relations: [] };
+      const merged = mergeCodex(legacy, [block(99, [char({ name: '胖子' })], [{ from: '胖子', to: '王门主', kind: '亲信' }])]);
+      expect(names(merged)).toEqual(['韩立三叔', '胖子']);
+      expect(merged.relations[0].from).toBe('胖子');
+    });
+
+    it('别名撞到别人的名字不收；名字完全相同优先于排在前面的人的别名', () => {
+      const legacy = {
+        characters: [char({ name: '希露菲', aliases: al(129, '鲁迪') }), char({ name: '鲁迪' }), char({ name: '保罗' })],
+        terms: [],
+        relations: [],
+      };
+      const merged = mergeCodex(legacy, [
+        block(130, [char({ name: '鲁迪', identity: al(130, '魔术师') }), char({ name: '保罗', aliases: al(130, '希露菲') })]),
+      ]);
+      expect(who(merged, '鲁迪').identity).toEqual([{ text: '魔术师', idx: 130 }]);
+      expect(who(merged, '希露菲').identity).toEqual([]);
+      expect(aliasesOf(merged, '保罗')).toEqual([]);
+    });
+  });
+
+  describe('不再把一个人拆成几条', () => {
+    it('「鲁迪」是「鲁迪乌斯·格雷拉特」的子串：别名留得住，后面单叫「鲁迪」的还是他', () => {
+      const merged = mergeCodex(EMPTY_CODEX, [
+        block(2, [char({ name: '鲁迪乌斯' })]),
+        block(9, [char({ name: '鲁迪乌斯', aliases: al(9, '鲁迪乌斯·格雷拉特', '鲁迪') })]),
+        block(15, [char({ name: '鲁迪乌斯', aliases: al(15, '鲁迪', '鲁迪乌斯·格雷拉特') })]),
+        block(40, [char({ name: '鲁迪', identity: al(40, '魔术师') })], [{ from: '保罗', to: '鲁迪', kind: '父子' }]),
+        block(60, [char({ name: '鲁迪乌斯·格雷拉特', identity: al(60, '格雷拉特家长子') })]),
+      ]);
+      expect(names(merged)).toEqual(['鲁迪乌斯']);
+      expect(aliasesOf(merged, '鲁迪乌斯')).toEqual(['鲁迪乌斯·格雷拉特', '鲁迪']); // 完全相同才去重
+      expect(who(merged, '鲁迪乌斯').identity.map((i) => i.text)).toEqual(['魔术师', '格雷拉特家长子']);
+      expect(merged.relations).toEqual([{ from: '保罗', to: '鲁迪乌斯', kind: '父子', idx: 40 }]);
+    });
+
+    it('错别名「艾伦·艾伦·伯雷亚斯·格雷拉特」不再吃掉正确的全名，用全名写的关系对得到主角', () => {
+      const merged = mergeCodex(EMPTY_CODEX, [
+        block(39, [char({ name: '艾伦', aliases: al(39, '艾伦·伯雷亚斯·格雷拉特') })]),
+        block(80, [char({ name: '艾伦', aliases: al(80, '艾伦·艾伦·伯雷亚斯·格雷拉特') })]),
+        block(300, [char({ name: '晖尔因' })], [{ from: '艾伦·伯雷亚斯·格雷拉特', to: '晖尔因', kind: '击杀' }]),
+      ]);
+      expect(aliasesOf(merged, '艾伦')).toEqual(['艾伦·伯雷亚斯·格雷拉特', '艾伦·艾伦·伯雷亚斯·格雷拉特']);
+      expect(merged.relations).toEqual([{ from: '艾伦', to: '晖尔因', kind: '击杀', idx: 300 }]);
+    });
+
+    it('头几十章各块各起各的名：「保罗」和「保罗·格雷拉特」、「列妲·莉亚」和「列妲」接成一条', () => {
+      const merged = mergeCodex(EMPTY_CODEX, [
+        block(7, [char({ name: '保罗·格雷拉特', identity: al(7, '剑士') }), char({ name: '列妲' })]),
+        block(9, [char({ name: '保罗', identity: al(9, '鲁迪之父') })], [{ from: '保罗', to: '鲁迪乌斯', kind: '父子' }]),
+        block(31, [char({ name: '列妲·莉亚', identity: al(31, '水神') })]),
+        block(60, [char({ name: '保罗·诺托斯·格雷拉特' })]),
+      ]);
+      expect(names(merged)).toEqual(['保罗·格雷拉特', '列妲']);
+      expect(aliasesOf(merged, '保罗·格雷拉特')).toEqual(['保罗', '保罗·诺托斯·格雷拉特']);
+      expect(aliasesOf(merged, '列妲')).toEqual(['列妲·莉亚']);
+      expect(who(merged, '保罗·格雷拉特').identity.map((i) => i.text)).toEqual(['剑士', '鲁迪之父']);
+      expect(merged.relations).toEqual([{ from: '保罗·格雷拉特', to: '鲁迪乌斯', kind: '父子', idx: 9 }]);
+    });
+
+    it('全名只看第一段：同姓的不并；两个全名同一个名、或同一块里分开列的，拿不准就不并', () => {
+      const merged = mergeCodex(EMPTY_CODEX, [
+        block(5, [char({ name: '艾伦·伯雷亚斯·格雷拉特' }), char({ name: '艾莉丝·伯雷亚斯·格雷拉特' })]),
+        block(9, [char({ name: '格雷拉特' }), char({ name: '伯雷亚斯·格雷拉特' })]),
+        block(20, [char({ name: '詹姆士·甲' }), char({ name: '詹姆士·乙' })]),
+        block(30, [char({ name: '詹姆士' })]),
+        block(40, [char({ name: '艾莉丝' }), char({ name: '艾莉丝·伯雷亚斯·格雷拉特' })]),
+      ]);
+      expect(names(merged)).toEqual([
+        '艾伦·伯雷亚斯·格雷拉特', '艾莉丝·伯雷亚斯·格雷拉特', '格雷拉特', '伯雷亚斯·格雷拉特', '詹姆士·甲', '詹姆士·乙', '詹姆士', '艾莉丝',
+      ]);
+    });
+
+    it('身份、经历仍然「互为子串留长的」——只有别名改了', () => {
+      const merged = mergeCodex(EMPTY_CODEX, [
+        block(5, [char({ name: '保罗', identity: al(5, '剑士'), events: al(5, '离家') })]),
+        block(9, [char({ name: '保罗', identity: al(9, '剑士，原为贵族'), events: al(9, '离家出走当冒险者') })]),
+      ]);
+      expect(who(merged, '保罗').identity).toEqual([{ text: '剑士，原为贵族', idx: 9 }]);
+      expect(who(merged, '保罗').events).toEqual([{ text: '离家出走当冒险者', idx: 9 }]);
+    });
+  });
+
+  describe('关系：只给对不上人的重新认，已经对上的不动', () => {
+    it('一次错并不回头改写以前的关系', () => {
+      // 旧图鉴：以前的关系端点都是正式名字。后来希露菲多了个别名「鲁迪」（旧数据里的错并），
+      // 以前写给「鲁迪」这个人的关系不许被改成希露菲。
+      const legacy = {
+        characters: [char({ name: '希露菲', aliases: al(129, '鲁迪酱') }), char({ name: '鲁迪' }), char({ name: '保罗' })],
+        terms: [],
+        relations: [{ from: '保罗', to: '鲁迪', kind: '父子', idx: 5 }],
+      };
+      const merged = mergeCodex(legacy, [block(200, [char({ name: '希露菲', aliases: al(200, '鲁迪') })])]);
+      expect(merged.relations).toEqual([{ from: '保罗', to: '鲁迪', kind: '父子', idx: 5 }]);
+      expect(aliasesOf(merged, '希露菲')).toEqual(['鲁迪酱']);
+    });
+
+    it('关系里先用了绰号，绰号后来才挂到人身上：悬着的那条接上，和已有的重复就不多出一条', () => {
+      const merged = mergeCodex(EMPTY_CODEX, [
+        block(10, [char({ name: '艾莉丝' }), char({ name: '基列奴' })], [
+          { from: '基列奴', to: '红发狂犬', kind: '师徒' },
+          { from: '基列奴', to: '剑之圣地', kind: '出身' }, // 人 → 势力：一直悬着，不许乱认
+        ]),
+        block(30, [char({ name: '艾莉丝', aliases: al(30, '红发狂犬') })], [{ from: '基列奴', to: '艾莉丝', kind: '师徒' }]),
+      ]);
+      expect(merged.relations).toEqual([
+        { from: '基列奴', to: '艾莉丝', kind: '师徒', idx: 10 },
+        { from: '基列奴', to: '剑之圣地', kind: '出身', idx: 10 },
+      ]);
+    });
+
+    it('自己对自己的关系不收；对完人会变成自环的保留原来的写法', () => {
+      const merged = mergeCodex(EMPTY_CODEX, [
+        block(10, [char({ name: '韩立', aliases: al(10, '韩师弟') })], [
+          { from: '韩立', to: '韩立', kind: '密友' },
+          { from: '韩立', to: '韩师弟', kind: '同门' },
+        ]),
+      ]);
+      expect(merged.relations).toEqual([{ from: '韩立', to: '韩师弟', kind: '同门', idx: 10 }]);
+    });
+
+    it('同一对人的旧关系不被后来的同类关系顶掉（不做「只留最新」）', () => {
+      const merged = mergeCodex(EMPTY_CODEX, [
+        block(20, [char({ name: '墨大夫' }), char({ name: '韩立' })], [{ from: '墨大夫', to: '韩立', kind: '师徒（表面师徒，暗中图谋夺舍）' }]),
+        block(60, [], [{ from: '墨大夫', to: '韩立', kind: '师徒' }, { from: '墨大夫', to: '韩立', kind: '师徒（关门弟子）' }]),
+      ]);
+      expect(merged.relations.map((r) => r.kind)).toEqual(['师徒（表面师徒，暗中图谋夺舍）', '师徒', '师徒（关门弟子）']);
+    });
+  });
+
+  it('分批合并 = 一次合并（带别名争抢、泛称、悬空关系的一组块）', () => {
+    const blocks: CodexBlockResult[] = [
+      block(10, [char({ name: '韩立', aliases: al(10, '韩师弟') }), char({ name: '张铁' })], [{ from: '厉师兄', to: '韩立', kind: '同门' }]),
+      block(20, [char({ name: '厉飞雨', aliases: al(20, '厉师兄', '师兄') }), char({ name: '韩立', aliases: al(20, '曲魂') })]),
+      block(30, [char({ name: '曲魂', aliases: al(30, '张铁') }), char({ name: '厉师兄' })], [{ from: '韩立', to: '曲魂', kind: '驱使' }]),
+      block(40, [char({ name: '韩立' }), char({ name: '曲魂' })], [{ from: '曲魂', to: '韩立', kind: '主仆' }]),
+    ];
+    const once = mergeCodex(EMPTY_CODEX, blocks);
+    for (const cut of [1, 2, 3]) {
+      const first = JSON.parse(JSON.stringify(mergeCodex(EMPTY_CODEX, blocks.slice(0, cut))));
+      expect(JSON.parse(JSON.stringify(mergeCodex(first, blocks.slice(cut))))).toEqual(JSON.parse(JSON.stringify(once)));
+    }
+    expect(once.characters.map((c) => c.name)).toEqual(['韩立', '张铁', '厉飞雨', '曲魂']);
+    expect(once.characters[2].aliases.map((a) => a.text)).toEqual(['厉师兄']); // 「师兄」是泛称，不收
+    expect(once.relations[0]).toEqual({ from: '厉飞雨', to: '韩立', kind: '同门', idx: 10 }); // 悬着的接上了
+  });
+});
