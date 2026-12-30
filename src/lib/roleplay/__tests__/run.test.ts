@@ -1,7 +1,8 @@
 import { AiError } from '../../ai/client';
 import { RoleplayController, newSession, type ControllerState } from '../controller';
 import { resetStreamState } from '../engine';
-import { cleanOutput, ensureDossier, prepareContext, readRecentTail, resetRunCaches, runCards, runPremiseIdeas, runTurn, stripWeighLines, type RoleplayDeps } from '../run';
+import { cleanOutput, continueMessages, ensureDossier, prepareContext, readRecentTail, resetRunCaches, runCards, runPremiseIdeas, runTurn, stripWeighLines, type RoleplayDeps } from '../run';
+import { storyMessages } from '../prompts';
 import { createMemoryRoleplayStore } from '../store';
 import { RoleplayError, type RoleplayTurn } from '../types';
 import { TEST_CONFIG, dossierReply, fakeFetch, kindOf, requestText, seedBook, type FakeRequest } from '../testing/fixtures';
@@ -558,6 +559,79 @@ describe('番外先替对方算账（第六轮）', () => {
     const off = weighSetup(() => '不该出现');
     await runTurn(off.deps, { ...off.scope, session: { mode: 'story', quality: 'fine' }, turns: [userTurn('夜里，帐中', 'premise')], weigh: false, onDelta: () => undefined });
     expect(off.requests.map(kindOf)).not.toContain('weigh');
+  });
+
+  // ── 12-30 修法 B 上线：账要能存下来、断了接着写时沿用 ──
+  const story = { mode: 'story' as const, quality: 'fine' as const };
+  const premise = () => [userTurn('夜里，帐中', 'premise')];
+
+  it('账一算出来就交给调用方（onWeigh），这时正文请求还没发——流到一半断了账也不丢', async () => {
+    const { deps, scope, requests } = weighSetup(() => '阿岚先认下：“是我的。”再拖到明日。');
+    const got: { weigh: string; kinds: string[] }[] = [];
+    const res = await runTurn(deps, {
+      ...scope, session: story, turns: premise(), onDelta: () => undefined,
+      onWeigh: (w) => got.push({ weigh: w, kinds: requests.map(kindOf).filter((k) => k !== 'dossier') }),
+    });
+    // 给出去的是删过台词的那份，和返回的、交给正文的是同一份；只调一次。
+    expect(got).toEqual([{ weigh: '阿岚先认下再拖到明日。', kinds: ['weigh'] }]);
+    expect(res.weigh).toBe('阿岚先认下再拖到明日。');
+  });
+
+  it('没算出账（算账失败 / 对话 / 关了算账）不调 onWeigh', async () => {
+    const calls: string[] = [];
+    const failed = weighSetup(() => ({ status: 500 }));
+    await runTurn(failed.deps, { ...failed.scope, session: story, turns: premise(), onDelta: () => undefined, onWeigh: (w) => calls.push(w) });
+    const chat = weighSetup(() => '不该出现');
+    await runTurn(chat.deps, { ...chat.scope, session: { mode: 'chat', quality: 'fast' }, turns: [userTurn('我来看看你')], onDelta: () => undefined, onWeigh: (w) => calls.push(w) });
+    const off = weighSetup(() => '不该出现');
+    await runTurn(off.deps, { ...off.scope, session: story, turns: premise(), weigh: false, onDelta: () => undefined, onWeigh: (w) => calls.push(w) });
+    expect(calls).toEqual([]);
+  });
+
+  it('接着写带上当初那份账（weighPrior）：不重算，正文请求里看得见它的提醒，返回也带着它', async () => {
+    const { deps, scope, requests } = weighSetup(() => '不该出现');
+    const calls: string[] = [];
+    const res = await runTurn(deps, {
+      ...scope, session: story, turns: premise(), partial: '阿岚抬起', weighPrior: ' 先稳住他，不真给。 ', onDelta: () => undefined, onWeigh: (w) => calls.push(w),
+    });
+    expect(requests.map(kindOf)).not.toContain('weigh');
+    expect(calls).toEqual([]); // 不是新算的，不用再交一次
+    expect(res.weigh).toBe('先稳住他，不真给。');
+    const write = requests.find((r) => kindOf(r) === 'write') as FakeRequest;
+    // 和不带半截、照这份账写时的请求一样，只在末尾多了「接着写」那两条。
+    expect(write.body.messages).toEqual([
+      ...storyMessages(res.ctx, premise(), { weigh: '先稳住他，不真给。', soft: 'narrow' }),
+      ...continueMessages('阿岚抬起'),
+    ]);
+    expect(requestText(write)).toContain('【写之前替阿岚想过的这一下】\n先稳住他，不真给。');
+  });
+
+  it('接着写不带账（旧存档 / 当初没算成）：请求和以前逐字一样，返回里没有账', async () => {
+    const { deps, scope, requests } = weighSetup(() => '不该出现');
+    const res = await runTurn(deps, { ...scope, session: story, turns: premise(), partial: '阿岚抬起', onDelta: () => undefined });
+    expect(requests.map(kindOf)).not.toContain('weigh');
+    expect('weigh' in res).toBe(false);
+    const write = requests.find((r) => kindOf(r) === 'write') as FakeRequest;
+    expect(write.body.messages).toEqual([...storyMessages(res.ctx, premise(), { weigh: '', soft: 'narrow' }), ...continueMessages('阿岚抬起')]);
+    expect(requestText(write)).not.toContain('写之前替阿岚想过的这一下');
+    // 空白的账当没有。
+    const blank = weighSetup(() => '不该出现');
+    const res2 = await runTurn(blank.deps, { ...blank.scope, session: story, turns: premise(), partial: '阿岚抬起', weighPrior: '  ', onDelta: () => undefined });
+    expect('weigh' in res2).toBe(false);
+    expect((blank.requests.find((r) => kindOf(r) === 'write') as FakeRequest).body.messages).toEqual(write.body.messages);
+  });
+
+  it('上一份账只在接着写时用：不是接着写就照常新算，对话里给了也不用', async () => {
+    const fresh = weighSetup(() => '新算的账。');
+    const res = await runTurn(fresh.deps, { ...fresh.scope, session: story, turns: premise(), weighPrior: '旧账。', onDelta: () => undefined });
+    expect(res.weigh).toBe('新算的账。');
+    expect(requestText(fresh.requests.find((r) => kindOf(r) === 'write') as FakeRequest)).not.toContain('旧账。');
+    const chat = weighSetup(() => '不该出现');
+    const res2 = await runTurn(chat.deps, {
+      ...chat.scope, session: { mode: 'chat', quality: 'fast' }, turns: [userTurn('我来看看你')], partial: '阿岚', weighPrior: '旧账。', onDelta: () => undefined,
+    });
+    expect('weigh' in res2).toBe(false);
+    expect(requestText(chat.requests.find((r) => kindOf(r) === 'write') as FakeRequest)).not.toContain('旧账。');
   });
 
   it('出卡：写对方自己做什么的卡去掉，只留读者代入的人的', async () => {

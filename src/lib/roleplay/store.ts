@@ -116,6 +116,8 @@ export function sanitizeTurns(raw: unknown): RoleplayTurn[] {
     if (typeof t.errorText === 'string' && t.errorText) turn.errorText = t.errorText;
     if (t.needsSettings === true) turn.needsSettings = true;
     if (typeof t.summary === 'string' && t.summary.trim()) turn.summary = t.summary.trim();
+    // 番外正文前替对方算的账：下一段算账、断了接着写都靠它。旧存档没有，照旧。
+    if (typeof t.weigh === 'string' && t.weigh.trim()) turn.weigh = t.weigh.trim();
     const cards = sanitizeCards(t.cards);
     if (cards.length) turn.cards = cards;
     if (t.cardsFailed === true) turn.cardsFailed = true;

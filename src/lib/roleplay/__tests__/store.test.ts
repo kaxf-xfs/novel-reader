@@ -58,6 +58,33 @@ describe('sanitize', () => {
     expect(sanitizeTurns('nope')).toEqual([]);
   });
 
+  // 12-30 修法 B 上线：番外每段正文前替对方算的账跟着那一轮存，下一段算账、断了接着写都靠它。
+  it('替对方算的账（weigh）跟着那一轮留下；空的、不是字符串的不留；旧存档没有它照旧', () => {
+    const out = sanitizeTurns([
+      turn('a', 'assistant', '正文一', { kind: 'prose', weigh: ' 先稳住他，再作计较。 ' }),
+      turn('b', 'assistant', '正文二', { kind: 'prose', weigh: '   ' }),
+      { ...turn('c', 'assistant', '正文三', { kind: 'prose' }), weigh: 5 },
+      turn('d', 'assistant', '正文四', { kind: 'prose', summary: '梗概' }),
+    ]);
+    expect(out.map((t) => t.id)).toEqual(['a', 'b', 'c', 'd']);
+    expect(out[0].weigh).toBe('先稳住他，再作计较。');
+    expect('weigh' in out[1]).toBe(false);
+    expect('weigh' in out[2]).toBe(false);
+    expect(out[3]).toEqual(turn('d', 'assistant', '正文四', { kind: 'prose', summary: '梗概' }));
+  });
+
+  it('带账的存档存下去再读回来，账还在', async () => {
+    const { store } = fileStore();
+    const s = session('s-weigh', {
+      mode: 'story',
+      turns: [turn('u1', 'user', '夜里，帐中', { kind: 'premise' }), turn('a1', 'assistant', '正文', { kind: 'prose', weigh: '先拖着，不当场应。' })],
+    });
+    await store.saveSession(s);
+    const back = await store.loadSession('b1', 's-weigh');
+    expect(back?.turns[1].weigh).toBe('先拖着，不当场应。');
+    expect('weigh' in (back?.turns[0] ?? {})).toBe(false);
+  });
+
   it('存档缺要紧字段就不认；缺省字段补默认', () => {
     expect(sanitizeSession({ id: 's', target: '阿岚' })).toBeNull();
     expect(sanitizeSession({ id: 's', persona: { name: '石九' } })).toBeNull();

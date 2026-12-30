@@ -63,8 +63,8 @@ export interface RoleplayTurn {
   whole?: boolean;
   /**
    * 番外正文：写这一段之前替对方算的账（读者看不到）。紧挨着的下一段算账时带进去（weighMaterial），
-   * 「先假意应下、再夺回」这类打算才接得到下一段。12-30 修法 B：眼下只有 eval 的 --carry-weigh 填它，
-   * 线上 runTurn / 存档还没接；没有这个字段就照原来算。
+   * 「先假意应下、再夺回」这类打算才接得到下一段。12-30 修法 B 已上线：算出来就记到这一轮上、跟着存档存
+   * （controller.execute）；断了接着写沿用它，换一个写法 / 重写时撤掉重算。旧存档没有这个字段就照原来算。
    */
   weigh?: string;
 }

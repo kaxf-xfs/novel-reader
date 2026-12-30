@@ -289,6 +289,7 @@ export class RoleplayController {
     if (this.running || !last || last.role !== 'assistant' || !before || before.role !== 'user') return false;
     if ((last.status !== 'error' && last.status !== 'stopped') || !last.text.trim()) return false;
     this.cancelCards();
+    // 当初替对方算的账（weigh）留着：接着写不重算，正文照旧看它，写成后下一段算账也还带它。
     const { errorText: _e, needsSettings: _n, summary: _s, cards: _c, cardsFailed: _f, cutOff: _o, whole: _w, ...rest } = last;
     this.setTurns([...this.turns.slice(0, -1), { ...rest, status: 'streaming', pos: this.pos() }]);
     void this.execute(last.id, null, last.text);
@@ -321,7 +322,8 @@ export class RoleplayController {
     const before = this.turns[this.turns.length - 2];
     if (!before || before.role !== 'user') return false;
     this.cancelCards();
-    const { errorText: _e, needsSettings: _n, summary: _s, cards: _c, cardsFailed: _f, cutOff: _o, whole: _w, ...rest } = last;
+    // 账（weigh）跟梗概、卡一样撤掉：重写要重算一份。没写成放回旧稿时，旧账跟着旧稿（backup）回来。
+    const { errorText: _e, needsSettings: _n, summary: _s, cards: _c, cardsFailed: _f, cutOff: _o, whole: _w, weigh: _g, ...rest } = last;
     this.setTurns([...this.turns.slice(0, -1), { ...rest, text: '', status: 'streaming', pos: this.pos() }]);
     void this.execute(last.id, keepOld ? last : null);
     return true;
@@ -528,6 +530,12 @@ export class RoleplayController {
         turns: request,
         signal: ctrl.signal,
         partial: partial || undefined,
+        // 接着写：沿用这一轮当初那份账（resume 没把它撤掉）。旧存档没有就是 undefined，照旧。
+        weighPrior: partial ? this.turns[idx]?.weigh : undefined,
+        // 账一算出来就记到这一轮上：正文断了（锁屏断线）也留得住，接着写、下一段算账都靠它。
+        onWeigh: (weigh) => {
+          if (!ctrl.signal.aborted) this.patchTurn(answerId, { weigh });
+        },
         onStage: (stage) => {
           if (!ctrl.signal.aborted) this.set({ stage });
         },
@@ -550,6 +558,7 @@ export class RoleplayController {
         const change: Partial<RoleplayTurn> = { text: partial ? joinContinuation(partial, res.text) : res.text, status: 'done' };
         if (res.cutOff) change.cutOff = true;
         if (res.whole) change.whole = true;
+        if (res.weigh) change.weigh = res.weigh;
         this.patchTurn(answerId, change);
         ok = true;
       }

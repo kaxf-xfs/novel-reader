@@ -303,9 +303,19 @@ export interface RunTurnParams extends PrepareParams {
   partial?: string;
   /**
    * 番外：写正文前先替对方把这一下的账算一遍（weighMessages），交给写正文的当底。默认开；
-   * 接着写（partial）时不算——半截正文已经定了方向，再算一遍可能和它对不上。false 只给实测对照用。
+   * 接着写（partial）时不算——半截正文已经定了方向，再算一遍可能和它对不上，改用 weighPrior。false 只给实测对照用。
    */
   weigh?: boolean;
+  /**
+   * 接着写时：这一轮当初算好的那份账（存档里那一轮的 weigh）。不重算，照样放进正文请求的落笔提醒，
+   * 返回里也带着它。只在番外接着写时用；不传（旧存档、当初没算成）就和没有账一样。
+   */
+  weighPrior?: string;
+  /**
+   * 新算出一份账就立刻交出来（正文请求还没发）：调用方先记到这一轮上，正文流到一半断了账也不丢。
+   * 沿用 weighPrior 时不调；没算出来（失败、对话、关了）也不调。
+   */
+  onWeigh?: (weigh: string) => void;
 }
 
 export interface RunTurnResult {
@@ -315,7 +325,7 @@ export interface RunTurnResult {
   /** 这次是整段返回的（没能逐字显示）。 */
   whole: boolean;
   ctx: PreparedContext;
-  /** 先替对方算的那笔账（开了 weigh 才有）。 */
+  /** 正文照着写的那笔账：这次新算的，或接着写时沿用的 weighPrior（开了 weigh 才有）。 */
   weigh?: string;
 }
 
@@ -325,7 +335,16 @@ export async function runTurn(deps: RoleplayDeps, p: RunTurnParams): Promise<Run
   if (p.signal?.aborted) throw new AiError('cancelled', '已取消');
   const partial = p.partial?.trim() ? p.partial : '';
   p.onStage?.({ kind: 'thinking' });
-  const weigh = p.session.mode === 'story' && p.weigh !== false && !partial ? await runWeigh(deps, ctx, p.turns, p.signal) : '';
+  let weigh = '';
+  if (p.session.mode === 'story' && p.weigh !== false) {
+    if (partial) {
+      // 接着写：不重算，沿用这一轮当初那份（没有就空着，和以前一样）。
+      weigh = p.weighPrior?.trim() ?? '';
+    } else {
+      weigh = await runWeigh(deps, ctx, p.turns, p.signal);
+      if (weigh && !p.signal?.aborted) p.onWeigh?.(weigh);
+    }
+  }
   // 番外正文用收窄版（12-30 上线）：按两人的关系分——亲近惯了的照平常亲近，只管两人正僵着、拿条件逼对方点头的时候。
   const base = p.session.mode === 'chat' ? chatMessages(ctx, p.turns, p.session.scene) : storyMessages(ctx, p.turns, { weigh, soft: 'narrow' });
   const messages = partial ? [...base, ...continueMessages(partial)] : base;
