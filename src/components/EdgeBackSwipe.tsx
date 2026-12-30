@@ -98,6 +98,21 @@ export function EdgeBackSwipe({
     [],
   );
 
+  // 面板重新打开（enabled 关过又开）：清掉上一次的复位定时器、位置归零；不然「划走 → 关掉 →
+  // 又打开」会卡在屏幕外面，手势也一直锁着。
+  const wasEnabled = useRef(enabled);
+  useEffect(() => {
+    if (enabled && !wasEnabled.current) {
+      if (restoreTimer.current) {
+        clearTimeout(restoreTimer.current);
+        restoreTimer.current = null;
+      }
+      tx.setValue(0);
+      closing.current = false;
+    }
+    wasEnabled.current = enabled;
+  }, [enabled, tx]);
+
   const pan = useRef(
     PanResponder.create({
       onMoveShouldSetPanResponderCapture: (_, g) => {
@@ -139,9 +154,12 @@ export function EdgeBackSwipe({
             }
             // onBack 本该把这一页关掉（卸载时这个定时器会被清掉）。万一外面没关——比如面板正忙、
             // 暂时不让关——页面不能就这么留在屏幕外面：过一会儿还在，就移回原位、手势重新可用。
+            // 但如果外面已经在关了（enabled=false，Modal 的关闭动画还没放完），千万别复位，
+            // 不然面板会闪回中间再跟着滑下去。
             if (restoreTimer.current) clearTimeout(restoreTimer.current);
             restoreTimer.current = setTimeout(() => {
               restoreTimer.current = null;
+              if (!latest.current.enabled) return;
               tx.setValue(0);
               closing.current = false;
             }, EDGE_BACK_RESTORE_MS);

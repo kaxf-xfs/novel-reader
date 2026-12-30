@@ -37,7 +37,7 @@ export function BookmarksSheet({
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <EdgeBackSwipe onBack={onClose}>
+      <EdgeBackSwipe onBack={onClose} enabled={visible}>
       <Animated.View
         testID="bookmarks-sheet"
         onLayout={drag.onSheetLayout}

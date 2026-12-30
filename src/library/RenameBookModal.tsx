@@ -26,7 +26,7 @@ export function RenameBookModal({ visible, book, onSave, onClose }: RenameBookMo
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
       {/* 左右边缘往中间横划 = 取消（卡片在屏幕中间，「取消」要伸手去够）。 */}
-      <EdgeBackSwipe onBack={onClose} shadow={false} testID="rename-edge-back">
+      <EdgeBackSwipe onBack={onClose} enabled={visible} shadow={false} testID="rename-edge-back">
       <Pressable style={styles.backdrop} onPress={onClose} />
       <View style={styles.center} pointerEvents="box-none">
         <View testID="rename-modal" style={styles.card}>

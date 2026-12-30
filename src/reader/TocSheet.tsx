@@ -55,7 +55,7 @@ export function TocSheet({
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <EdgeBackSwipe onBack={onClose}>
+      <EdgeBackSwipe onBack={onClose} enabled={visible}>
       <Animated.View
         testID="toc-sheet"
         onLayout={drag.onSheetLayout}

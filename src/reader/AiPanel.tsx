@@ -388,7 +388,7 @@ export function AiPanel(props: AiPanelProps) {
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       {/* 面板几乎占满整屏，用起来就是一页：左右边缘往中间横划也关（和「完成」一样）。 */}
-      <EdgeBackSwipe onBack={onClose} shadow={false} isBlocked={() => touchInQuickBar.current} testID="ai-edge-back">
+      <EdgeBackSwipe onBack={onClose} enabled={visible} shadow={false} isBlocked={() => touchInQuickBar.current} testID="ai-edge-back">
       <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <Animated.View style={[styles.backdrop, drag.backdropStyle]}>
           <Pressable testID="ai-backdrop" accessibilityLabel="关闭" style={StyleSheet.absoluteFill} onPress={onClose} />

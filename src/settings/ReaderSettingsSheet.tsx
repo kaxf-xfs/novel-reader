@@ -246,7 +246,7 @@ function Layer({ inline, visible, onClose, children }: { inline?: boolean; visib
     return (
       <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
         {/* 左右边缘往中间横划也关。inline 版画在入戏那一页里，由那一页自己的边缘返回先收起它。 */}
-        <EdgeBackSwipe onBack={onClose} shadow={false} testID="reader-settings-edge-back">
+        <EdgeBackSwipe onBack={onClose} enabled={visible} shadow={false} testID="reader-settings-edge-back">
           {children}
         </EdgeBackSwipe>
       </Modal>

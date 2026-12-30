@@ -98,7 +98,7 @@ export function ProgressJumpSheet({
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
       {/* 左右边缘往中间横划也关。滑轨上起手的拖动仍然归滑轨（它不把手势让出去）。 */}
-      <EdgeBackSwipe onBack={onClose} shadow={false} testID="progress-jump-edge-back">
+      <EdgeBackSwipe onBack={onClose} enabled={visible} shadow={false} testID="progress-jump-edge-back">
       <Animated.View style={[styles.backdrop, drag.backdropStyle]}>
         <Pressable testID="progress-jump-backdrop" accessibilityLabel="关闭" style={StyleSheet.absoluteFill} onPress={onClose} />
       </Animated.View>

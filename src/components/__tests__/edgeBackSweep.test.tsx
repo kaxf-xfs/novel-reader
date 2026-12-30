@@ -5,7 +5,7 @@
  */
 import { act, configure, fireEvent, waitFor } from '@testing-library/react-native';
 import { useState } from 'react';
-import { Dimensions, Pressable, Text, View } from 'react-native';
+import { Animated, Dimensions, Pressable, Text, View } from 'react-native';
 
 import { InMemoryChatStore } from '../../lib/ai/chatThread';
 import { InMemoryBookRepository } from '../../lib/import/repository';
@@ -305,6 +305,61 @@ describe('EdgeBackSwipe 新加的两条规矩', () => {
     // 刚返回、还没到时间：不重复接管（免得连退两层）
     expect(drag(target(), fromRight).claimed).toBe(false);
     await wait(EDGE_BACK_RESTORE_MS + 100);
+    expect(drag(target(), fromRight).claimed).toBe(true);
+    await waitFor(() => expect(onBack).toHaveBeenCalledTimes(2));
+  });
+
+  it('外面已经在关了（enabled=false，比如 Modal 正在放关闭动画）：到点不复位，面板不会闪回来', async () => {
+    const onBack = jest.fn();
+    function Host() {
+      const [visible, setVisible] = useState(true);
+      return (
+        <EdgeBackSwipe
+          enabled={visible}
+          onBack={() => {
+            onBack();
+            setVisible(false);
+          }}
+        >
+          <Text>页面</Text>
+        </EdgeBackSwipe>
+      );
+    }
+    const { getByTestId } = renderWithSettings(<Host />);
+    const target = () => getByTestId('edge-back-page');
+    expect(drag(target(), fromRight).claimed).toBe(true);
+    await waitFor(() => expect(onBack).toHaveBeenCalledTimes(1));
+
+    const setValue = jest.spyOn(Animated.Value.prototype, 'setValue');
+    await wait(EDGE_BACK_RESTORE_MS + 100);
+    expect(setValue).not.toHaveBeenCalledWith(0); // 没把 translateX 写回 0
+    setValue.mockRestore();
+  });
+
+  it('划走后面板关掉又马上打开（enabled false→true）：清掉复位定时器、位置归零，手势照常能用', async () => {
+    const onBack = jest.fn();
+    let setVisible!: (v: boolean) => void;
+    function Host() {
+      const [visible, setVisibleState] = useState(true);
+      setVisible = setVisibleState;
+      return (
+        <EdgeBackSwipe
+          enabled={visible}
+          onBack={() => {
+            onBack();
+            setVisibleState(false);
+          }}
+        >
+          <Text>页面</Text>
+        </EdgeBackSwipe>
+      );
+    }
+    const { getByTestId } = renderWithSettings(<Host />);
+    const target = () => getByTestId('edge-back-page');
+    expect(drag(target(), fromRight).claimed).toBe(true);
+    await waitFor(() => expect(onBack).toHaveBeenCalledTimes(1));
+    expect(drag(target(), fromRight).claimed).toBe(false); // 关着：不接管
+    act(() => setVisible(true)); // 马上又打开（这时复位定时器还在等）
     expect(drag(target(), fromRight).claimed).toBe(true);
     await waitFor(() => expect(onBack).toHaveBeenCalledTimes(2));
   });

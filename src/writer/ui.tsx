@@ -286,7 +286,7 @@ export function Sheet({ visible, onClose, title, children, flush, testID, inline
   return (
     <Modal transparent visible animationType="none" onRequestClose={onClose} statusBarTranslucent>
       {/* 左右边缘往中间横划也关。inline 的画在宿主那一页里，由宿主自己的边缘返回先收起它。 */}
-      <EdgeBackSwipe onBack={onClose} shadow={false} testID="sheet-edge-back">
+      <EdgeBackSwipe onBack={onClose} enabled={visible} shadow={false} testID="sheet-edge-back">
         {body}
       </EdgeBackSwipe>
     </Modal>
