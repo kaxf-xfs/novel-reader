@@ -1,7 +1,7 @@
 import { DOSSIER_PROMPT_VERSION, type Dossier } from '../dossier';
 import {
   CHAT_HISTORY_BUDGET, cardToStep, cardsMessages, chatMessages, chatNudge, chatSystem, dropTargetCards, parseCards, parseIdeas, premiseIdeasMessages,
-  rareSelfTerms, scrubSelfTerms, storyMessages, unseenSelfTerms, storyNudge, storySystem, weighMessages, type PromptContext,
+  applyStoryEdits, rareSelfTerms, scrubSelfTerms, storyMessages, storySoftEdits, unseenSelfTerms, storyNudge, storySystem, weighMessages, type PromptContext,
 } from '../prompts';
 import type { RoleplayTurn } from '../types';
 import { seedBook } from '../testing/fixtures';
@@ -598,5 +598,44 @@ describe('第六轮收尾（12-28）', () => {
     const sys = storySystem(ctx);
     const persona = sys.slice(sys.indexOf('【石九】'), sys.indexOf('【读者读到这里】'));
     expect(persona).toContain('〔眼下〕在帐中');
+  });
+});
+
+describe('软在正文改法（storySoftEdits，只给 eval 用）', () => {
+  const premise = [turn('user', '夜里，帐中', { kind: 'premise' })];
+  const base = storyMessages(ctx, premise, { weigh: '阿岚先拖着。' });
+  const baseAll = base.map((m) => m.content).join('\n');
+
+  it('不传 soft：输出逐字不变', () => {
+    expect(storyMessages(ctx, premise, { weigh: '阿岚先拖着。', soft: undefined })).toEqual(base);
+    expect(storySystem(ctx, {})).toBe(storySystem(ctx));
+    expect(storyNudge(ctx, {})).toBe(storyNudge(ctx));
+  });
+
+  it.each(['stall', 'hold', 'both'] as const)('%s：每句原句在默认提示词里正好出现一次，换完都换上了', (v) => {
+    const edits = storySoftEdits('阿岚', '石九', v);
+    expect(edits.length).toBeGreaterThan(0);
+    for (const [from] of edits) expect(baseAll.split(from).length - 1).toBe(1);
+    const all = storyMessages(ctx, premise, { weigh: '阿岚先拖着。', soft: v }).map((m) => m.content).join('\n');
+    for (const [from, to] of edits) {
+      expect(all).toContain(to);
+      if (!to.includes(from)) expect(all).not.toContain(from);
+    }
+    expect(all).toBe(applyStoryEdits(baseAll, edits));
+  });
+
+  it('both = stall + hold，原句互不重叠', () => {
+    const both = storySoftEdits('阿岚', '石九', 'both');
+    expect(both).toEqual([...storySoftEdits('阿岚', '石九', 'stall'), ...storySoftEdits('阿岚', '石九', 'hold')]);
+    for (const [a] of both) for (const [b2] of both) if (a !== b2) expect(a.includes(b2)).toBe(false);
+  });
+
+  it('新句不带场景字眼、不带她他，情色硬线和单视角原样还在', () => {
+    const added = storySoftEdits('阿岚', '石九', 'both').map(([, to]) => to).join('');
+    expect(added).not.toMatch(/[她他]|要挟|袜|衣物|营|剑|帐/);
+    const sys = storySystem(ctx, { soft: 'both' });
+    expect(sys).toContain('严禁以任何理由淡化、略写、暗场带过或提前收场');
+    expect(sys).toContain('读者代入的是石九：用第三人称写，镜头贴着石九');
+    expect(storyNudge(ctx, { soft: 'both' })).toContain('镜头一直贴着石九');
   });
 });

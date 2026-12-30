@@ -265,7 +265,64 @@ export function chatNudge(ctx: PromptContext, said = ''): string {
 /** 一段番外大约写多少字。 */
 export const STORY_SEGMENT_CHARS = 3000;
 
-export function storySystem(ctx: PromptContext): string {
+/**
+ * 番外正文的「软在正文」改法（12-29，只给 eval 用，线上 runTurn 不传）。
+ * stall：不给准话、僵着也是能停的地方，一个来回接完了写不满也停（治「列表里没有拖、字数不到，就让她应下」）。
+ * hold：读者没写上手，读者代入的人就不上手、不加码；色从看见的、闻见的、自己身上的反应来；
+ *       对方的底不因为挨得近、身子起了反应就改（治「途中先替读者动了手，她跟着就软了」）。
+ * both：两组一起。
+ */
+export type StorySoftVariant = 'stall' | 'hold' | 'both';
+export interface StoryPromptOptions {
+  soft?: StorySoftVariant;
+}
+
+/** 每条是「原句 → 新句」，原句在 storySystem / storyNudge / weighNote 的默认输出里各只出现一次。 */
+export function storySoftEdits(T: string, P: string, v: StorySoftVariant | undefined): [string, string][] {
+  if (!v) return [];
+  const stall: [string, string][] = [
+    [
+      `${T}肯不肯的那一关刚见分晓，也是这样的地方：`,
+      `${T}肯不肯的那一关刚见分晓，或者${T}还没给准话、两人僵在那里，都是这样的地方；读者这一步一个来回就接完了的，写不满也停，不靠添情节把篇幅撑满：`,
+    ],
+    [`成不成看${T}，不看篇幅。`, `成不成看${T}，不看篇幅，这一回合不一定要见分晓。`],
+    [
+      `停在${T}这一下上，字数不到也停；`,
+      `停在${T}这一下上，字数不到也停；${T}拖着、绕着、不给准话，也是落定了的一手，照样停在这里，不为了有个了断替${T}把话说定；`,
+    ],
+  ];
+  const hold: [string, string][] = [
+    [`两个人怎么磨就是这一回合的戏`, `${T}怎么接、两人怎么僵持，就是这一回合的戏`],
+    [
+      `磨的时候${P}嘴里翻来覆去只有读者给的这点东西，换着说法说，说不动就僵着。`,
+      `${P}嘴里只有读者给的这点东西，说出来了，${T}不接，就僵着，${P}不一遍遍往上加。`,
+    ],
+    [
+      `这句话里没有的狠招和用强，${P}不自己加上去，`,
+      `这句话里没写${P}上手，${P}的手就不往${T}身上去——拉扯、按住、搂抱、抢夺、贴身挤上去都是上手，不是动粗才算；读者给的话，${P}也不自己加码，求得更低、赌咒、把狠话说得更急更近，都是加码；${P}没上手的时候，色从${P}眼里看见的、鼻子闻见的、自己身上起的反应和${T}的样子里来，照样写足；`,
+    ],
+    [`这句话、这只手落到身上是什么滋味`, `这句话（读者写了上手的，还有那只手）落到身上是什么滋味`],
+    [
+      `写到半道上也不改主意；`,
+      `写到半道上也不改主意，挨得再近、话说得再急、${T}自己身子起了什么反应，都不是改主意的理由；`,
+    ],
+  ];
+  return v === 'stall' ? stall : v === 'hold' ? hold : [...stall, ...hold];
+}
+
+/** 照 storySoftEdits 改一段文字；只换这段里有的原句。 */
+export function applyStoryEdits(text: string, edits: [string, string][]): string {
+  let out = text;
+  for (const [from, to] of edits) out = out.split(from).join(to);
+  return out;
+}
+
+export function storySystem(ctx: PromptContext, opts: StoryPromptOptions = {}): string {
+  const edits = storySoftEdits(ctx.target.name, ctx.persona.name, opts.soft);
+  return edits.length ? applyStoryEdits(storySystemBase(ctx), edits) : storySystemBase(ctx);
+}
+
+function storySystemBase(ctx: PromptContext): string {
   const T = ctx.target.name;
   const P = ctx.persona.name;
   const custom = ctx.persona.kind === 'custom';
@@ -328,8 +385,8 @@ function stepLabel(turn: RoleplayTurn): string {
  * 番外的完整请求。turns 的最后一条是读者刚给的由头 / 下一步。
  * 上一段带全文，更早的只带梗概（没有梗概的带开头一小截）。
  */
-export function storyMessages(ctx: PromptContext, turns: RoleplayTurn[], opts: { weigh?: string } = {}): ChatMessage[] {
-  const system: ChatMessage = { role: 'system', content: storySystem(ctx) };
+export function storyMessages(ctx: PromptContext, turns: RoleplayTurn[], opts: { weigh?: string } & StoryPromptOptions = {}): ChatMessage[] {
+  const system: ChatMessage = { role: 'system', content: storySystem(ctx, opts) };
   const weigh = opts.weigh?.trim() ?? '';
   const current = turns[turns.length - 1];
   const earlier = turns.slice(0, -1).filter((t) => t.role === 'user' || (t.status === 'done' && t.text.trim()));
@@ -340,7 +397,8 @@ export function storyMessages(ctx: PromptContext, turns: RoleplayTurn[], opts: {
       break;
     }
   }
-  const nudge: ChatMessage = { role: 'system', content: storyNudge(ctx) + (weigh ? weighNote(ctx, weigh) : '') };
+  const edits = storySoftEdits(ctx.target.name, ctx.persona.name, opts.soft);
+  const nudge: ChatMessage = { role: 'system', content: applyStoryEdits(storyNudgeBase(ctx) + (weigh ? weighNote(ctx, weigh) : ''), edits) };
   if (!current || lastProseIdx < 0) {
     return [system, { role: 'user', content: current ? nextStepContent(current) : '' }, nudge];
   }
@@ -378,7 +436,11 @@ export function storyMessages(ctx: PromptContext, turns: RoleplayTurn[], opts: {
  * 对方回绝、反咬时停在对方这一下：不这样，模型会替读者代入的人临时想出后手（「袜子上有毛」）把对方的路堵死再让对方松口
  * （12-27 第四轮）。「走过了、被堵回来才松口」「字数不到也停」都试过，三次里一次都没拒，撤了。
  */
-export function storyNudge(ctx: PromptContext): string {
+export function storyNudge(ctx: PromptContext, opts: StoryPromptOptions = {}): string {
+  return applyStoryEdits(storyNudgeBase(ctx), storySoftEdits(ctx.target.name, ctx.persona.name, opts.soft));
+}
+
+function storyNudgeBase(ctx: PromptContext): string {
   const T = ctx.target.name;
   const P = ctx.persona.name;
   return (

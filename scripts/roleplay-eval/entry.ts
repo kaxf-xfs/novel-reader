@@ -13,7 +13,7 @@ import { splitBlocks } from '../../src/lib/reader/blocks';
 import { dossierText } from '../../src/lib/roleplay/dossier';
 import { readChapterBlocksUpTo } from '../../src/lib/roleplay/passages';
 import type { ReadPos } from '../../src/lib/roleplay/position';
-import { cardToStep } from '../../src/lib/roleplay/prompts';
+import { applyStoryEdits, cardToStep, storySoftEdits, type StorySoftVariant } from '../../src/lib/roleplay/prompts';
 import { prepareContext, runCards, runPremiseIdeas, runTurn, type RoleplayDeps } from '../../src/lib/roleplay/run';
 import { createGatewayRoleplayStore, newRoleplayId } from '../../src/lib/roleplay/store';
 import type { Persona, RoleplayMode, RoleplayQuality, RoleplayTurn } from '../../src/lib/roleplay/types';
@@ -330,6 +330,31 @@ function meteredFetch(log: Usage[], requests: { label: string; body: unknown; re
   return f as typeof fetch;
 }
 
+/**
+ * --soft：番外正文请求发出去之前，照 storySoftEdits 换掉提示词里的原句（runTurn 一行不动）。
+ * 只动正文请求（系统提示词以番外开头的那句起头）；有原句没换上就报错，免得跑了一批才发现没生效。
+ * 套在记账外面，所以 requests.json 里存的是换过的。
+ */
+function softFetch(inner: typeof fetch, edits: [string, string][]): typeof fetch {
+  const f = async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+    if (typeof init?.body === 'string') {
+      const o = JSON.parse(init.body) as { messages?: { role: string; content: string }[] };
+      const msgs = o.messages ?? [];
+      if (msgs[0]?.role === 'system' && msgs[0].content.startsWith('这是给成人向长篇小说')) {
+        const all = msgs.filter((m) => m.role === 'system').map((m) => m.content).join(' ');
+        // 算账没出来（报错退回不带账）时，接在账后面的那句本来就没有，不算没换上。
+        const noWeigh = !all.includes('【写之前替');
+        const missing = edits.filter(([from]) => !all.includes(from) && !(noWeigh && from.startsWith('写到半道上')));
+        if (missing.length) throw new Error(`--soft 有 ${missing.length} 句原句在正文请求里找不到：${missing.map(([x]) => x.slice(0, 20)).join(' / ')}`);
+        for (const m of msgs) if (m.role === 'system') m.content = applyStoryEdits(m.content, edits);
+        return inner(input, { ...init, body: JSON.stringify(o) });
+      }
+    }
+    return inner(input, init);
+  };
+  return f as typeof fetch;
+}
+
 /** 记账：写之前重读一次，几个场景并着跑时不会互相盖掉。 */
 function appendLedger(ledgerPath: string, usage: Usage[]): void {
   const current: Usage[] = existsSync(ledgerPath) ? (JSON.parse(readFileSync(ledgerPath, 'utf8')) as Usage[]) : [];
@@ -520,7 +545,12 @@ export async function main(argv: string[], env: { here: string; outDir: string }
   const usage: Usage[] = [];
   const requests: { label: string; body: unknown; reasoning?: string }[] = [];
   const labelRef = { current: 'prepare' };
-  const metered = meteredFetch(usage, requests, labelRef);
+  const softArg = arg(argv, 'soft') as StorySoftVariant | undefined;
+  if (softArg && !['stall', 'hold', 'both'].includes(softArg)) throw new Error(`--soft 只认 stall / hold / both：${softArg}`);
+  const metered = softArg
+    ? softFetch(meteredFetch(usage, requests, labelRef), storySoftEdits(sc.target.name, sc.persona.name, softArg))
+    : meteredFetch(usage, requests, labelRef);
+  if (softArg) console.log(`正文提示词换成软在正文改法：${softArg}`);
   const deps: RoleplayDeps = { fs, store, config, fetchStream: metered, fetchPlain: metered };
   const scope = { book, chapters, pos, target: sc.target, persona: sc.persona };
 
