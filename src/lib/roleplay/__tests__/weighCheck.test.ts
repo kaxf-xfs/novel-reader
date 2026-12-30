@@ -45,6 +45,17 @@ describe('算账提示词的另外两种写法（只给对照实验用）', () =
     expect(user).toEqual(weighMessages(ctx, step)[1]);
   });
 
+  it('knows：只多半句「她只知道自己看见、听见、经历过的」，别的一字不变；措辞不带场景物件', () => {
+    const [plainSys, plainUser] = weighMessages(ctx, step);
+    const [sys, user] = weighMessages(ctx, step, { knows: true });
+    const added = '阿岚只知道自己看见、听见、经历过的：读者这一步里写到的事，没落到阿岚眼里耳里的，别处发生的、只有读者知道的，阿岚都不知道，不替阿岚算进去；';
+    expect(sys.content).toContain(`的脑子去想：${added}读者这一步落到阿岚身上的`);
+    expect(sys.content.replace(added, '')).toBe(plainSys.content);
+    expect(added).not.toMatch(/[她他]|要挟|物证|袜|衣物|翻/);
+    expect(user).toEqual(plainUser);
+    expect(weighMessages(ctx, step).map((m) => m.content).join('')).not.toContain('眼里耳里');
+  });
+
   it('redo：退回的缘故接在材料后面（system 和材料一字不变，吃得到前缀缓存），从头重算，不往哪头偏', () => {
     const [plainSys, plainUser] = weighMessages(ctx, step);
     const [sys, user] = weighMessages(ctx, step, { redo: '漏了她自己的身手。' });
@@ -130,6 +141,14 @@ describe('runWeighVariant', () => {
     await runWeighVariant(deps, ctx, step, 'tweak');
     expect(requests).toHaveLength(1);
     expect(requests[0].body.messages[0].content).toContain('三四百字以内');
+  });
+
+  it('knows：用 knows 那份提示词（现状 + 半句知情边界），不审', async () => {
+    const { deps, requests } = setup(() => 'x', () => '阿岚不知情，照常。');
+    const r = await runWeighVariant(deps, ctx, step, 'knows');
+    expect(requests).toHaveLength(1);
+    expect(requests[0].body.messages[0].content).toContain('只知道自己看见、听见、经历过的');
+    expect(r).toMatchObject({ variant: 'knows', text: '阿岚不知情，照常。', redone: false });
   });
 
   it('single：过了就用这份', async () => {

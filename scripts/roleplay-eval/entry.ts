@@ -611,7 +611,8 @@ export async function main(argv: string[], env: { here: string; outDir: string }
     md.push(res.text, '');
     turns.push(reply);
 
-    if (sc.mode === 'story') {
+    // --no-cards：不出行动卡（只看第一段算账和正文时省一成的钱）。
+    if (sc.mode === 'story' && !argv.includes('--no-cards')) {
       labelRef.current = `cards-${i + 1}`;
       const c = await runCards(deps, { ctx: res.ctx, turns });
       reply.summary = c.summary || undefined;

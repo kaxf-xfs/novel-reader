@@ -9,6 +9,7 @@
  *  - single：算一份 → 把关 → 退回就带着缘故从头重算一次 → 重算的直接用（不再审）。
  *  - pair：同时算两份 → 把关对照着挑（先后随机排）→ 两份都退回才带着缘故重算一次 → 直接用。
  *  - tweak：一份，换 tweak 那份提示词（见 prompts.ts 的 WeighPromptOptions）。
+ *  - knows：一份，现状提示词 + 半句知情边界（12-29「软在哪一步」，见 WeighPromptOptions.knows）。
  *
  * 出错的规矩照线上「算账出错就当没有、不挡正文」：算账全错是空串；把关出错当过（挑第一份）；
  * 重算出错退回去用审之前的那份。每一步记下用时和出错原因，给实验报告用。
@@ -20,8 +21,8 @@ import { parseWeighReview, weighMessages, weighReviewMessages, type PromptContex
 import { stripWeighLines } from './run';
 import type { RoleplayTurn } from './types';
 
-export type WeighVariant = 'base' | 'think' | 'single' | 'pair' | 'tweak';
-export const WEIGH_VARIANTS: readonly WeighVariant[] = ['base', 'think', 'single', 'pair', 'tweak'];
+export type WeighVariant = 'base' | 'think' | 'single' | 'pair' | 'tweak' | 'knows';
+export const WEIGH_VARIANTS: readonly WeighVariant[] = ['base', 'think', 'single', 'pair', 'tweak', 'knows'];
 
 /** 把关：短 JSON，温度低一点，判得稳。 */
 const REVIEW_MAX_TOKENS = 600;
@@ -92,12 +93,12 @@ export async function runWeighVariant(
       stripWeighLines(
         await ask(
           weighVariantModel(deps.config, variant === 'think' ? 'draft-think' : 'draft'),
-          weighMessages(ctx, turns, { tweak: variant === 'tweak', ...(redo ? { redo } : {}) }),
+          weighMessages(ctx, turns, { tweak: variant === 'tweak', knows: variant === 'knows', ...(redo ? { redo } : {}) }),
         ),
       ),
     );
 
-  if (variant === 'base' || variant === 'think' || variant === 'tweak') {
+  if (variant === 'base' || variant === 'think' || variant === 'tweak' || variant === 'knows') {
     const s = await draft('draft');
     return { variant, text: s.error ? '' : s.text, steps: [s], redone: false };
   }
