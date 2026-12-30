@@ -89,7 +89,8 @@ describe('首页', () => {
 
     const buttons = alert.mock.calls[0][2] ?? [];
     buttons.find((b) => b.style === 'destructive')?.onPress?.();
-    await waitFor(() => expect(u.queryByTestId(`rp-save-${s.id}`)).toBeNull());
+    // 等消失用 not.toBeOnTheScreen()，别写 toBeNull()：东西还在时 jest 会把整棵树打印一遍（几秒、同步），堵住定时器。见 docs/reports/2026-12-30-roleplay-layers-flake.md
+    await waitFor(() => expect(u.queryByTestId(`rp-save-${s.id}`)).not.toBeOnTheScreen());
     expect(await store.listSessions('book-1')).toHaveLength(0);
     alert.mockRestore();
   });
@@ -147,7 +148,7 @@ describe('对话', () => {
 
     // 关掉再开
     u.update({ visible: false });
-    await waitFor(() => expect(u.queryByTestId('rp-modal')).toBeNull());
+    await waitFor(() => expect(u.queryByTestId('rp-modal')).not.toBeOnTheScreen());
     u.update({ visible: true });
     fireEvent.press(await u.findByTestId(/^rp-save-s/));
     await u.findByTestId('rp-session-chat');
@@ -236,7 +237,7 @@ describe('对话', () => {
     expect(listText(u)).toHaveTextContent('阿岚抬起眼：“坐。”', { exact: false });
     expect(u.queryByTestId('rp-chat-error')).toBeNull();
     fireEvent.press(u.getByTestId('rp-notice-close'));
-    await waitFor(() => expect(u.queryByTestId('rp-notice')).toBeNull());
+    await waitFor(() => expect(u.queryByTestId('rp-notice')).not.toBeOnTheScreen());
   });
 
   it('看小传：按节排开，带核对过的原话，说清是按读到哪整理的', async () => {

@@ -233,7 +233,8 @@ describe('创作区', () => {
     expect(drag(top, downAtRightEdge).claimed).toBe(false);
     expect(u.getByTestId('page-directHome')).toBeTruthy();
     expect(drag(top, fromRight).claimed).toBe(true);
-    await waitFor(() => expect(u.queryByTestId('page-directHome')).toBeNull());
+    // 等消失用 not.toBeOnTheScreen()，别写 toBeNull()：东西还在时 jest 会把整棵树打印一遍（几秒、同步），堵住定时器。见 docs/reports/2026-12-30-roleplay-layers-flake.md
+    await waitFor(() => expect(u.queryByTestId('page-directHome')).not.toBeOnTheScreen());
     expect(u.getByTestId('page-home')).toBeTruthy();
     expect(u.queryByTestId('stack-top-page')).toBeNull();
   });
@@ -241,7 +242,7 @@ describe('创作区', () => {
   it('页面栈：左边缘往右划照旧退一层', async () => {
     const u = await pushed();
     expect(drag(u.getByTestId('stack-top-page'), fromLeft).claimed).toBe(true);
-    await waitFor(() => expect(u.queryByTestId('page-directHome')).toBeNull());
+    await waitFor(() => expect(u.queryByTestId('page-directHome')).not.toBeOnTheScreen());
     expect(u.getByTestId('page-home')).toBeTruthy();
   });
 
@@ -254,7 +255,7 @@ describe('创作区', () => {
     await wait(600);
     expect(u.getByTestId('page-directHome')).toBeTruthy();
     expect(drag(u.getByTestId('stack-top-page'), fromRight).claimed).toBe(true);
-    await waitFor(() => expect(u.queryByTestId('page-directHome')).toBeNull());
+    await waitFor(() => expect(u.queryByTestId('page-directHome')).not.toBeOnTheScreen());
   });
 
   it('底部浮层（Sheet）：边缘横划也关', async () => {

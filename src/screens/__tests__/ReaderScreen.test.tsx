@@ -306,7 +306,8 @@ describe('ReaderScreen', () => {
     fireEvent.press(getByText('第三章 结局'));
 
     // Sheet closes and the reader jumps to chapter 3.
-    await waitFor(() => expect(queryByPlaceholderText('搜索章节')).toBeNull());
+    // 等消失用 not.toBeOnTheScreen()，别写 toBeNull()：东西还在时 jest 会把整棵树打印一遍（几秒、同步），堵住定时器。见 docs/reports/2026-12-30-roleplay-layers-flake.md
+    await waitFor(() => expect(queryByPlaceholderText('搜索章节')).not.toBeOnTheScreen());
     expect((await findAllByText('第三章 结局')).length).toBeGreaterThanOrEqual(1);
   });
 
@@ -570,7 +571,7 @@ describe('ReaderScreen', () => {
       expect(await findByTestId('codex-busy', {}, { timeout: 10000 })).toHaveTextContent('离开这本书也接着整理', { exact: false });
 
       fireEvent.press(await findByTestId('codex-close'));
-      await waitFor(() => expect(queryByTestId('codex-modal')).toBeNull());
+      await waitFor(() => expect(queryByTestId('codex-modal')).not.toBeOnTheScreen());
       expect(capturedSignal?.aborted).toBe(false);
 
       // 再打开：还在跑，进度条还在，没有另起一个重复的整理
@@ -599,7 +600,7 @@ describe('ReaderScreen', () => {
       expect(codexCalls()).toBe(callsBefore);
       fireEvent.press(back.getByTestId('codex-cancel'));
       expect(capturedSignal?.aborted).toBe(true);
-      await waitFor(() => expect(back.queryByTestId('codex-busy')).toBeNull(), { timeout: 10000 });
+      await waitFor(() => expect(back.queryByTestId('codex-busy')).not.toBeOnTheScreen(), { timeout: 10000 });
       // 按了停就是停：不会因为图鉴还开着（缓存这时才读完）又自己开始
       await back.findByTestId('codex-empty-fresh', {}, { timeout: 10000 });
       await new Promise((r) => setTimeout(r, 50));

@@ -43,7 +43,8 @@ async function say(u: U, text: string) {
   fireEvent.changeText(await u.findByTestId('rp-chat-input'), text);
   fireEvent.press(u.getByTestId('rp-send'));
   await waitFor(() => expect(u.getByTestId('rp-chat-list')).toHaveTextContent(text, { exact: false }));
-  await waitFor(() => expect(u.queryByTestId('rp-stop')).toBeNull());
+  // 等消失用 not.toBeOnTheScreen()，别写 toBeNull()：东西还在时 jest 会把整棵树打印一遍（几秒、同步），堵住定时器。见 docs/reports/2026-12-30-roleplay-layers-flake.md
+  await waitFor(() => expect(u.queryByTestId('rp-stop')).not.toBeOnTheScreen());
 }
 
 const writes = (u: U) => u.requests.filter((r) => kindOf(r) === 'write');
@@ -100,7 +101,7 @@ describe('读远了再点开旧存档', () => {
 
     confirm(alert);
     await waitFor(() => expect(u.getByTestId('rp-session-scope')).toHaveTextContent('你是石九 · 停在 第二章 夜谈'));
-    await waitFor(() => expect(u.queryByTestId('rp-preparing')).toBeNull());
+    await waitFor(() => expect(u.queryByTestId('rp-preparing')).not.toBeOnTheScreen());
     expect(u.queryByTestId('rp-advance-ask')).toBeNull();
     expect(await u.findByTestId('rp-notice')).toHaveTextContent('知道后来的事', { exact: false });
     expect((await u.store.loadSession('book-1', s.id))?.at).toEqual(POS);
@@ -116,7 +117,7 @@ describe('读远了再点开旧存档', () => {
     const u = setupRoleplay({ store: await withSaved(s) });
     fireEvent.press(await u.findByTestId(`rp-save-${s.id}`));
     fireEvent.press(within(await u.findByTestId('rp-advance-ask')).getByLabelText('关掉提示'));
-    await waitFor(() => expect(u.queryByTestId('rp-advance-ask')).toBeNull());
+    await waitFor(() => expect(u.queryByTestId('rp-advance-ask')).not.toBeOnTheScreen());
     fireEvent.press(u.getByTestId('rp-more'));
     expect(await u.findByTestId('rp-more-advance')).toHaveTextContent('挪到你读到的「第二章 夜谈」', { exact: false });
     // 选了不换记在存档上：回首页再点开不再问（又多读了几章才问第二次）

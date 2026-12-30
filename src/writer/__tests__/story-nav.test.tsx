@@ -134,7 +134,8 @@ describe('章末往下翻行动卡：页面不许被自动拉回（追加 2）',
     fireEvent.press(screen.getByTestId('card-edit-0'));
     fireEvent.changeText(await screen.findByTestId('card-edit-input', {}, LONG), '改过的标题\n\n改过的描述');
     fireEvent.press(screen.getByTestId('card-edit-cancel'));
-    await waitFor(() => expect(screen.queryByTestId('card-edit-input')).toBeNull(), LONG);
+    // 等消失用 not.toBeOnTheScreen()，别写 toBeNull()：东西还在时 jest 会把整棵树打印一遍（几秒、同步），堵住定时器。见 docs/reports/2026-12-30-roleplay-layers-flake.md
+    await waitFor(() => expect(screen.queryByTestId('card-edit-input')).not.toBeOnTheScreen(), LONG);
     fireEvent.press(screen.getByTestId('card-edit-0'));
     expect(await screen.findByTestId('card-edit-input', {}, LONG)).toBeTruthy();
     await act(async () => {
@@ -170,7 +171,7 @@ describe('章末往下翻行动卡：页面不许被自动拉回（追加 2）',
     release();
     // 写完点头 → 出卡：「这一章的走向」留在新的一章前面，不从列表里突然抽走
     fireEvent.press(await screen.findByTestId('review-approve', {}, LONG));
-    await waitFor(() => expect(screen.queryByTestId('review-approve')).toBeNull(), LONG);
+    await waitFor(() => expect(screen.queryByTestId('review-approve')).not.toBeOnTheScreen(), LONG);
     await screen.findByTestId('card-0', {}, LONG);
     const after = listKeys();
     expect(after).toContain('intent');
@@ -320,7 +321,7 @@ describe('多章存档切章（追加 3）', () => {
     fireEvent.scroll(screen.getByTestId('story-list'), {
       nativeEvent: { contentOffset: { x: 0, y: 900 }, contentSize: { width: 390, height: 3000 }, layoutMeasurement: { width: 390, height: 700 } },
     });
-    await waitFor(() => expect(screen.queryByTestId('jump-back')).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId('jump-back')).not.toBeOnTheScreen());
     const pill = await screen.findByTestId('back-to-latest');
     const spies = scrollSpies();
     fireEvent.press(pill);
@@ -335,6 +336,6 @@ describe('多章存档切章（追加 3）', () => {
     const pad = Number(StyleSheet.flatten(list.props.contentContainerStyle).paddingBottom);
     expect(offset).toBeGreaterThan(5000 - pad - 900 - 400);
     expect(offset).toBeLessThan(5000 - pad - 900);
-    await waitFor(() => expect(screen.queryByTestId('back-to-latest')).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId('back-to-latest')).not.toBeOnTheScreen());
   });
 });
