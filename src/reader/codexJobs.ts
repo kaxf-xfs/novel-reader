@@ -166,10 +166,14 @@ async function run(job: Job): Promise<void> {
         forceRebuild: job.rebuildPending,
         signal: ctrl.signal,
         onProgress: (done, total, phase, chapters) => {
-          failures = 0; // 有进展：之前的失败不算「连续」
-          if (!ctrl.signal.aborted) patch(job, { progress: { done, total, phase, chapters } });
+          if (ctrl.signal.aborted) return; // 已经被掐掉的尝试，晚到的回调不算数
+          // 只有「梳理章节」每章做完就存了，才算真进展；抽人物（3 路并发，块要等存档）和
+          // 润色（整轮才存）的进度会虚报，不能拿它清零——否则永远在重试、不报错。
+          if (phase === 'summarize') failures = 0;
+          patch(job, { progress: { done, total, phase, chapters } });
         },
         onCheckpoint: () => {
+          if (ctrl.signal.aborted) return;
           failures = 0;
           job.rebuildPending = false;
         },
@@ -260,6 +264,11 @@ export function stopCodexJob(bookId: string): void {
   job.stopped = true;
   job.ctrl?.abort();
   job.wake?.();
+}
+
+/** 不能再往外发内容了（关了 AI / 撤了同意）：所有正在跑的整理都停下。 */
+export function stopAllCodexJobs(): void {
+  for (const id of jobs.keys()) stopCodexJob(id);
 }
 
 /** 测试用：全部停掉、清空。 */

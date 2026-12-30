@@ -33,6 +33,7 @@ import type { LibraryLayout } from '../lib/settings/settings';
 import { useSettings } from '../settings/SettingsContext';
 import { BookCover } from '../library/BookCover';
 import { RenameBookModal } from '../library/RenameBookModal';
+import { stopCodexJob } from '../reader/codexJobs';
 
 interface LibraryScreenProps {
   repo: BookRepository;
@@ -116,6 +117,7 @@ export function LibraryScreen({ repo, fs, onOpenBook, onOpenStats }: LibraryScre
           text: '删除',
           style: 'destructive',
           onPress: async () => {
+            stopCodexJob(book.id); // 这本书要删了：还在跑的整理先停下
             await repo.deleteBook(book.id);
             await reload();
           },

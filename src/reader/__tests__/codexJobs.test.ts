@@ -256,6 +256,28 @@ describe('断网 / 请求出错：有限次自动重试', () => {
     expect(state().result?.res.coveredUptoIdx).toBe(59);
   });
 
+  it('有一块每次都慢失败、别的块先做完报了进度：不算「有进展」，3 次就报错停下', async () => {
+    // 3 块（45 章）。第一块每次都超时；它慢，同批另外两块先做完并报了进度——
+    // 但第 1 块没完成，这两块不存档。以前这会把失败次数清零 → 永远重试、不报错。
+    const chat = jest.fn(async (messages: ChatMessage[]): Promise<ChatResult> => {
+      const idx = Number(/摘要#(\d+)#/.exec(JSON.stringify(messages))?.[1] ?? '-1');
+      if (idx < 15) {
+        await new Promise((r) => setTimeout(r, 50));
+        throw new AiError('timeout', '超时');
+      }
+      return OK;
+    });
+    const { env } = await setup(45, chat);
+    jest.useFakeTimers();
+    startCodexJob(env, { cutoff: 44 });
+    await jest.advanceTimersByTimeAsync(CODEX_RETRY_DELAYS_MS[0] + CODEX_RETRY_DELAYS_MS[1] + 2000);
+    expect(state().busy).toBe(false);
+    expect(state().error).toBe(aiErrorText(new AiError('timeout', 'x')));
+    const calls = chat.mock.calls.length;
+    await jest.advanceTimersByTimeAsync(120_000);
+    expect(chat).toHaveBeenCalledTimes(calls); // 报错就停，不再烧钱
+  });
+
   it('key 不对这类再试也没用的：不重试，直接报', async () => {
     const chat = jest.fn(async (): Promise<ChatResult> => {
       throw new AiError('auth', 'key 不对');

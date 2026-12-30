@@ -57,6 +57,7 @@ import { BookmarksSheet } from '../reader/BookmarksSheet';
 import { AiPanel, type AiSuggestion } from '../reader/AiPanel';
 import { useAiChat, type AiChatRunParams, type AiChatRunResult } from '../reader/useAiChat';
 import { useCodexSession } from '../reader/useCodexSession';
+import { stopAllCodexJobs } from '../reader/codexJobs';
 import { useReadingSession } from '../reader/useReadingSession';
 import { useAutoSummarize } from '../reader/useAutoSummarize';
 import {
@@ -598,6 +599,12 @@ export function ReaderScreen({ repo, fs, bookId, onBack, chatStore, roleplayStor
     polishChat,
     summarizeChat: aiChat,
   });
+
+  // 关了 AI / 撤了同意：正在跑的整理（不管哪本书）都停下，别还拿着开始时的旧配置往外发。
+  // 等配置读出来（ready）再判断：刚挂载时 aiConfig 还是默认值（关着），不能那时就停。
+  useEffect(() => {
+    if (aiConfigReady && (!aiConfigured || !aiConsented)) stopAllCodexJobs();
+  }, [aiConfigReady, aiConfigured, aiConsented]);
 
   // 防剧透的唯一展示门：裸图鉴只在这里按「读完的最后一章」过滤一次，之后所有界面
   // （图鉴弹窗、建议问题、本章出场）都只拿过滤后的结果。
