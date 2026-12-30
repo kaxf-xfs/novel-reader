@@ -4,6 +4,7 @@
  * 惰性创建 + 兜底：拿不到文件系统（单元测试、极端环境）时退回进程内存储——对话记录只是
  * 锦上添花，不能因为它让问书用不了。
  */
+import { CHAT_WRITE_METHODS, notifyOnWrite } from '../sync/dataChanged';
 import { InMemoryChatStore, createGatewayChatStore, type ChatStore } from './chatThread';
 
 let cached: ChatStore | null = null;
@@ -17,5 +18,7 @@ export function defaultChatStore(): ChatStore {
   } catch {
     cached = new InMemoryChatStore();
   }
+  // 对话存了就喊一声，数据同步那边据此把最新的推到电脑
+  cached = notifyOnWrite(cached, CHAT_WRITE_METHODS, 'chat');
   return cached;
 }

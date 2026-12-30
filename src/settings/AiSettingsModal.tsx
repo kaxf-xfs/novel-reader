@@ -10,6 +10,7 @@ import { getStreamingFetch } from '../lib/ai/streamFetch';
 import { resolveTheme } from '../lib/settings/styles';
 import { useAiConfig } from './AiConfigContext';
 import { useSettings } from './SettingsContext';
+import { SyncToComputerSection } from './SyncToComputerSection';
 
 const defaultTestConnection = (config: AiConfig) => testAiConnection(config, { streamFetch: getStreamingFetch() });
 
@@ -168,6 +169,9 @@ export function AiSettingsModal({
             <Pressable testID="ai-save" onPress={save} style={[styles.save, { backgroundColor: theme.accent }]}>
               <Text style={styles.saveText}>保存</Text>
             </Pressable>
+
+            {/* 数据同步：和上面的表单无关，不用点「保存」。没接同步时不画。 */}
+            <SyncToComputerSection theme={theme} />
           </ScrollView>
         </Animated.View>
       </KeyboardAvoidingView>

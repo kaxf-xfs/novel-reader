@@ -21,6 +21,8 @@ import { ReaderScreen } from '../../src/screens/ReaderScreen';
 import { AiConfigProvider } from '../../src/settings/AiConfigContext';
 import { ReaderSettingsSheet } from '../../src/settings/ReaderSettingsSheet';
 import { AiSettingsModal } from '../../src/settings/AiSettingsModal';
+import { ReaderSyncProvider } from '../../src/settings/ReaderSyncContext';
+import { INITIAL_SYNC_STATUS, type ReaderSync, type SyncStatus } from '../../src/lib/sync/syncManager';
 import { AiPanel } from '../../src/reader/AiPanel';
 import type { AiChat } from '../../src/reader/useAiChat';
 import type { ChatTurn } from '../../src/lib/ai/chatThread';
@@ -398,6 +400,34 @@ function AiSettingsScene({ variant }: { variant?: string }) {
   );
 }
 
+/** AI 设置最下面的「数据同步」一节（滚到底）：ok 刚同步成功 / fail 没同步上 / busy 正在同步 / never 还没同步过。 */
+function AiSyncScene({ variant }: { variant?: string }) {
+  const now = Date.now();
+  const states: Record<string, Partial<SyncStatus>> = {
+    ok: { lastSuccessAt: now - 4 * 60_000, lastAttemptAt: now - 4 * 60_000, lastBytes: 2_640_000, lastVia: 'lan' },
+    fail: { lastError: '电脑没回应', lastAttemptAt: now - 3 * 60_000, lastSuccessAt: now - 2 * 3_600_000, lastBytes: 2_640_000, lastVia: 'tunnel' },
+    busy: { syncing: true, lastSuccessAt: now - 4 * 60_000 },
+    never: {},
+  };
+  const status: SyncStatus = { ...INITIAL_SYNC_STATUS, ...(states[variant ?? 'ok'] ?? states.ok) };
+  const sync = useMemo<ReaderSync>(() => ({
+    notifyChanged: () => {}, onForeground: () => {}, syncNow: async () => ({ ok: true }), getStatus: () => status,
+    subscribe: () => () => {}, hydrate: () => {}, dispose: () => {},
+  }), []); // eslint-disable-line react-hooks/exhaustive-deps
+  const aiGw = useMemo(() => new InMemorySettingsGateway(), []);
+  useEffect(() => {
+    const id = setTimeout(() => document.querySelector('[data-testid="sync-section"]')?.scrollIntoView({ block: 'end' }), 300);
+    return () => clearTimeout(id);
+  }, []);
+  return (
+    <ReaderSyncProvider sync={sync}>
+      <AiConfigProvider gateway={aiGw}>
+        <AiSettingsModal visible onClose={() => {}} />
+      </AiConfigProvider>
+    </ReaderSyncProvider>
+  );
+}
+
 function App() {
   const [scene, themeRaw, arg] = location.hash.replace('#', '').split('-');
   const theme = (themeRaw || 'dark') as ThemeId;
@@ -421,6 +451,8 @@ function App() {
       return <Provider theme={theme}><AiErrorScene kind={arg} /></Provider>;
     case 'aisettings':
       return <Provider theme={theme}><AiSettingsScene variant={arg} /></Provider>;
+    case 'aisync':
+      return <Provider theme={theme}><AiSyncScene variant={arg} /></Provider>;
     case 'library':
       return <Provider theme={theme} extra={arg === 'cards' ? { libraryLayout: 'cards' } : undefined}><LibraryScene /></Provider>;
     default:
