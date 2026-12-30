@@ -16,7 +16,7 @@ import type { ReadPos } from '../../src/lib/roleplay/position';
 import { applyStoryEdits, cardToStep, storySoftEdits, type StorySoftVariant } from '../../src/lib/roleplay/prompts';
 import { prepareContext, runCards, runPremiseIdeas, runTurn, type RoleplayDeps } from '../../src/lib/roleplay/run';
 import { createGatewayRoleplayStore, newRoleplayId } from '../../src/lib/roleplay/store';
-import type { Persona, RoleplayMode, RoleplayQuality, RoleplayTurn } from '../../src/lib/roleplay/types';
+import type { ActionCard, Persona, RoleplayMode, RoleplayQuality, RoleplayTurn } from '../../src/lib/roleplay/types';
 import { runWeighVariant, WEIGH_VARIANTS, type WeighVariant, type WeighVariantResult } from '../../src/lib/roleplay/weighCheck';
 
 const KEY_FILE = process.env.DEEPSEEK_KEY_FILE ?? 'D:/Games/API_KEY.txt';
@@ -373,6 +373,18 @@ function resumeProse(md: string, persona: string, premise: string): string {
   return prose;
 }
 
+/** 从一份产出 .md 里取第一段的账（由头之后、下一位读者发言之前那行「先替对方算的账」）。没有就报错。 */
+function resumeWeigh(md: string, persona: string): string {
+  const lines = md.split(/\r?\n/);
+  const at = lines.findIndex((l) => l.startsWith(`**${persona}（由头）**：`));
+  const tag = '> 先替对方算的账：';
+  for (const l of lines.slice(at + 1)) {
+    if (l === '---' || l.startsWith(`**${persona}`)) break;
+    if (l.startsWith(tag) && l.slice(tag.length).trim()) return l.slice(tag.length).trim();
+  }
+  throw new Error('--carry-weigh：那份产出的第一段没有记下算账（是不是用 --no-weigh 跑的）');
+}
+
 /** 记账：写之前重读一次，几个场景并着跑时不会互相盖掉。 */
 function appendLedger(ledgerPath: string, usage: Usage[]): void {
   const current: Usage[] = existsSync(ledgerPath) ? (JSON.parse(readFileSync(ledgerPath, 'utf8')) as Usage[]) : [];
@@ -608,21 +620,50 @@ export async function main(argv: string[], env: { here: string; outDir: string }
   // --resume <out 里的 .md>：第一段不重写，照那份产出里的由头 + 正文接着走第二步（12-30「假意应下」第二段验证）。
   // 第一段的卡（梗概）照线上重新出一次：第二段的算账会用到梗概。
   const resumeArg = arg(argv, 'resume');
+  // --carry-weigh（12-30 修法 B）：下一段算账时带上上一段的账（RoleplayTurn.weigh → weighMaterial）。
+  // 接着 --resume 时，上一段的账取那份产出里记下的「先替对方算的账」（就是当时交给正文的那份，引号台词已删）。
+  const carryWeigh = argv.includes('--carry-weigh');
+  if (carryWeigh) console.log('下一段算账带上上一段的账（--carry-weigh）');
   if (resumeArg) {
     if (sc.mode !== 'story' || sc.inputs.length < 2) throw new Error('--resume 只给番外用，而且要有第二步（--then）');
-    const prose = resumeProse(readFileSync(resumeArg, 'utf8'), sc.persona.name, sc.inputs[0]);
+    const resumeMd = readFileSync(resumeArg, 'utf8');
+    const prose = resumeProse(resumeMd, sc.persona.name, sc.inputs[0]);
     const now = Date.now();
     turns.push({ id: newRoleplayId('u', now), role: 'user', kind: 'premise', text: sc.inputs[0], status: 'done', createdAt: now, pos });
     const reply: RoleplayTurn = { id: newRoleplayId('a'), role: 'assistant', kind: 'prose', text: prose, status: 'done', createdAt: now, pos };
     turns.push(reply);
-    labelRef.current = 'cards-1';
-    const ctx0 = await prepareContext(deps, scope);
-    const c = await runCards(deps, { ctx: ctx0, turns });
+    // --reuse-cards：第一段的卡（梗概）出一次存在 out/resume-cards/，同一份产出的带账、不带账两组用同一份，
+    // 两组只差带不带账；也省一次出卡的钱。--resume-cards-only：只出这份卡就退出（并发跑两组之前先备好）。
+    const cardsCache = path.join(env.outDir, 'resume-cards', `${storeTag}-${path.basename(resumeArg, '.md')}.json`);
+    let c: { cards: ActionCard[]; summary: string };
+    const cachedCards = (argv.includes('--reuse-cards') || argv.includes('--resume-cards-only')) && existsSync(cardsCache);
+    if (cachedCards) {
+      c = JSON.parse(readFileSync(cardsCache, 'utf8')) as typeof c;
+    } else {
+      labelRef.current = 'cards-1';
+      const ctx0 = await prepareContext(deps, scope);
+      c = await runCards(deps, { ctx: ctx0, turns });
+      if (argv.includes('--reuse-cards') || argv.includes('--resume-cards-only')) {
+        mkdirSync(path.dirname(cardsCache), { recursive: true });
+        writeFileSync(cardsCache, JSON.stringify(c, null, 1));
+      }
+    }
     reply.summary = c.summary || undefined;
     reply.cards = c.cards;
     lastCards = c.cards;
+    if (argv.includes('--resume-cards-only')) {
+      await new Promise((r) => setTimeout(r, 300));
+      appendLedger(ledgerPath, usage);
+      console.log(`  ${path.basename(resumeArg)} 第一段的卡：${c.cards.length} 张，梗概 ${c.summary.length} 字，存在 ${cardsCache}（本次 $${usage.reduce((s, u) => s + u.usd, 0).toFixed(4)}）`);
+      return;
+    }
+    if (carryWeigh) {
+      reply.weigh = resumeWeigh(resumeMd, sc.persona.name);
+      console.log(`  带上第一段的账（${reply.weigh.length} 字）`);
+    }
     md.push(`（第一段照 ${path.basename(resumeArg)} 原文，不重写）`, '', `**${sc.persona.name}（由头）**：${sc.inputs[0]}`, '', prose, '', `> 梗概：${c.summary}`, '', ...c.cards.map((x, n) => `> ${n + 1}. **${x.title}** ${x.desc}`), '');
-    console.log(`  接着 ${path.basename(resumeArg)} 的第一段（${prose.length} 字），重出卡 ${c.cards.length} 张`);
+    if (reply.weigh) md.push(`> 带进下一段算账的第一段的账：${reply.weigh.replace(/\n+/g, ' ')}`, '');
+    console.log(`  接着 ${path.basename(resumeArg)} 的第一段（${prose.length} 字），${cachedCards ? '卡用存下的' : '重出卡'} ${c.cards.length} 张`);
   }
   for (const [i, input] of sc.inputs.entries()) {
     if (resumeArg && i === 0) continue;
@@ -677,6 +718,7 @@ export async function main(argv: string[], env: { here: string; outDir: string }
     md.push(`**${sc.persona.name}${kind === 'premise' ? '（由头）' : kind === 'card' ? '（点卡）' : kind === 'open' ? '（请对方先开口）' : ''}**：${text}`, '');
     if (res.weigh) md.push(`> 先替对方算的账：${res.weigh.replace(/\n+/g, ' ')}`, '');
     md.push(res.text, '');
+    if (carryWeigh && res.weigh) reply.weigh = res.weigh;
     turns.push(reply);
 
     // --no-cards：不出行动卡（只看第一段算账和正文时省一成的钱）。

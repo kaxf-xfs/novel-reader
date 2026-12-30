@@ -404,6 +404,54 @@ describe('对面的人演真（第六轮）', () => {
     expect(user.content).toContain('上一段的结尾');
     expect(user.content.length).toBeLessThan(3000);
     expect(user.content).toContain('下一步：石九把门闩上');
+    // 上一段没带账（线上眼下都不存）：不多出那一块
+    expect(user.content).not.toContain('上一段替');
+  });
+
+  // 修法 B（12-30，只从 eval 的 --carry-weigh 走）：上一段正文那一轮带着当时替她算的账，下一段算账时带进去。
+  describe('修法 B：下一段算账带上上一段的账', () => {
+    const premise = turn('user', '夜里，帐中', { kind: 'premise' });
+    const step2 = turn('user', '第二天入夜，石九照约到草料房等她', { kind: 'custom' });
+
+    it('紧挨着的上一段带了账：加一块「上一段替她想过的（读者没看见）」，放在上一段末尾前面；别的一字不变', () => {
+      const plain = turn('assistant', '上一段的正文', { kind: 'prose', summary: '第一段的梗概' });
+      const carried = { ...plain, weigh: '先假意应下，引到僻处再夺回短刀。' };
+      const [sys0, user0] = weighMessages(ctx, [premise, plain, step2]);
+      const [sys1, user1] = weighMessages(ctx, [premise, carried, step2]);
+      const block = '【上一段替阿岚想过的（读者没看见）】\n先假意应下，引到僻处再夺回短刀。\n\n';
+      expect(user1.content).toContain(block);
+      expect(user1.content.indexOf(block)).toBeLessThan(user1.content.indexOf('【上一段的末尾】'));
+      expect(user1.content.indexOf('【番外前面的经过】')).toBeLessThan(user1.content.indexOf(block));
+      expect(user1.content.replace(block, '')).toBe(user0.content);
+      // 系统提示词不动：「前面局面要是变了，账照变了以后的算」照旧管着
+      expect(sys1.content).toBe(sys0.content);
+      expect(sys1.content).toContain('前面的经过里局面要是变了');
+    });
+
+    it('只带紧挨着的上一段，不累加：更早那段的账不带；上一段没账就什么都不带', () => {
+      const p1 = turn('assistant', '第一段正文', { kind: 'prose', summary: '梗概一', weigh: '第一段的账' });
+      const s2 = turn('user', '石九把门闩上', { kind: 'card' });
+      const p2 = turn('assistant', '第二段正文', { kind: 'prose', summary: '梗概二', weigh: '第二段的账' });
+      const p2bare = { ...p2, weigh: undefined };
+      const s3 = turn('user', '石九吹了灯', { kind: 'custom' });
+      const [, withLast] = weighMessages(ctx, [premise, p1, s2, p2, s3]);
+      expect(withLast.content).toContain('【上一段替阿岚想过的（读者没看见）】\n第二段的账');
+      expect(withLast.content).not.toContain('第一段的账');
+      const [, bare] = weighMessages(ctx, [premise, p1, s2, p2bare, s3]);
+      expect(bare.content).not.toContain('上一段替');
+      expect(bare.content).not.toContain('第一段的账');
+    });
+
+    it('空白的账当没有；正文那一步（storyMessages）不另加', () => {
+      const blank = turn('assistant', '上一段的正文', { kind: 'prose', summary: '梗概', weigh: '   ' });
+      const [, user] = weighMessages(ctx, [premise, blank, step2]);
+      expect(user.content).not.toContain('上一段替');
+      const plain = turn('assistant', '上一段的正文', { kind: 'prose', summary: '梗概' });
+      const carried = { ...plain, weigh: '先假意应下' };
+      expect(storyMessages(ctx, [premise, carried, step2], { weigh: '这一段的账' })).toEqual(
+        storyMessages(ctx, [premise, plain, step2], { weigh: '这一段的账' }),
+      );
+    });
   });
 
   it('storyMessages：替对方算过的账接在落笔提醒后面，照它写、半道不改主意、只从脸色话和动作透出来；没有就和原来一样', () => {

@@ -520,7 +520,11 @@ export interface WeighPromptOptions {
   knows?: boolean;
 }
 
-/** 算账、把关两步共用的材料：对方的小传（不带〔眼下〕）、读者代入的人、前面的经过、上一段末尾、读者这一步。 */
+/**
+ * 算账、把关两步共用的材料：对方的小传（不带〔眼下〕）、读者代入的人、前面的经过、上一段末尾、读者这一步。
+ * 上一段正文那一轮带着当时替对方算的账（turn.weigh）时，放在上一段末尾前面（12-30 修法 B）：
+ * 只带紧挨着的上一段、不累加；局面变了怎么办，交给算账提示词里原有的「前面局面要是变了」那句。
+ */
 function weighMaterial(ctx: PromptContext, turns: RoleplayTurn[]): { user: string; hasEarlier: boolean } {
   const T = ctx.target.name;
   const P = ctx.persona.name;
@@ -528,11 +532,13 @@ function weighMaterial(ctx: PromptContext, turns: RoleplayTurn[]): { user: strin
   const earlier = turns.slice(0, -1).filter((t) => t.role === 'user' || (t.status === 'done' && t.text.trim()));
   const lines: string[] = [];
   let lastProse = '';
+  let lastWeigh = '';
   for (const t of earlier) {
     if (t.role === 'user') lines.push(stepLabel(t));
     else {
       lines.push(`写成的那一段：${t.summary?.trim() || '（见下）'}`);
       lastProse = t.text.trim();
+      lastWeigh = t.weigh?.trim() ?? '';
     }
   }
   const personaText =
@@ -544,6 +550,7 @@ function weighMaterial(ctx: PromptContext, turns: RoleplayTurn[]): { user: strin
   const user =
     `【${T}（读者读到那一处时的样子）】\n${dossierText(withoutNow(ctx.target))}\n\n【${P}】\n${personaText}\n\n` +
     (lines.length ? `【番外前面的经过】\n${lines.join('\n')}\n\n` : '') +
+    (lastWeigh ? `【上一段替${T}想过的（读者没看见）】\n${lastWeigh}\n\n` : '') +
     (lastProse ? `【上一段的末尾】\n……${lastProse.slice(-1500)}\n\n` : '') +
     `【读者这一步（番外的此刻从这里算）】\n${current ? nextStepContent(current) : ''}`;
   return { user, hasEarlier: lines.length > 0 };
