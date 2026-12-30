@@ -1,0 +1,533 @@
+/**
+ * 图鉴离线重跑的主体（由 run.mjs 打包后执行）。直接调 src/lib/ai 的生产代码，
+ * 调模型的参数照 ReaderScreen.tsx 里那三个适配器（aiChat / codexChat / polishChat）。
+ */
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+
+import { AiError, chatComplete, type ChatMessage, type ChatResult } from '../../src/lib/ai/client';
+import { codexForCutoff, type Codex } from '../../src/lib/ai/codex';
+import { rankCharacters } from '../../src/lib/ai/codexRank';
+import { buildGroupedRoster } from '../../src/lib/ai/codexRelations';
+import type { AiConfig } from '../../src/lib/ai/config';
+import { DEFAULT_AI_CONFIG } from '../../src/lib/ai/config';
+import { extractCodex, type CodexBlock, type CodexBlockResult } from '../../src/lib/ai/codexExtract';
+import { mergeCodex } from '../../src/lib/ai/codexMerge';
+import { ensureCodex } from '../../src/lib/ai/ensureCodex';
+import { ensureSummaries } from '../../src/lib/ai/summarize';
+import { decodeToUtf8, detectEncoding } from '../../src/lib/encoding';
+import { buildChapterIndex } from '../../src/lib/import/buildIndex';
+import type { FileGateway } from '../../src/lib/import/importBook';
+import type { BookRecord, BookRepository, ChapterRecord, CodexRecord, SummaryRecord } from '../../src/lib/import/repository';
+import { codexNotes } from '../../src/lib/roleplay/codexNotes';
+
+const KEY_FILE = process.env.DEEPSEEK_KEY_FILE ?? 'D:/Games/API_KEY.txt';
+
+function arg(argv: string[], name: string, fallback?: string): string {
+  const i = argv.indexOf(`--${name}`);
+  if (i >= 0 && argv[i + 1]) return argv[i + 1];
+  if (fallback !== undefined) return fallback;
+  throw new Error(`缺参数 --${name}`);
+}
+
+function loadBook(file: string): { book: BookRecord; chapters: ChapterRecord[]; fs: FileGateway; text: string } {
+  const bytes = new Uint8Array(readFileSync(file));
+  const det = detectEncoding(bytes);
+  const text = decodeToUtf8(bytes, det.encoding);
+  const utf8 = Buffer.from(text, 'utf8');
+  const index = buildChapterIndex(text);
+  const bookId = 'audit-book';
+  const chapters: ChapterRecord[] = index.entries.map((e, i) => ({
+    bookId, index: i, title: e.title, level: e.level, byteStart: e.byteStart, byteEnd: e.byteEnd,
+  }));
+  const book: BookRecord = {
+    id: bookId, title: path.basename(file).replace(/\.txt$/i, ''), originalName: path.basename(file), encoding: det.encoding,
+    sizeBytes: utf8.length, importedAt: 0, coverColor: '#888888', strategy: index.strategy, normalizedPath: 'mem://book',
+  };
+  const fs: FileGateway = {
+    async readBytes() { return new Uint8Array(utf8); },
+    async writeNormalized() { return 'mem://book'; },
+    async readRange(_uri, start, end) { return new Uint8Array(utf8.subarray(start, end)); },
+  };
+  return { book, chapters, fs, text };
+}
+
+function loadKey(): string {
+  const lines = readFileSync(KEY_FILE, 'utf8').split(/\r?\n/);
+  const line = lines.find((l) => /^\s*deepseek\(latest\)/i.test(l)) ?? lines.find((l) => /deepseek/i.test(l)) ?? '';
+  const key = (line.includes(':') ? line.slice(line.indexOf(':') + 1) : line).trim();
+  if (!key.startsWith('sk-')) throw new Error('没能从 key 文件里取到 sk- 开头的 key');
+  return key;
+}
+
+function writeJson(file: string, data: unknown): void {
+  const tmp = `${file}.tmp`;
+  writeFileSync(tmp, JSON.stringify(data, null, 1));
+  renameSync(tmp, file);
+}
+
+/** 只实现图鉴流水线用到的那几个方法；章小结落盘，断了可以接着跑。 */
+function diskRepo(dir: string): BookRepository & { flush(): void } {
+  const sumFile = path.join(dir, 'summaries.json');
+  const codexFile = path.join(dir, 'codex-record.json');
+  const summaries: SummaryRecord[] = existsSync(sumFile) ? (JSON.parse(readFileSync(sumFile, 'utf8')) as SummaryRecord[]) : [];
+  let codex: CodexRecord | null = existsSync(codexFile) ? (JSON.parse(readFileSync(codexFile, 'utf8')) as CodexRecord) : null;
+  let dirty = 0;
+  const flush = () => { writeJson(sumFile, [...summaries].sort((a, b) => a.level - b.level || a.idx - b.idx)); dirty = 0; };
+  const no = () => { throw new Error('diskRepo: 没实现'); };
+  const repo = {
+    flush,
+    async putSummary(s: SummaryRecord) {
+      const i = summaries.findIndex((x) => x.level === s.level && x.idx === s.idx);
+      if (i >= 0) summaries[i] = s; else summaries.push(s);
+      if (++dirty >= 10) flush();
+    },
+    async getSummary(_b: string, level: 0 | 1, idx: number) { return summaries.find((x) => x.level === level && x.idx === idx) ?? null; },
+    async listSummaries(_b: string, level: 0 | 1, upto: number) {
+      return summaries.filter((x) => x.level === level && x.idx <= upto).sort((a, b) => a.idx - b.idx);
+    },
+    async putCodex(r: CodexRecord) { codex = r; writeJson(codexFile, r); },
+    async getCodex() { return codex; },
+    addBook: no, addChapters: no, listBooks: no, getChapters: no, deleteBook: no, updateBookTitle: no, saveProgress: no,
+    getProgress: no, addBookmark: no, listBookmarks: no, deleteBookmark: no, addSession: no, listSessions: no,
+  };
+  return repo as unknown as BookRepository & { flush(): void };
+}
+
+interface Usage { label: string; model: string; hit: number; miss: number; out: number; usd: number; ms: number }
+// 美元 / 百万 token（DeepSeek 官网价，同 scripts/roleplay-eval）。deepseek-chat 按 flash 档算。
+const PRICE = { hit: 0.0028, miss: 0.14, out: 0.28 };
+
+function meteredFetch(log: Usage[], labelRef: { current: string }): typeof fetch {
+  const f = async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+    const label = labelRef.current;
+    const started = Date.now();
+    let res: Response | null = null;
+    // 429 / 5xx 退避重试（生产里没有重试；这里只为了一次长跑不被偶发限流打断，不改请求内容）。
+    for (let attempt = 0; attempt < 4; attempt++) {
+      res = await fetch(input, init);
+      if (res.status !== 429 && res.status < 500) break;
+      await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+    }
+    if (!res || !res.ok) return res as Response;
+    const text = await res.text();
+    try {
+      const o = JSON.parse(text) as { model?: string; usage?: Record<string, number> };
+      const u = o.usage;
+      if (u) {
+        const hit = u.prompt_cache_hit_tokens ?? 0;
+        const miss = u.prompt_cache_miss_tokens ?? (u.prompt_tokens ?? 0) - hit;
+        const out = u.completion_tokens ?? 0;
+        log.push({ label, model: o.model ?? '', hit, miss, out, usd: (hit * PRICE.hit + miss * PRICE.miss + out * PRICE.out) / 1e6, ms: Date.now() - started });
+      }
+    } catch { /* 不是 JSON，照原样交回去 */ }
+    return new Response(text, { status: res.status, statusText: res.statusText, headers: res.headers });
+  };
+  return f as typeof fetch;
+}
+
+interface CallError { label: string; kind: string; ms: number }
+
+/** 线上没有这层重试（超时 / 断网直接报给用户）；这里只为长跑不被偶发故障打断。每次失败都记下来，报告里要数。 */
+async function withRetry<T>(fn: () => Promise<T>, onError?: (kind: string, ms: number) => void): Promise<T> {
+  let last: unknown;
+  for (let i = 0; i < 3; i++) {
+    const started = Date.now();
+    try { return await fn(); } catch (e) {
+      last = e;
+      if (e instanceof AiError) onError?.(e.kind, Date.now() - started);
+      if (!(e instanceof AiError) || !['timeout', 'network', 'empty-response', 'bad-response'].includes(e.kind)) throw e;
+    }
+  }
+  throw last;
+}
+
+interface TracedCall { kind: string; messages: ChatMessage[]; content: string; finishReason: string | null; out?: number; ms?: number }
+
+function readJson<T>(file: string, fallback: T): T {
+  return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as T) : fallback;
+}
+
+/**
+ * 照线上「重建图鉴」那条路跑：直接调 ensureCodex（autoOn），由它按批（75 章）先备小结
+ *（带前面几批整理出的人物背景）再抽取，最后润色。新目录里没有旧图鉴 → strict，等价于 forceRebuild。
+ * 三个适配器的参数照 ReaderScreen.tsx（小结 1200、抽取 8000、润色 900；超时都是 chatComplete 默认的 60 秒）。
+ * `--prewarm 1`：先一口气把章小结做完（不带人物背景，旧流程），只在要对比「有没有背景」时用。
+ */
+async function build(argv: string[]): Promise<void> {
+  const file = arg(argv, 'book');
+  const n = Number(arg(argv, 'chapters'));
+  const outDir = arg(argv, 'out');
+  const prewarm = arg(argv, 'prewarm', '0') === '1';
+  const sumConcurrency = Number(arg(argv, 'sum-concurrency', '10'));
+  mkdirSync(outDir, { recursive: true });
+  const { book, chapters, fs } = loadBook(file);
+  const cutoff = Math.min(n, chapters.length) - 1;
+  console.log(`书：${book.title}｜编码 ${book.encoding}｜索引 ${chapters.length} 章｜跑 0..${cutoff}（到「${chapters[cutoff].title}」）`);
+
+  const config: AiConfig = { ...DEFAULT_AI_CONFIG, apiKey: loadKey(), enabled: true, consentAt: 1, autoSummarize: true };
+  // 断了重跑时接着记账（usage-log.json / codex-calls.json 都是累加的）。
+  const usageFile = path.join(outDir, 'usage-log.json');
+  const callsFile = path.join(outDir, 'codex-calls.json');
+  const prior = readJson<{ usage: Usage[]; errors: CallError[]; wallSeconds: number }>(usageFile, { usage: [], errors: [], wallSeconds: 0 });
+  const usage: Usage[] = prior.usage;
+  const errors: CallError[] = prior.errors;
+  const calls: TracedCall[] = readJson<TracedCall[]>(callsFile, []);
+  const repo = diskRepo(outDir);
+
+  const metered = (label: string) => {
+    const local: Usage[] = [];
+    const f = meteredFetch(local, { current: label });
+    return { f, take: () => { usage.push(...local); return local[local.length - 1]; } };
+  };
+  const summarizeChat = async (messages: ChatMessage[], sig?: AbortSignal) => {
+    const m = metered('summarize');
+    try {
+      return (await withRetry(() => chatComplete({ config, messages, signal: sig, maxTokens: 1200, temperature: 0.3, fetchImpl: m.f }), (kind, ms) => errors.push({ label: 'summarize', kind, ms }))).content;
+    } finally { m.take(); }
+  };
+  const traced = (kind: string, maxTokens: number, temperature: number) => async (messages: ChatMessage[], sig?: AbortSignal): Promise<ChatResult> => {
+    const m = metered(kind);
+    let taken = false;
+    try {
+      const r = await withRetry(() => chatComplete({ config, messages, signal: sig, maxTokens, temperature, responseFormat: 'json_object', fetchImpl: m.f }), (k, ms) => errors.push({ label: kind, kind: k, ms }));
+      const u = m.take();
+      taken = true;
+      calls.push({ kind, messages, content: r.content, finishReason: r.finishReason, out: u?.out, ms: u?.ms });
+      return r;
+    } finally { if (!taken) m.take(); }
+  };
+
+  const t0 = Date.now();
+  const total = () => usage.reduce((s, u) => s + u.usd, 0);
+  const save = () => {
+    repo.flush();
+    const wallSeconds = prior.wallSeconds + Math.round((Date.now() - t0) / 1000);
+    writeJson(usageFile, { usage, errors, wallSeconds });
+    writeJson(callsFile, calls);
+    writeJson(path.join(outDir, 'usage.json'), {
+      usd: total(),
+      calls: usage.length,
+      byLabel: Object.fromEntries(['summarize', 'extract', 'polish'].map((l) => {
+        const us = usage.filter((u) => u.label === l);
+        return [l, { calls: us.length, hit: us.reduce((s, u) => s + u.hit, 0), miss: us.reduce((s, u) => s + u.miss, 0), out: us.reduce((s, u) => s + u.out, 0),
+          maxOut: Math.max(0, ...us.map((u) => u.out)), maxMs: Math.max(0, ...us.map((u) => u.ms)), usd: us.reduce((s, u) => s + u.usd, 0) }];
+      })),
+      errors: Object.fromEntries([...new Set(errors.map((e) => `${e.label}:${e.kind}`))].map((k) => [k, errors.filter((e) => `${e.label}:${e.kind}` === k).length])),
+      models: [...new Set(usage.map((u) => u.model))],
+      wallSeconds,
+    });
+  };
+
+  try {
+    if (prewarm) {
+      let lastPrint = 0;
+      await ensureSummaries(
+        { chat: summarizeChat, fs, repo },
+        { book, chapters, cutoff, model: config.model, upgradeStale: false, concurrency: sumConcurrency,
+          onProgress: (d, t) => { if (Date.now() - lastPrint > 15000 || d === t) { lastPrint = Date.now(); console.log(`  章小结 ${d}/${t}`); } } },
+      );
+      save();
+      console.log(`章小结预热完成，用时 ${Math.round((Date.now() - t0) / 1000)}s，累计 $${total().toFixed(4)}`);
+    }
+
+    let lastPrint = 0;
+    const res = await ensureCodex(
+      { chat: traced('extract', 8000, 0.2), polishChat: traced('polish', 900, 0.3), summarizeChat, fs, repo },
+      { book, chapters, cutoff, model: config.model, autoOn: true,
+        onCheckpoint: (upto) => { save(); console.log(`  已存到第 ${upto} 章｜$${total().toFixed(4)}｜${Math.round((Date.now() - t0) / 1000)}s`); },
+        onProgress: (d, t, phase, ch) => {
+          if (phase === 'summarize' && Date.now() - lastPrint < 20000 && d !== t) return;
+          if (phase !== 'summarize' && d !== t && d % 5 !== 0) return;
+          lastPrint = Date.now();
+          console.log(`  ${phase} ${d}/${t}${ch ? `（章 ${ch.done}/${ch.total}）` : ''}`);
+        } },
+    );
+    writeJson(path.join(outDir, 'codex.json'), res.codex);
+    writeJson(path.join(outDir, 'chapters.json'), chapters.slice(0, cutoff + 1).map((c) => ({ index: c.index, title: c.title })));
+    console.log(`图鉴完成：人物 ${res.codex.characters.length}｜设定 ${res.codex.terms.length}｜关系 ${res.codex.relations.length}｜覆盖到 ${res.coveredUptoIdx}｜漏章 ${JSON.stringify(res.codex.missedIdx ?? [])}`);
+  } finally {
+    save();
+    console.log(`累计 $${total().toFixed(4)}，${usage.length} 次调用，${Math.round((Date.now() - t0) / 1000)}s，失败重试 ${errors.length} 次`);
+  }
+}
+
+function toc(argv: string[]): void {
+  const { book, chapters, text } = loadBook(arg(argv, 'book'));
+  console.log(`${book.title}｜${book.encoding}｜${text.length} 字｜${chapters.length} 章`);
+  const every = Number(arg(argv, 'every', '25'));
+  chapters.forEach((c, i) => { if (i < 5 || i % every === 0 || i === chapters.length - 1) console.log(`${i}\t${c.byteEnd - c.byteStart}B\t${c.title}`); });
+}
+
+/** 图鉴 → 人能读的文本：人物（按重要度）、设定、关系、界面分组、入戏笔记。全部走生产函数。 */
+function inspect(argv: string[]): void {
+  const outDir = arg(argv, 'out');
+  const raw = JSON.parse(readFileSync(path.join(outDir, 'codex.json'), 'utf8')) as Codex;
+  const cutoff = Number(arg(argv, 'cutoff', '999999'));
+  const codex = codexForCutoff(raw, cutoff);
+  const L: string[] = [];
+  const ranked = rankCharacters(codex.characters, codex.relations);
+  L.push(`# 人物 ${codex.characters.length}（按重要度）`);
+  ranked.forEach((c, i) => {
+    L.push(`\n## ${i + 1}. ${c.name}（首见 ≤${c.firstChapterIdx}）`);
+    if (c.aliases.length) L.push(`别名：${c.aliases.map((a) => `${a.text}@${a.idx}`).join('、')}`);
+    if (c.groups.length) L.push(`所属：${c.groups.map((g) => `${g.name}@${g.idx}`).join('、')}`);
+    if (c.identity.length) L.push(`身份：${c.identity.map((a) => `${a.text}@${a.idx}`).join('；')}`);
+    if (c.origin?.length) L.push(`身世：${c.origin.map((a) => `${a.text}@${a.idx}`).join('；')}`);
+    if (c.bio?.length) L.push(`简介：${c.bio[0].text}`);
+    if (c.events?.length) L.push(`经历(${c.events.length})：${c.events.map((a) => `${a.text}@${a.idx}`).join('；')}`);
+  });
+  L.push(`\n# 设定 ${codex.terms.length}`);
+  for (const t of codex.terms) L.push(`- [${t.category}] ${t.name}（≤${t.firstChapterIdx}）：${t.gloss?.[0]?.text ?? t.def[0]?.text ?? ''}`);
+  L.push(`\n# 关系 ${codex.relations.length}（原始；过滤掉了两头不在人物表里的 ${raw.relations.length - codex.relations.length} 条）`);
+  for (const r of codex.relations) L.push(`- ${r.from} → ${r.to}：${r.kind} @${r.idx}`);
+  const names = new Set(raw.characters.map((c) => c.name));
+  const dangling = raw.relations.filter((r) => !names.has(r.from) || !names.has(r.to));
+  if (dangling.length) { L.push(`\n# 悬空关系 ${dangling.length}`); for (const r of dangling) L.push(`- ${r.from} → ${r.to}：${r.kind} @${r.idx}`); }
+  L.push('\n# 界面分组（buildGroupedRoster）');
+  for (const s of buildGroupedRoster(codex.characters, codex.relations)) {
+    L.push(`\n## ${s.group}（${s.nodes.length}）`);
+    for (const nd of s.nodes) L.push(`${'  '.repeat(nd.depth)}- ${nd.name}${nd.chips.length ? '  [' + nd.chips.map((c) => `${c.otherName}:${c.kind}`).join(' ') + ']' : ''}`);
+  }
+  L.push('\n# 入戏笔记（codexNotes，前 12 人）');
+  for (const c of ranked.slice(0, 12)) L.push(`\n## ${c.name}\n${codexNotes(codex, c.name) ?? '（无）'}`);
+  const file = path.join(outDir, 'codex-readable.md');
+  writeFileSync(file, L.join('\n'));
+  console.log(`写了 ${file}（${L.length} 行）`);
+}
+
+/** 把前 N 章按生产的章节索引导成一个 UTF-8 文本（每章前一行 `@@@ <序号> <章名>`），对照原文核实时用来检索。 */
+async function dump(argv: string[]): Promise<void> {
+  const { chapters, fs } = loadBook(arg(argv, 'book'));
+  const n = Math.min(Number(arg(argv, 'chapters')), chapters.length);
+  const parts: string[] = [];
+  for (let i = 0; i < n; i++) {
+    const bytes = await fs.readRange('mem://book', chapters[i].byteStart, chapters[i].byteEnd);
+    parts.push(`@@@ ${i} ${chapters[i].title}\n${Buffer.from(bytes).toString('utf8')}`);
+  }
+  const file = arg(argv, 'to');
+  writeFileSync(file, parts.join('\n'));
+  console.log(`写了 ${file}（${n} 章）`);
+}
+
+// ── 改法对比实验（不改 src）：用基线已有的章小结，只重跑「抽取 → 合并」 ─────────────────────
+// A：只把抽取的输出上限从 1600 提到 8000（别的一字不动）。
+// B：A + 在抽取提示词后面加「人物 / 别名 / 关系」的约束 + 抽取结果进合并前做一遍机械清洗。
+//    提示词和清洗都在 chat 包装里做（改请求、改写模型返回的 JSON），ensureCodex / mergeCodex 仍是生产代码。
+
+export const REL_KINDS = ['亲属', '夫妻', '恋人', '师徒', '主仆', '上下级', '同门', '同伴', '朋友', '盟友', '敌对', '竞争', '交易'];
+
+const VARIANT_B_RULES =
+  '\n\n补充要求（优先于上面的说明）：\n' +
+  '1. characters 只收人：有名字的人，或没有名字、但在这批里反复出场、有固定叫法的要紧角色。组织、动物、器物、系统提示这类不是人的东西不进 characters；只露一面的路人不收。\n' +
+  '2. 已知名册里有这个人，name 就照名册里的写法原样写，不要换成全名或别的称呼。\n' +
+  '3. aliases 只收这个人专有的叫法：全名、小名、绰号、封号、化名。不收：辈分和亲属称呼（师兄、老师、哥哥、夫君、三叔）、职位（门主、长老）、代词和泛称（我、主角、少女、老者）、外貌描写（白发少女）、别人的名字。' +
+  '两个人是不是同一个人拿不准时，当成两个人，不要互相写进 aliases。\n' +
+  `4. relations 只记到这批结束时还成立的、持续的关系，不记一次性的举动（交谈、行礼、送东西、切磋一场）。kind 只能从这些词里选一个：${REL_KINDS.join('、')}。` +
+  '每条再带一个 "note"（12 字以内，说清具体是什么，如「父子」「表面师徒，暗中利用」）。' +
+  '方向：师徒是师→徒，亲属是长→幼，主仆是主→仆，上下级是上→下，其余随意。同一对人在这批里关系变了，只写最后的样子。' +
+  '「敌对」只用在原文明写了一方要害另一方、或两方是敌对阵营的时候；比试、口角、一时误会不算。每批 relations 不超过 30 条。\n' +
+  '5. 每个人的 events 不超过 6 条，只记要紧的。';
+
+const GENERIC_ALIAS = /^(我|他|她|你|主角|叙述者|穿越者|少年|少女|男子|女子|青年|老者|老人|小孩|孩子|姑娘|公子|小姐|夫人|老爷|少爷|大人|前辈|道友|小友|兄弟|朋友|同伴|妻子|丈夫|夫君|娘子|父亲|母亲|爹|娘|爸爸|妈妈|儿子|女儿|哥哥|姐姐|弟弟|妹妹|兄长|大哥|二哥|三哥|大姐|小妹|叔父|叔叔|伯父|舅舅|师父|师傅|师尊|老师|徒弟|弟子|师兄|师弟|师姐|师妹|师叔|师伯|师侄|门主|帮主|掌门|长老|堂主|国王|王子|公主|队长|首领|老大|神|主人|仆人|女仆|管家|.)$/;
+
+/** 名册文本 → 「名字或别名 → 名册里的条目名」。 */
+function parseRoster(system: string): Map<string, string> {
+  const owner = new Map<string, string>();
+  for (const line of system.split('\n')) {
+    const m = /^- (.+?)(?:（别名：(.+)）)?$/.exec(line);
+    if (!m) continue;
+    owner.set(m[1], m[1]);
+    for (const a of (m[2] ?? '').split('、')) if (a && !owner.has(a)) owner.set(a, m[1]);
+  }
+  return owner;
+}
+
+/** 抽取结果进合并前的机械清洗：泛称别名、撞到别人名字的别名、不在词表里的关系、自己对自己的关系。 */
+function cleanExtraction(content: string, system: string, stats: Record<string, number>): string {
+  let o: { characters?: Record<string, unknown>[]; relations?: Record<string, unknown>[] };
+  try { o = JSON.parse(content); } catch { return content; }
+  const bump = (k: string) => { stats[k] = (stats[k] ?? 0) + 1; };
+  const owner = parseRoster(system);
+  const batchNames = new Set((o.characters ?? []).map((c) => String(c.name ?? '').trim()));
+  for (const c of o.characters ?? []) {
+    const name = String(c.name ?? '').trim();
+    const self = owner.get(name) ?? name;
+    const kept: string[] = [];
+    for (const a of Array.isArray(c.aliases) ? (c.aliases as unknown[]) : []) {
+      if (typeof a !== 'string') continue;
+      const t = a.trim();
+      if (!t || t === name) continue;
+      if (GENERIC_ALIAS.test(t)) { bump('aliasGeneric'); continue; }
+      const other = owner.get(t);
+      if ((other && other !== self) || batchNames.has(t)) { bump('aliasClash'); continue; }
+      kept.push(t);
+    }
+    c.aliases = kept;
+  }
+  const rels: Record<string, unknown>[] = [];
+  for (const r of o.relations ?? []) {
+    const kind = String(r.kind ?? '').trim();
+    if (!REL_KINDS.includes(kind)) { bump('relBadKind'); continue; }
+    if (String(r.from ?? '').trim() === String(r.to ?? '').trim()) { bump('relSelf'); continue; }
+    const note = typeof r.note === 'string' && r.note.trim() && r.note.trim() !== kind ? `（${r.note.trim()}）` : '';
+    rels.push({ from: r.from, to: r.to, kind: kind + note });
+  }
+  o.relations = rels;
+  return JSON.stringify(o);
+}
+
+async function variant(argv: string[]): Promise<void> {
+  const which = arg(argv, 'variant');
+  const from = arg(argv, 'from');
+  const outDir = arg(argv, 'out');
+  const n = Number(arg(argv, 'chapters'));
+  mkdirSync(outDir, { recursive: true });
+  writeFileSync(path.join(outDir, 'summaries.json'), readFileSync(path.join(from, 'summaries.json')));
+  const { book, chapters, fs } = loadBook(arg(argv, 'book'));
+  const cutoff = Math.min(n, chapters.length) - 1;
+  const config: AiConfig = { ...DEFAULT_AI_CONFIG, apiKey: loadKey(), enabled: true, consentAt: 1 };
+  const usage: Usage[] = [];
+  const fetchImpl = meteredFetch(usage, { current: 'codex' });
+  const repo = diskRepo(outDir);
+  const calls: { kind: string; messages: ChatMessage[]; content: string; finishReason: string | null }[] = [];
+  const stats: Record<string, number> = {};
+  const chat = async (messages: ChatMessage[], sig?: AbortSignal): Promise<ChatResult> => {
+    const msgs = which === 'B'
+      ? messages.map((m, i) => (i === 0 ? { ...m, content: m.content.replace(/\n\n(已知人物名册|暂无已知人物名册)/, `${VARIANT_B_RULES}\n\n$1`) } : m))
+      : messages;
+    if (which === 'B' && !msgs[0].content.includes('补充要求')) throw new Error('提示词没换上');
+    const r = await withRetry(() => chatComplete({ config, messages: msgs, signal: sig, maxTokens: 8000, temperature: 0.2, responseFormat: 'json_object', fetchImpl, timeoutMs: 240_000 }));
+    calls.push({ kind: 'extract', messages: msgs, content: r.content, finishReason: r.finishReason });
+    return which === 'B' && r.finishReason !== 'length' ? { ...r, content: cleanExtraction(r.content, msgs[0].content, stats) } : r;
+  };
+  const noPolish = async (): Promise<ChatResult> => ({ content: '{}', finishReason: 'stop' });
+  const t0 = Date.now();
+  const res = await ensureCodex(
+    { chat, polishChat: noPolish, summarizeChat: async () => { throw new Error('不该补小结'); }, fs, repo },
+    { book, chapters, cutoff, model: config.model, autoOn: false, onProgress: (d, t, phase) => { if (phase === 'extract' && (d === t || d % 5 === 0)) console.log(`  ${phase} ${d}/${t}`); } },
+  );
+  writeJson(path.join(outDir, 'codex.json'), res.codex);
+  writeJson(path.join(outDir, 'codex-calls.json'), calls);
+  const usd = usage.reduce((s, u) => s + u.usd, 0);
+  const truncated = calls.filter((c) => c.finishReason === 'length').length;
+  const wall = Math.round((Date.now() - t0) / 1000);
+  writeJson(path.join(outDir, 'usage.json'), { usd, calls: usage.length, out: usage.reduce((s, u) => s + u.out, 0), truncated, wallSeconds: wall, cleanStats: stats });
+  console.log(`变体 ${which}：人物 ${res.codex.characters.length}｜设定 ${res.codex.terms.length}｜关系 ${res.codex.relations.length}｜调用 ${usage.length}（截断 ${truncated}）｜$${usd.toFixed(4)}｜${wall}s｜清洗 ${JSON.stringify(stats)}`);
+}
+
+// ── C：B + 合并规则原型 ────────────────────────────────────────────────────────
+// 生产 mergeCodex 的认人规则是「名字或任何一个别名撞上就算同一个人，取人物表里第一个撞上的」。
+// 原型在每块结果进 mergeCodex 之前先把它「对好号」：
+//   1. 先按名字精确相等找人；2. 再看这个名字是不是恰好一个人的别名；3. 再看它的别名里有没有恰好一个人的名字；都没有就是新人。
+//      不做「别名对别名」。
+//   2. 别名只留安全的：不是泛称、不是别人的名字、不是别人已有的别名。
+//   3. 关系两头按同样的规则对到人；同一对人、同一种关系只留最新一条。
+// 对好号以后仍交给生产 mergeCodex 去合并（字段去重等不变）。编排（15 章一块、5 块一批、批内共用名册）照 ensureCodex。
+
+function alignResult(codex: Codex, r: CodexBlockResult, stats: Record<string, number>): CodexBlockResult {
+  const bump = (k: string) => { stats[k] = (stats[k] ?? 0) + 1; };
+  const byName = new Map(codex.characters.map((c) => [c.name, c]));
+  const aliasOwners = new Map<string, Set<string>>();
+  for (const c of codex.characters) for (const a of c.aliases) {
+    if (!aliasOwners.has(a.text)) aliasOwners.set(a.text, new Set());
+    aliasOwners.get(a.text)!.add(c.name);
+  }
+  const soleOwner = (t: string): string | null => {
+    const s = aliasOwners.get(t);
+    return s && s.size === 1 ? [...s][0] : null;
+  };
+  const resolve = (name: string, aliases: string[]): string | null => {
+    if (byName.has(name)) return name;
+    const viaAlias = soleOwner(name);
+    if (viaAlias) return viaAlias;
+    const named = [...new Set(aliases.filter((a) => byName.has(a) && !GENERIC_ALIAS.test(a)))];
+    return named.length === 1 ? named[0] : null;
+  };
+  const renamed = new Map<string, string>(); // 这一块里的写法 → 人物表里的名字
+  const chars = (r.partial.characters ?? []).map((c) => {
+    const rawAliases = c.aliases.map((a) => a.text);
+    const target = resolve(c.name, rawAliases);
+    const canonical = target ?? c.name;
+    if (target && target !== c.name) { renamed.set(c.name, target); bump('renamed'); }
+    const candidates = target && target !== c.name ? [...c.aliases, { text: c.name, idx: c.firstChapterIdx }] : c.aliases;
+    const aliases = candidates.filter((a) => {
+      if (a.text === canonical) return false;
+      if (GENERIC_ALIAS.test(a.text)) { bump('aliasGeneric'); return false; }
+      if (byName.has(a.text)) { bump('aliasIsOtherName'); return false; }
+      const owners = aliasOwners.get(a.text);
+      if (owners && !(owners.size === 1 && owners.has(canonical))) { bump('aliasTaken'); return false; }
+      return true;
+    });
+    return { ...c, name: canonical, aliases };
+  });
+  // 同一块里两个人抢同一个别名：都不给。
+  const seen = new Map<string, number>();
+  for (const c of chars) for (const a of c.aliases) seen.set(a.text, (seen.get(a.text) ?? 0) + 1);
+  const blockNames = new Set(chars.map((c) => c.name));
+  for (const c of chars) c.aliases = c.aliases.filter((a) => { const ok = seen.get(a.text) === 1 && !blockNames.has(a.text); if (!ok) bump('aliasClashInBlock'); return ok; });
+  const relations = (r.partial.relations ?? []).map((rel) => {
+    const fix = (n: string) => renamed.get(n) ?? (byName.has(n) || blockNames.has(n) ? n : soleOwner(n) ?? n);
+    return { ...rel, from: fix(rel.from), to: fix(rel.to) };
+  }).filter((rel) => { if (rel.from === rel.to) { bump('relSelf'); return false; } return true; });
+  return { maxIdx: r.maxIdx, partial: { ...r.partial, characters: chars, relations } };
+}
+
+/** 同一对人、同一种关系（括号前的词）只留最新一条；方向按最新那条。 */
+function latestRelations(codex: Codex): Codex {
+  const best = new Map<string, Codex['relations'][number]>();
+  for (const r of codex.relations) {
+    const key = `${[r.from, r.to].sort().join('|')}|${r.kind.split('（')[0]}`;
+    const cur = best.get(key);
+    if (!cur || r.idx >= cur.idx) best.set(key, r);
+  }
+  return { ...codex, relations: [...best.values()].sort((a, b) => a.idx - b.idx) };
+}
+
+async function variantC(argv: string[]): Promise<void> {
+  const from = arg(argv, 'from');
+  const outDir = arg(argv, 'out');
+  const n = Number(arg(argv, 'chapters'));
+  mkdirSync(outDir, { recursive: true });
+  const summaries = (JSON.parse(readFileSync(path.join(from, 'summaries.json'), 'utf8')) as SummaryRecord[]).filter((s) => s.level === 0 && s.idx < n).sort((a, b) => a.idx - b.idx);
+  const config: AiConfig = { ...DEFAULT_AI_CONFIG, apiKey: loadKey(), enabled: true, consentAt: 1 };
+  const usage: Usage[] = [];
+  const fetchImpl = meteredFetch(usage, { current: 'codex' });
+  const calls: { kind: string; messages: ChatMessage[]; content: string; finishReason: string | null }[] = [];
+  const stats: Record<string, number> = {};
+  const chat = async (messages: ChatMessage[], sig?: AbortSignal): Promise<ChatResult> => {
+    const msgs = messages.map((m, i) => (i === 0 ? { ...m, content: m.content.replace(/\n\n(已知人物名册|暂无已知人物名册)/, `${VARIANT_B_RULES}\n\n$1`) } : m));
+    const r = await withRetry(() => chatComplete({ config, messages: msgs, signal: sig, maxTokens: 8000, temperature: 0.2, responseFormat: 'json_object', fetchImpl, timeoutMs: 240_000 }));
+    calls.push({ kind: 'extract', messages: msgs, content: r.content, finishReason: r.finishReason });
+    return r.finishReason !== 'length' ? { ...r, content: cleanExtraction(r.content, msgs[0].content, stats) } : r;
+  };
+  const t0 = Date.now();
+  let codex: Codex = { characters: [], terms: [], relations: [] };
+  const blocks: CodexBlock[] = [];
+  for (let i = 0; i < summaries.length; i += 15) blocks.push({ items: summaries.slice(i, i + 15).map((s) => ({ idx: s.idx, summary: s.summary })) });
+  for (let bi = 0; bi < blocks.length; bi += 5) {
+    const roster = codex.characters.map((c) => ({ name: c.name, aliases: c.aliases.map((a) => a.text) }));
+    const results = await extractCodex({ chat }, { blocks: blocks.slice(bi, bi + 5), roster });
+    for (const r of [...results].sort((a, b) => a.maxIdx - b.maxIdx)) codex = mergeCodex(codex, [alignResult(codex, r, stats)]);
+    console.log(`  extract ${Math.min(bi + 5, blocks.length)}/${blocks.length}`);
+  }
+  codex = latestRelations(codex);
+  writeJson(path.join(outDir, 'codex.json'), codex);
+  writeJson(path.join(outDir, 'codex-calls.json'), calls);
+  const usd = usage.reduce((s, u) => s + u.usd, 0);
+  const truncated = calls.filter((c) => c.finishReason === 'length').length;
+  const wall = Math.round((Date.now() - t0) / 1000);
+  writeJson(path.join(outDir, 'usage.json'), { usd, calls: usage.length, out: usage.reduce((s, u) => s + u.out, 0), truncated, wallSeconds: wall, cleanStats: stats });
+  console.log(`变体 C：人物 ${codex.characters.length}｜设定 ${codex.terms.length}｜关系 ${codex.relations.length}｜调用 ${usage.length}（截断 ${truncated}）｜$${usd.toFixed(4)}｜${wall}s｜清洗 ${JSON.stringify(stats)}`);
+}
+
+export async function main(argv: string[]): Promise<void> {
+  const cmd = argv[0];
+  if (cmd === 'variant' && arg(argv, 'variant') === 'C') return variantC(argv);
+  if (cmd === 'variant') return variant(argv);
+  if (cmd === 'dump') return dump(argv);
+  if (cmd === 'build') return build(argv);
+  if (cmd === 'toc') return toc(argv);
+  if (cmd === 'inspect') return inspect(argv);
+  console.log('用法：run.mjs build|toc|inspect …（见 run.mjs 顶部）');
+}
