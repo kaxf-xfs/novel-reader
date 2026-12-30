@@ -66,7 +66,7 @@
 - `npx tsc --noEmit`：干净。
 - `npx jest src/lib/roleplay --ci`：11 个套件、298 条全过（含原有 4 条 prompt 带账单测、`resume.test.ts`、`progress.test.ts`）。
 - 全量 `npx jest --maxWorkers=3 --ci`：125 个套件过、1 个跳过（原来就跳过）、**5 个挂**，1685 条过、8 条挂（507 秒，机器当时很慢）。挂的都是界面测试的 `waitFor` 等不到，没有一条在 `src/lib/roleplay`：
-  - `ReaderScreen`、`writer-ui`、`story-nav`：5 个一起重跑（`--maxWorkers=2`）就过了。前两个不在任务给的已知 flake 名单里的是 `ReaderScreen`、`story-nav`，记一笔。
+  - `ReaderScreen`、`writer-ui`、`story-nav`：5 个一起重跑（`--maxWorkers=2`）就过了。其中 `ReaderScreen`、`story-nav` 不在任务给的已知 flake 名单里，记一笔。
   - `LibraryScreen`（长按删书）：一起重跑仍挂，单跑过（10/10）。
   - `RoleplayLayers`（「更多」浮层右滑收起，对话模式）：一起重跑挂、第一次单跑还挂同一条，**第二次单跑才过**（11/11）。它测的是浮层收起，不经过算账和存档那几行；但挂了两回才过，比平常的 flake 重，验收时建议再单跑一遍。
 
