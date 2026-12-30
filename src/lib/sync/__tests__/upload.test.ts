@@ -41,6 +41,9 @@ describe('createSyncUploader', () => {
     const sent = h.raw.find((r) => r.url.endsWith(READER_SYNC_PATH))!;
     expect(sent.headers).toMatchObject({ 'content-type': 'application/json', 'x-reader-sync-token': READER_SYNC_TOKEN });
     expect(READER_SYNC_TOKEN).toBe('novel-reader-sync-2026');
+    // 等响应头和总时长都是 120 秒：服务器收完整个请求体才回，快照大了 30 秒传不完
+    expect(sent.connectTimeoutMs).toBeGreaterThanOrEqual(120_000);
+    expect(sent.totalTimeoutMs).toBeGreaterThanOrEqual(120_000);
 
     expect(result).toEqual({ via: 'lan', bytes: utf8Bytes(JSON.stringify(PAYLOAD)), receivedAt: 999 });
   });
@@ -131,6 +134,17 @@ describe('createSyncUploader', () => {
     expect((err as WriterError).kind).toBe('service-down');
     await h.upload(PAYLOAD).catch(() => undefined);
     expect(h.probes()).toHaveLength(2);
+  });
+
+  it('快照超过 25MB：手机上就拦下（413），不发请求', async () => {
+    const h = harness(OK);
+    const big: SyncPayload = { device: 'iphone', at: 1, snapshot: { blob: 'x'.repeat(25 * 1024 * 1024) } };
+    const err = await h.upload(big).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(SyncRejected);
+    expect((err as SyncRejected).status).toBe(413);
+    expect(describeSyncError(err)).toBe('数据太大，电脑没收下');
+    expect(h.posts()).toHaveLength(0);
+    expect(h.probes()).toHaveLength(0);
   });
 });
 

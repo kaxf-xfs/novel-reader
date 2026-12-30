@@ -17,9 +17,13 @@ export const READER_SYNC_PATH = '/api/reader-sync';
 /** 两端共用的固定口令（纯自用，只是防别的程序误打到这个接口）。 */
 export const READER_SYNC_TOKEN = 'novel-reader-sync-2026';
 
-/** 快照可能有几 MB，隧道上传慢，给足时间。 */
-const UPLOAD_CONNECT_TIMEOUT_MS = 30_000;
-const UPLOAD_TOTAL_TIMEOUT_MS = 120_000;
+/**
+ * 快照可能有几 MB，隧道上传慢：等响应头和总时长都给足 120 秒。
+ * （服务器要收完整个请求体才回响应头，所以不能只给 30 秒。）
+ */
+const UPLOAD_TIMEOUT_MS = 120_000;
+/** 和电脑端 /api/reader-sync 的上限一致；超了在手机上就拦下，别白传一大包再吃 413。 */
+export const MAX_SNAPSHOT_BYTES = 25 * 1024 * 1024;
 
 export interface SyncPayload {
   device: string;
@@ -56,18 +60,11 @@ export interface UploaderDeps {
 
 export type SyncUploader = (payload: SyncPayload) => Promise<UploadResult>;
 
+const utf8Encoder = new TextEncoder();
+
 export function utf8Bytes(text: string): number {
-  let n = 0;
-  for (let i = 0; i < text.length; i++) {
-    const c = text.charCodeAt(i);
-    if (c < 0x80) n += 1;
-    else if (c < 0x800) n += 2;
-    else if (c >= 0xd800 && c <= 0xdbff) {
-      n += 4;
-      i += 1;
-    } else n += 3;
-  }
-  return n;
+  // Hermes 的 TextEncoder 是原生的（RN 0.74 起）；手工逐字数是几百毫秒，会卡翻页。
+  return utf8Encoder.encode(text).byteLength;
 }
 
 interface SyncReply {
@@ -102,8 +99,10 @@ export function createSyncUploader(deps: UploaderDeps): SyncUploader {
     config = loaded;
     configKey = key;
 
-    const server = await client.resolve();
     const body = JSON.stringify(payload);
+    const bytes = utf8Bytes(body);
+    if (bytes > MAX_SNAPSHOT_BYTES) throw new SyncRejected(413, '快照超过 25MB');
+    const server = await client.resolve();
     let res;
     try {
       res = await deps.transport({
@@ -115,8 +114,8 @@ export function createSyncUploader(deps: UploaderDeps): SyncUploader {
           'x-reader-sync-token': READER_SYNC_TOKEN,
         },
         body,
-        connectTimeoutMs: UPLOAD_CONNECT_TIMEOUT_MS,
-        totalTimeoutMs: UPLOAD_TOTAL_TIMEOUT_MS,
+        connectTimeoutMs: UPLOAD_TIMEOUT_MS,
+        totalTimeoutMs: UPLOAD_TIMEOUT_MS,
       });
     } catch (e) {
       client.invalidate();
@@ -128,7 +127,7 @@ export function createSyncUploader(deps: UploaderDeps): SyncUploader {
     if (res.status >= 200 && res.status < 300 && json?.ok === true) {
       return {
         via: isPrivateUrl(server.url) ? 'lan' : 'tunnel',
-        bytes: utf8Bytes(body),
+        bytes,
         receivedAt: typeof json.receivedAt === 'number' ? json.receivedAt : null,
       };
     }

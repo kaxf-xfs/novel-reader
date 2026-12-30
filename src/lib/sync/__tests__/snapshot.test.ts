@@ -232,6 +232,19 @@ describe('buildSnapshot', () => {
     expect(snap.errors).toEqual(expect.arrayContaining(['config.ai: disk', 'books[b1].codex: db locked']));
   });
 
+  it('书库读不出来：整份不推（抛错），不会推一份空书库把电脑上的盖掉', async () => {
+    const { sources, repo } = await seeded();
+    const broken: SnapshotSources = {
+      ...sources,
+      repo: Object.assign(Object.create(repo) as InMemoryBookRepository, {
+        listBooks: async () => {
+          throw new Error('db locked');
+        },
+      }),
+    };
+    await expect(buildSnapshot(broken)).rejects.toThrow(/书库没读出来/);
+  });
+
   it('章数记在缓存里，下一次不再把章节目录读一遍', async () => {
     const { sources, repo } = await seeded();
     const spy = jest.spyOn(repo, 'getChapters');

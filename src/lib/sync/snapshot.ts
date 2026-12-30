@@ -228,7 +228,14 @@ export async function buildSnapshot(sources: SnapshotSources, now: number = Date
     roleplayPrefs: prefs,
   };
 
-  const bookRecords = await safe<BookRecord[]>('books', [], () => sources.repo.listBooks());
+  // 书库这一块读不出来就整份不推（抛出去）：books 给空数组会把电脑上最新那份盖成空的。
+  // 别的块读失败只是少一块，照常推。
+  let bookRecords: BookRecord[];
+  try {
+    bookRecords = await sources.repo.listBooks();
+  } catch (e) {
+    throw new Error(`书库没读出来：${e instanceof Error ? e.message : String(e)}`);
+  }
   const allSessions = await safe<ReadingSession[]>('stats', [], () => sources.repo.listSessions());
   const sessionsByBook = new Map<string, ReadingSession[]>();
   for (const s of allSessions) {
