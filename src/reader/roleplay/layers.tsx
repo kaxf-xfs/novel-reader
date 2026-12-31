@@ -100,6 +100,11 @@ let seq = 0;
 /**
  * 把 children 交给最近的 OverlayHost 去画（盖满整个弹层）；外面没有 OverlayHost 就原地画。
  * 只在自己重新渲染时把最新的内容交过去：OverlayHost 自己的更新不会让页面重渲染，不会来回打转。
+ *
+ * 注意内容是晚一拍才到的（提交后的 layout effect 里才交过去）。所以 children 里**不要放
+ * 状态在外面的受控输入框**（value 由 InOverlay 外面的 state 给）：输入框会先拿着旧 value 重渲染一次，
+ * RN 把旧文字写回原生，iOS 中文拼音组字被打断。输入框的状态放进 children 自己的组件里，
+ * 或者用不受控的（StoryCards.tsx 的 StepForm）。见 docs/reports/2026-12-31-roleplay-input-ime.md。
  */
 export function InOverlay({ children }: { children: ReactNode }) {
   const set = useContext(OverlayCtx);

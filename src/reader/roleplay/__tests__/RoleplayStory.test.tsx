@@ -108,7 +108,8 @@ describe('番外', () => {
     await startStory(u);
     fireEvent.press(await u.findByTestId('rp-card-edit-0'));
     const input = await u.findByTestId('rp-step-input');
-    await waitFor(() => expect(u.getByTestId('rp-step-input').props.value).toBe('石九拨旺火堆。火快灭了'));
+    // 输入框不受控（打字时 JS 不回写，见 StepSheetInput.test.tsx）：预填走 defaultValue
+    await waitFor(() => expect(u.getByTestId('rp-step-input').props.defaultValue).toBe('石九拨旺火堆。火快灭了'));
     fireEvent.changeText(input, '石九拨旺火堆，把刀递给石九');
     fireEvent.press(u.getByTestId('rp-step-submit'));
     await waitFor(() => expect(writes(u)).toHaveLength(2));

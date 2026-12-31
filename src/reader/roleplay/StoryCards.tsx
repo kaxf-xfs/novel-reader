@@ -117,26 +117,69 @@ export function StepSheet({ draft, onClose, onSubmit }: StepSheetProps) {
   const p = usePalette();
   // 收起动画期间还要显示内容：记住关掉前的那一份
   const last = useRef<StepDraft>({ kind: 'own' });
+  // 每打开一次（或换了一份草稿）输入框重来一个：初值只在这时候给，上次敲的字不留
+  const opened = useRef(0);
+  const prev = useRef<StepDraft | null>(null);
+  if (draft && draft !== prev.current) opened.current += 1;
+  prev.current = draft;
   if (draft) last.current = draft;
   const shown = last.current;
-  const [text, setText] = useState('');
-  useEffect(() => {
-    if (!draft) return;
-    setText(draft.kind === 'edit' ? cardToStep(draft.card) : draft.kind === 'own' ? draft.text ?? '' : '');
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draft]);
 
-  const copy = COPY[shown.kind];
-  const canSubmit = text.trim().length > 0;
   return (
     // 画在入戏弹层最外面（盖住导航栏），不另开原生 Modal：见 layers.tsx
     <InOverlay>
-    <Sheet visible={draft !== null} onClose={onClose} title={copy.title} inline testID="rp-step-sheet">
-      <Text style={[styles.lead, { color: p.muted }]}>{copy.lead}</Text>
-      <Field value={text} onChangeText={setText} multiline minLines={4} autoFocus placeholder={copy.placeholder} maxLength={2000} style={styles.field} testID="rp-step-input" />
-      <Button label={copy.submit} icon="pen" onPress={() => canSubmit && onSubmit(shown, text.trim())} disabled={!canSubmit} style={styles.submit} testID="rp-step-submit" />
+    <Sheet visible={draft !== null} onClose={onClose} title={COPY[shown.kind].title} inline testID="rp-step-sheet">
+      <Text style={[styles.lead, { color: p.muted }]}>{COPY[shown.kind].lead}</Text>
+      <StepForm key={opened.current} draft={shown} onSubmit={onSubmit} />
     </Sheet>
     </InOverlay>
+  );
+}
+
+const initialText = (draft: StepDraft): string => (draft.kind === 'edit' ? cardToStep(draft.card) : draft.kind === 'own' ? draft.text ?? '' : '');
+
+/**
+ * 输入框 + 提交。打字期间 JS 不碰输入框里的字：
+ * 输入框不受控（只给一次初值，当前文字记在 ref 里），敲键不引起 StepSheet 重渲染，
+ * 只有「空 ↔ 有字」变了才重画一次按钮。
+ *
+ * 为什么：受控写法（value={text}）隔着 InOverlay 会晚一拍——输入框先拿着旧 value 重渲染，
+ * RN 就把旧文字写回原生，iOS 中文拼音组字被打断（只能打出英文字母）、光标乱跳。
+ * 见 docs/reports/2026-12-31-roleplay-input-ime.md。别改回受控。
+ */
+function StepForm({ draft, onSubmit }: { draft: StepDraft; onSubmit: (draft: StepDraft, text: string) => void }) {
+  const initial = useRef(initialText(draft)).current;
+  const text = useRef(initial);
+  const [empty, setEmpty] = useState(initial.trim().length === 0);
+  const copy = COPY[draft.kind];
+  return (
+    <>
+      <Field
+        defaultValue={initial}
+        onChangeText={(t) => {
+          text.current = t;
+          setEmpty(t.trim().length === 0);
+        }}
+        multiline
+        minLines={4}
+        autoFocus
+        placeholder={copy.placeholder}
+        maxLength={2000}
+        style={styles.field}
+        testID="rp-step-input"
+      />
+      <Button
+        label={copy.submit}
+        icon="pen"
+        onPress={() => {
+          const t = text.current.trim();
+          if (t) onSubmit(draft, t);
+        }}
+        disabled={empty}
+        style={styles.submit}
+        testID="rp-step-submit"
+      />
+    </>
   );
 }
 
