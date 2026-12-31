@@ -22,9 +22,11 @@ const codex: Codex = {
 };
 
 describe('summaryBackground', () => {
-  it('列出主要人物、别名、最新身份，和亲属 / 伴侣关系；别的关系不带', () => {
+  it('列出主要人物、别名、最新一条不带亲属字眼的身份，和亲属 / 伴侣关系；别的关系不带', () => {
     const text = summaryBackground(codex, 100)!;
-    expect(text).toContain('- 艾伦（又叫：艾伦·伯雷亚斯·格雷拉特）：菲利普的长子');
+    // 「菲利普的长子」是亲属说法：身份行不带，亲属只走下面的关系行
+    expect(text).toContain('- 艾伦（又叫：艾伦·伯雷亚斯·格雷拉特）：转生者');
+    expect(text).not.toContain('菲利普的长子');
     expect(text).toContain('- 菲利普 → 艾伦：亲属（父子）');
     expect(text).toContain('- 艾伦 和 希露菲：恋人');
     expect(text).not.toContain('不和');
@@ -77,15 +79,24 @@ describe('summaryBackground', () => {
       expect(text.split('\n').filter((l) => l.includes('菲利普 → 艾伦'))).toEqual(['- 菲利普 → 艾伦：亲属（生父）']);
     });
 
-    it('亲属词不同（父子 / 养父子）还是说法不一，这一对不写；同词但方向相反也不写', () => {
+    it('同一层关系的不同写法（父子 / 养父子 / 名义父子 / 母子）不算打架，写最早那条；同一层但方向相反不写', () => {
       const mixed = summaryBackground(
         base([
           { from: '菲利普', to: '艾伦', kind: '亲属', note: '父子', idx: 39 },
           { from: '菲利普', to: '艾伦', kind: '亲属', note: '养父子', idx: 45 },
+          { from: '菲利普', to: '艾伦', kind: '亲属', note: '名义上的父亲，关系疏远', idx: 60 },
         ]),
         100,
       )!;
-      expect(mixed).not.toMatch(/菲利普 → 艾伦|艾伦 → 菲利普/);
+      expect(mixed.split('\n').filter((l) => /菲利普 → 艾伦|艾伦 → 菲利普/.test(l))).toEqual(['- 菲利普 → 艾伦：亲属（父子）']);
+      const mixedFlipped = summaryBackground(
+        base([
+          { from: '菲利普', to: '艾伦', kind: '亲属', note: '父子', idx: 39 },
+          { from: '艾伦', to: '菲利普', kind: '亲属', note: '养父子', idx: 45 },
+        ]),
+        100,
+      )!;
+      expect(mixedFlipped).not.toMatch(/菲利普 → 艾伦|艾伦 → 菲利普/);
       const flipped = summaryBackground(
         base([
           { from: '菲利普', to: '艾伦', kind: '亲属', note: '生父', idx: 15 },
@@ -131,6 +142,105 @@ describe('summaryBackground', () => {
       expect(text.match(/菲利普 → 艾伦/g)).toHaveLength(1);
       expect(text).toContain('- 菲利普 → 艾伦：亲属（父子）');
       expect(text).toContain('- 艾伦 和 艾莉丝：夫妻');
+    });
+
+    it('不是同一层的（父子 / 兄弟、父子 / 祖孙、父子 / 叔侄、兄弟 / 堂兄弟）仍算打架，这一对不写', () => {
+      for (const other of ['兄弟', '哥哥', '祖孙', '叔侄', '养叔侄']) {
+        const text = summaryBackground(
+          base([
+            { from: '菲利普', to: '艾伦', kind: '亲属', note: '父子', idx: 39 },
+            { from: '菲利普', to: '艾伦', kind: '亲属', note: other, idx: 45 },
+          ]),
+          100,
+        )!;
+        expect(text).not.toMatch(/菲利普 → 艾伦|艾伦 → 菲利普/);
+      }
+      const cousins = summaryBackground(
+        base([
+          { from: '艾伦', to: '艾莉丝', kind: '亲属', note: '兄妹', idx: 29 },
+          { from: '艾伦', to: '艾莉丝', kind: '亲属', note: '堂兄妹', idx: 60 },
+        ]),
+        100,
+      )!;
+      expect(cousins).not.toMatch(/艾伦 → 艾莉丝/);
+    });
+
+    it('认不出是哪一层的说明不计票、也不写；泛泛的「亲戚」只在没有别的说法时写', () => {
+      const text = summaryBackground(
+        base([
+          { from: '菲利普', to: '艾伦', kind: '亲属', note: '称其为儿子', idx: 20 },
+          { from: '菲利普', to: '艾伦', kind: '亲属', note: '父子', idx: 39 },
+          { from: '菲利普', to: '艾伦', kind: '亲属', note: '远房亲戚', idx: 50 },
+          { from: '菲利普', to: '艾莉丝', kind: '亲属', note: '被菲利普一家视为家人', idx: 30 },
+        ]),
+        100,
+      )!;
+      expect(text.split('\n').filter((l) => l.includes('→'))).toEqual([
+        '已知的亲属 / 伴侣关系（「→」是长辈指向晚辈）：',
+        '- 菲利普 → 艾伦：亲属（父子）',
+      ]);
+      const vague = summaryBackground(
+        base([
+          { from: '菲利普', to: '艾伦', kind: '亲属', idx: 20 },
+          { from: '菲利普', to: '艾伦', kind: '亲属', note: '远房亲戚', idx: 50 },
+        ]),
+        100,
+      )!;
+      expect(vague).toContain('- 菲利普 → 艾伦：亲属（远房亲戚）');
+      // 只有一条没带说明的：看不出是哪一层，不写
+      expect(summaryBackground(base([{ from: '菲利普', to: '艾伦', kind: '亲属', idx: 20 }]), 100)).not.toContain('→');
+    });
+
+    it('S1：后来的说明在否定亲属词本身（「父子，实为叔侄」）：哪头对说不准，整对不写', () => {
+      const negated = base([
+        { from: '菲利普', to: '艾伦', kind: '亲属', note: '父子', idx: 39 },
+        { from: '菲利普', to: '艾伦', kind: '亲属', note: '父子，实为叔侄', idx: 60 },
+      ]);
+      expect(summaryBackground(negated, 100)).not.toMatch(/菲利普 → 艾伦/);
+      // 还没读到否定的那一章：照常写
+      expect(summaryBackground(negated, 60)).toContain('- 菲利普 → 艾伦：亲属（父子）');
+      // 后半句只是说处得怎样的不算否定
+      expect(
+        summaryBackground(
+          base([
+            { from: '菲利普', to: '艾伦', kind: '亲属', note: '父子', idx: 39 },
+            { from: '菲利普', to: '艾伦', kind: '亲属', note: '父子，表面不认亲', idx: 60 },
+          ]),
+          100,
+        ),
+      ).toContain('- 菲利普 → 艾伦：亲属（父子）');
+    });
+
+    it('夫妻、恋人不分方向：同一对人同一种关系只写一行', () => {
+      const text = summaryBackground(
+        base([
+          { from: '菲利普', to: '艾莉丝', kind: '夫妻', idx: 30 },
+          { from: '艾莉丝', to: '菲利普', kind: '夫妻', note: '政治联姻', idx: 40 },
+          { from: '菲利普', to: '艾莉丝', kind: '夫妻', note: '感情和睦', idx: 50 },
+          { from: '艾伦', to: '艾莉丝', kind: '恋人', idx: 60 },
+          { from: '艾莉丝', to: '艾伦', kind: '恋人', note: '互相表白', idx: 70 },
+        ]),
+        100,
+      )!;
+      expect(text.split('\n').filter((l) => l.includes(' 和 '))).toEqual(['- 菲利普 和 艾莉丝：夫妻', '- 艾伦 和 艾莉丝：恋人']);
+    });
+
+    it('身份行不带亲属：取最新一条不带亲属字眼的；全都带就只写名字', () => {
+      const codex4: Codex = {
+        characters: [
+          char({ name: '艾伦', identity: [{ text: '转生者', idx: 0 }, { text: '魔法大学学生', idx: 10 }, { text: '保罗之子', idx: 20 }, { text: '艾莉丝的兄长', idx: 30 }] }),
+          char({ name: '希尔达', identity: [{ text: '菲利普的妻子', idx: 1 }, { text: '艾伦的生母', idx: 5 }] }),
+          char({ name: '诺伦', identity: [{ text: '保罗的次女', idx: 1 }, { text: '米里斯教团骑士', idx: 5 }] }),
+        ],
+        terms: [],
+        relations: [],
+      };
+      const lines = summaryBackground(codex4, 100)!.split('\n');
+      expect(lines).toContain('- 艾伦：魔法大学学生');
+      expect(lines).toContain('- 希尔达');
+      expect(lines).toContain('- 诺伦：米里斯教团骑士');
+      // 防剧透照旧：只看已经读到的身份
+      expect(summaryBackground(codex4, 5)!.split('\n')).toContain('- 艾伦：转生者');
     });
 
     it('16 条上限照旧，说法不一的那几对不占名额', () => {

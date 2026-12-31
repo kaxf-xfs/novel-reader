@@ -120,3 +120,27 @@ describe('codexForCutoff', () => {
     expect(out.terms[0].gloss).toEqual([{ text: '早期释义', idx: 2 }]);
   });
 });
+
+describe('codexForCutoff — flippedAt（S2）', () => {
+  const codex: Codex = {
+    characters: [
+      { name: '甲', aliases: [], identity: [], groups: [], firstChapterIdx: 0 },
+      { name: '乙', aliases: [], identity: [], groups: [], firstChapterIdx: 0 },
+    ],
+    terms: [],
+    relations: [{ from: '甲', to: '乙', kind: '亲属', note: '生父', idx: 15, flippedAt: 119 }],
+  };
+
+  it('还没读到写反的那一章：这个字段不带出去（章号本身是没读到的内容）', () => {
+    const out = codexForCutoff(codex, 118).relations;
+    expect(out).toEqual([{ from: '甲', to: '乙', kind: '亲属', note: '生父', idx: 15 }]);
+    expect('flippedAt' in out[0]).toBe(false);
+  });
+
+  it('读到了就带着；原图鉴不被改动', () => {
+    expect(codexForCutoff(codex, 119).relations[0].flippedAt).toBe(119);
+    expect(codexForCutoff(codex, 300).relations[0].flippedAt).toBe(119);
+    codexForCutoff(codex, 20);
+    expect(codex.relations[0].flippedAt).toBe(119);
+  });
+});

@@ -68,6 +68,7 @@ export interface Relation {
    * 只有「亲属」会有：后面的块把这一对的同一个亲属词按相反的方向又写过，这是最早那次的章号
    *（合并时只留了最早这条，方向相反的那条不另存，见 codexMerge 的 pushRelation）。
    * 长幼哪头对说不准——章小结背景读到这个章号之后就不写这一对。只给背景用，界面不显示。
+   * 过了 codexForCutoff 之后：还没读到那一章的，这个字段会被去掉（章号本身就是剧透）。
    */
   flippedAt?: number;
 }
@@ -123,9 +124,15 @@ export function codexForCutoff(codex: Codex, cutoff: number): Codex {
       gloss: latestAtIdx(t.gloss, cutoff),
     }));
 
-  const relations: Relation[] = codex.relations.filter(
-    (r) => r.idx <= cutoff && visibleNames.has(r.from) && visibleNames.has(r.to),
-  );
+  const relations: Relation[] = codex.relations
+    .filter((r) => r.idx <= cutoff && visibleNames.has(r.from) && visibleNames.has(r.to))
+    .map((r) => {
+      // flippedAt 是后面某一章的章号：还没读到那一章就不带出去
+      if (r.flippedAt === undefined || r.flippedAt <= cutoff) return r;
+      const rest = { ...r };
+      delete rest.flippedAt;
+      return rest;
+    });
 
   const missedIdx = (codex.missedIdx ?? []).filter((i) => i <= cutoff);
   return missedIdx.length ? { characters, terms, relations, missedIdx } : { characters, terms, relations };

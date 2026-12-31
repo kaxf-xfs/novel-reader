@@ -64,14 +64,21 @@ export function relationLabel(r: Pick<Relation, 'kind' | 'note'>): string {
   return note && note !== r.kind ? `${r.kind}（${note}）` : r.kind;
 }
 
+/** 连线上放得下的字数。 */
+const SHORT_LABEL_MAX = 4;
+
 /**
- * 放不下长字的地方（关系图连线上）用的短写法：亲属写亲属词（「父子，表面不认亲」「生父」都是「父子」），
- * 其余只写关系词。亲属词归不出来又太长的（「被保罗一家视为家人」）就只写「亲属」。
+ * 放不下长字的地方（关系图连线上）用的短写法：亲属的说明够短就原样写（「生父」「哥哥」「姐姐」——归成
+ * 「父子」「兄弟」「姐妹」会把晚辈一头的性别说错：父亲和女儿、哥哥和妹妹）；太长的写亲属词
+ *（「父子，表面不认亲」→「父子」）；亲属词归不出来又太长的（「被保罗一家视为家人」）就只写「亲属」。
+ * 其余只写关系词。
  */
 export function relationShortLabel(r: Pick<Relation, 'kind' | 'note'>): string {
   if (baseKind(r.kind) === '亲属') {
+    const raw = r.note?.trim() ?? '';
+    if (raw && [...raw].length <= SHORT_LABEL_MAX) return raw;
     const term = kinTerm(r.note);
-    if (term && [...term].length <= 4) return term;
+    if (term && [...term].length <= SHORT_LABEL_MAX) return term;
   }
   return baseKind(r.kind) || r.kind;
 }
@@ -247,19 +254,23 @@ export interface NeighborRelation {
 /** 焦点人物的全部直接邻居（按邻居聚合），只含 characters 里存在的人物。顺序 = 首次出现顺序。 */
 export function neighborRelations(focalName: string, characters: Character[], relations: Relation[]): NeighborRelation[] {
   const known = new Set(characters.map((c) => c.name));
-  const byName = new Map<string, { kinds: string[]; shortKinds: string[]; keys: Set<string> }>();
+  const byName = new Map<string, { kinds: string[]; shortKinds: string[]; keys: Set<string>; shortKeys: Set<string> }>();
   for (const r of relations) {
     if (r.from !== focalName && r.to !== focalName) continue;
     const other = r.from === focalName ? r.to : r.from;
     if (other === focalName || !known.has(other)) continue;
-    const entry = byName.get(other) ?? { kinds: [], shortKinds: [], keys: new Set<string>() };
+    const entry = byName.get(other) ?? { kinds: [], shortKinds: [], keys: new Set<string>(), shortKeys: new Set<string>() };
     const key = relationDisplayKey(r);
     if (!entry.keys.has(key)) {
       entry.keys.add(key);
       entry.kinds.push(relationLabel(r));
     }
+    // 短写法显示的是原称谓，去重还是按亲属词：同一对人的「生父」「父子」只出最早那条
     const short = relationShortLabel(r);
-    if (!entry.shortKinds.includes(short)) entry.shortKinds.push(short);
+    const term = kinTermOf(r);
+    const shortKey = term ? `亲属|${term}` : short;
+    if (!entry.shortKeys.has(shortKey) && !entry.shortKinds.includes(short)) entry.shortKinds.push(short);
+    entry.shortKeys.add(shortKey);
     byName.set(other, entry);
   }
   return [...byName.entries()].map(([name, e]) => ({ name, kinds: e.kinds, shortKinds: e.shortKinds }));
