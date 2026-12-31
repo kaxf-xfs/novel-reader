@@ -323,6 +323,34 @@ describe('v3 关系词表接到界面', () => {
     ]);
   });
 
+  it('人物卡：同一对人、同一个亲属词只出一行（最早那条），亲属词不同的各出一行；连线上写亲属词', () => {
+    const characters = [char({ name: '艾伦' }), char({ name: '菲利普' })];
+    const relations: Relation[] = [
+      { from: '菲利普', to: '艾伦', kind: '亲属', note: '生父', idx: 15 },
+      { from: '菲利普', to: '艾伦', kind: '亲属', note: '父子', idx: 39 },
+      { from: '艾伦', to: '菲利普', kind: '亲属', note: '父子，关系疏远', idx: 119 },
+      { from: '艾伦', to: '菲利普', kind: '亲属', note: '养父子', idx: 215 },
+      { from: '艾伦', to: '菲利普', kind: '亲属', note: '菲利普为艾伦生父', idx: 295 },
+      { from: '艾伦', to: '菲利普', kind: '不和', note: '表面不认亲', idx: 90 },
+    ];
+    expect(neighborRelations('艾伦', characters, relations)).toEqual([
+      {
+        name: '菲利普',
+        kinds: ['亲属（生父）', '亲属（养父子）', '亲属（菲利普为艾伦生父）', '不和（表面不认亲）'],
+        shortKinds: ['父子', '养父子', '亲属', '不和'],
+      },
+    ]);
+    // 关系页的标签同样按亲属词并
+    const roster = buildGroupedRoster(characters, relations);
+    const chips = roster.flatMap((s) => s.nodes).find((n) => n.name === '艾伦')!.chips;
+    expect(chips).toEqual([
+      { otherName: '菲利普', kind: '亲属（生父）' },
+      { otherName: '菲利普', kind: '亲属（养父子）' },
+      { otherName: '菲利普', kind: '亲属（菲利普为艾伦生父）' },
+      { otherName: '菲利普', kind: '不和（表面不认亲）' },
+    ]);
+  });
+
   it('人物卡：列表用带说明的写法，关系图连线用短写法', () => {
     const characters = [char({ name: 'A' }), char({ name: 'B' })];
     const relations: Relation[] = [

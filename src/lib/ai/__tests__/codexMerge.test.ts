@@ -1,4 +1,4 @@
-import { EMPTY_CODEX, type Character, type Term } from '../codex';
+import { EMPTY_CODEX, type Character, type Codex, type Term } from '../codex';
 import type { CodexBlockResult } from '../codexExtract';
 import { mergeCodex } from '../codexMerge';
 
@@ -285,6 +285,74 @@ describe('mergeCodex — 认人规则（审计翻车实例）', () => {
       expect(names(merged)).toEqual(['保罗', '伊佐露缇·克鲁埃尔']);
       expect(who(merged, '保罗').identity).toEqual(al(9, '剑士'));
       expect(who(merged, '伊佐露缇·克鲁埃尔').identity).toEqual(al(15, '水神流剑士'));
+    });
+
+    it('同一对人、同一个亲属词只留最早那条（说明换了写法、方向写反都不算新的）；亲属词不同的照旧各留一条', () => {
+      const rel = (maxIdx: number, relations: { from: string; to: string; kind: string; note?: string }[]): CodexBlockResult => ({
+        maxIdx,
+        partial: { characters: [], terms: [], relations: relations.map((r) => ({ ...r, idx: maxIdx })) },
+      });
+      const merged = mergeCodex(EMPTY_CODEX, [
+        block(10, [char({ name: '菲利普' }), char({ name: '艾伦' }), char({ name: '詹姆士' })]),
+        rel(15, [{ from: '菲利普', to: '艾伦', kind: '亲属', note: '生父' }, { from: '詹姆士', to: '艾伦', kind: '亲属', note: '养父' }]),
+        rel(39, [{ from: '菲利普', to: '艾伦', kind: '亲属', note: '父子' }, { from: '詹姆士', to: '艾伦', kind: '亲属', note: '养父子' }]),
+        rel(87, [{ from: '菲利普', to: '艾伦', kind: '亲属', note: '父子，表面不认亲' }]),
+        rel(119, [{ from: '艾伦', to: '菲利普', kind: '亲属', note: '父子，关系疏远' }]),
+        rel(151, [{ from: '艾伦', to: '菲利普', kind: '亲属', note: '父子' }]),
+        rel(215, [{ from: '艾伦', to: '菲利普', kind: '亲属', note: '养父子' }]),
+        rel(239, [{ from: '詹姆士', to: '艾伦', kind: '亲属', note: '称其为儿子' }]),
+        rel(303, [{ from: '詹姆士', to: '艾伦', kind: '亲属', note: '兄弟' }]),
+      ]);
+      expect(merged.relations).toEqual([
+        // 第 119 块把方向写反了（艾伦 → 菲利普：父子）：不另存一条，在留下的这条上记一笔，背景据此不写这一对
+        { from: '菲利普', to: '艾伦', kind: '亲属', note: '生父', idx: 15, flippedAt: 119 },
+        { from: '詹姆士', to: '艾伦', kind: '亲属', note: '养父', idx: 15 },
+        { from: '艾伦', to: '菲利普', kind: '亲属', note: '养父子', idx: 215 }, // 亲属词不同：留着（B2）
+        { from: '詹姆士', to: '艾伦', kind: '亲属', note: '称其为儿子', idx: 239 }, // 归不了的原样留
+        { from: '詹姆士', to: '艾伦', kind: '亲属', note: '兄弟', idx: 303 },
+      ]);
+    });
+
+    it('旧图鉴里已经存下的重复亲属，接着合并时一并收掉；分几次合并和一次合并结果一样', () => {
+      const rel = (maxIdx: number, relations: { from: string; to: string; kind: string; note?: string }[]): CodexBlockResult => ({
+        maxIdx,
+        partial: { characters: [], terms: [], relations: relations.map((r) => ({ ...r, idx: maxIdx })) },
+      });
+      const old: Codex = {
+        characters: [char({ name: '希尔达' }), char({ name: '艾伦' })],
+        terms: [],
+        relations: [
+          { from: '希尔达', to: '艾伦', kind: '亲属', note: '生母', idx: 15 },
+          { from: '希尔达', to: '艾伦', kind: '亲属', note: '母子', idx: 111 },
+          { from: '希尔达', to: '艾伦', kind: '亲属', note: '母子（尚未相认）', idx: 143 },
+          { from: '希尔达', to: '艾伦', kind: '朋友', idx: 150 },
+          { from: '艾伦', to: '希尔达', kind: '朋友', idx: 160 }, // 别的关系照旧按方向分，不动
+        ],
+      };
+      const next = rel(191, [{ from: '希尔达', to: '艾伦', kind: '亲属', note: '母子，希尔达不相认' }]);
+      const merged = mergeCodex(old, [next]);
+      expect(merged.relations).toEqual([
+        { from: '希尔达', to: '艾伦', kind: '亲属', note: '生母', idx: 15 },
+        { from: '希尔达', to: '艾伦', kind: '朋友', idx: 150 },
+        { from: '艾伦', to: '希尔达', kind: '朋友', idx: 160 },
+      ]);
+      expect(mergeCodex(mergeCodex(old, []), [next])).toEqual(merged);
+      // 方向相反的那条记在留下的那条上；记过之后再存、再合，这一笔不丢
+      const flipped = mergeCodex(merged, [rel(215, [{ from: '艾伦', to: '希尔达', kind: '亲属', note: '母子，刚相认' }])]);
+      expect(flipped.relations[0]).toEqual({ from: '希尔达', to: '艾伦', kind: '亲属', note: '生母', idx: 15, flippedAt: 215 });
+      expect(mergeCodex(flipped, [next]).relations).toEqual(flipped.relations);
+      // 记的是最早那次：后面再写反一次不往后挪
+      const again = mergeCodex(flipped, [rel(300, [{ from: '艾伦', to: '希尔达', kind: '亲属', note: '母子' }])]);
+      expect(again.relations[0].flippedAt).toBe(215);
+      // 旧图鉴里正反各存着一条：收成一条，记下反的那条的章号
+      const bothWays: Codex = {
+        ...old,
+        relations: [old.relations[0], { from: '艾伦', to: '希尔达', kind: '亲属', note: '母子，关系疏远', idx: 119 }],
+      };
+      expect(mergeCodex(bothWays, []).relations).toEqual([
+        { from: '希尔达', to: '艾伦', kind: '亲属', note: '生母', idx: 15, flippedAt: 119 },
+      ]);
+      expect(old.relations).toHaveLength(5); // 不改传进来的图鉴
     });
 
     it('复审 B2：同一对人的「亲属」说明不同，两条都留下，后来对的不会被最早那条顶掉；别的关系照旧只留第一条', () => {

@@ -64,6 +64,12 @@ export interface Relation {
   /** 一句说明（如「父子」「表面师徒，暗中利用」）。旧数据没有。 */
   note?: string;
   idx: number;
+  /**
+   * 只有「亲属」会有：后面的块把这一对的同一个亲属词按相反的方向又写过，这是最早那次的章号
+   *（合并时只留了最早这条，方向相反的那条不另存，见 codexMerge 的 pushRelation）。
+   * 长幼哪头对说不准——章小结背景读到这个章号之后就不写这一对。只给背景用，界面不显示。
+   */
+  flippedAt?: number;
 }
 
 export interface Codex {

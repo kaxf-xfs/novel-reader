@@ -9,6 +9,7 @@
 import type { BookRepository } from '../import/repository';
 import { CODEX_PROMPT_VERSION, codexForCutoff, type Codex } from './codex';
 import { rankCharacters } from './codexRank';
+import { kinTerm } from './kinTerm';
 
 const MAX_PEOPLE = 12;
 const MAX_ALIASES = 3;
@@ -38,7 +39,7 @@ export function summaryBackground(codex: Codex, beforeIdx: number): string | und
 
   const candidates = visible.relations.filter((r) => KIN_KINDS.has(r.kind) && (topNames.has(r.from) || topNames.has(r.to)));
 
-  // 同一对人的「亲属」说法不一（不同说明都留在图鉴里），或者正反两个方向都有（长幼写反了一条）：
+  // 同一对人的「亲属」说法不一（亲属词不同的几条都留在图鉴里），或者正反两个方向都有（长幼写反了一条）：
   // 哪条对说不准，这一对不写进背景——背景是当「已知」喂给后面每一章小结的，宁可不说也别说错。
   const pairKey = (a: string, b: string) => [a, b].sort().join('\u0000');
   const kinPairs = new Map<string, { notes: Set<string>; froms: Set<string> }>();
@@ -47,9 +48,12 @@ export function summaryBackground(codex: Codex, beforeIdx: number): string | und
     const key = pairKey(r.from, r.to);
     let seen = kinPairs.get(key);
     if (!seen) kinPairs.set(key, (seen = { notes: new Set(), froms: new Set() }));
-    const note = r.note?.trim();
-    if (note) seen.notes.add(note);
+    // 比亲属词，不比说明全文：「生父」「父子」「父子，表面不认亲」是同一个说法，不算打架
+    const term = kinTerm(r.note);
+    if (term) seen.notes.add(term);
     seen.froms.add(r.from);
+    // 合并时并掉过一条方向相反的（只算已经读到的：flippedAt 是那条的章号）
+    if (r.flippedAt !== undefined && r.flippedAt <= beforeIdx - 1) seen.froms.add(r.to);
   }
   const written = new Set<string>();
   const kin = candidates
@@ -58,7 +62,7 @@ export function summaryBackground(codex: Codex, beforeIdx: number): string | und
       const key = pairKey(r.from, r.to);
       const seen = kinPairs.get(key)!;
       if (seen.notes.size > 1 || seen.froms.size > 1) return false;
-      // 说法一致的一对只写一行：有说明的那条（另一条是没带说明的同一件事）
+      // 说法一致的一对只写一行：最早那条有说明的（其余是同一件事换了个写法，或者没带说明）
       if (written.has(key) || (seen.notes.size === 1 && !r.note?.trim())) return false;
       written.add(key);
       return true;

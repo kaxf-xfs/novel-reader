@@ -27,6 +27,7 @@
 
 import type { Character, Codex, NamedAtIdx, Relation, Term, TextAtIdx } from './codex';
 import type { CodexBlockResult } from './codexExtract';
+import { kinTerm } from './kinTerm';
 
 function normalize(s: string): string {
   return s.trim().toLowerCase();
@@ -340,13 +341,52 @@ function mergeCharacterInto(base: Character, incoming: Character, aliases: TextA
 }
 
 /**
- * 关系去重键。「亲属」把说明也算进去：父子、兄妹、叔侄现在都叫「亲属」，只按 from / to / kind 去重的话
- * 同一对人只留得住最早那条说明，第一条读错了（父女）后面对的（兄妹）就进不来。不同说明都留下，
+ * 关系去重键。「亲属」把亲属词也算进去：父子、兄妹、叔侄现在都叫「亲属」，只按 from / to / kind 去重的话
+ * 同一对人只留得住最早那条说明，第一条读错了（父女）后面对的（兄妹）就进不来。不同的亲属词都留下，
  * 哪条对由用的地方自己判断（summaryBackground 遇到说法不一的这一对干脆不写）。其它 kind 不变。
+ *
+ * 比的是亲属词（kinTerm），不是说明全文：「生父」「父子」「父子，表面不认亲」是同一件事，只留最早那条
+ * ——按全文比的时候，同一对人每隔几块就多一条（无职：艾伦和菲利普 8 条、亲属类 92 条）。
+ * 留最早那条、不换成后来更详细的说明：后来的说明里可能带着后面才揭示的事，而留下的这条盖的是早的章号。
+ *
+ * 「亲属」的键不分方向：模型常从主角这头写（「艾伦 → 菲利普：父子」），和约定的长 → 幼相反，
+ * 按方向分的话同一件事正反各存一条。方向写反过这件事本身要记住（哪条对说不准，背景不能写这一对），
+ * 记在留下的那条上：flippedAt = 最早一次写反是在哪一章（见 pushRelation）。
  */
 function relationKey(r: Relation): string {
-  const base = `${normalize(r.from)} ${normalize(r.to)} ${normalize(r.kind)}`;
-  return normalize(r.kind) === '亲属' ? `${base} ${normalize(r.note ?? '')}` : base;
+  if (normalize(r.kind) !== '亲属') return `${normalize(r.from)} ${normalize(r.to)} ${normalize(r.kind)}`;
+  const [a, b] = [normalize(r.from), normalize(r.to)].sort();
+  return `${a} ${b} 亲属 ${normalize(kinTerm(r.note))}`;
+}
+
+/**
+ * 往关系表里收一条：键没见过就收；见过就不收（留最早那条）。重复的那条是「亲属」而且方向和留下的相反，
+ * 就在留下的那条上记 flippedAt（那条的章号；记最早的一次）。at 是「键 → 在 out 里的下标」。
+ */
+function pushRelation(out: Relation[], at: Map<string, number>, r: Relation): void {
+  const key = relationKey(r);
+  const i = at.get(key);
+  if (i === undefined) {
+    at.set(key, out.length);
+    out.push(r);
+    return;
+  }
+  if (normalize(r.kind) !== '亲属') return;
+  const kept = out[i];
+  const flipped = normalize(kept.from) !== normalize(r.from);
+  // 被并掉的这条自己也可能带着记号（旧图鉴里正反各存了一条、各自又并过别的）
+  const candidates = [kept.flippedAt, r.flippedAt, flipped ? r.idx : undefined].filter((x): x is number => x !== undefined);
+  if (!candidates.length) return;
+  const flippedAt = Math.min(...candidates);
+  if (flippedAt !== kept.flippedAt) out[i] = { ...kept, flippedAt };
+}
+
+/** 按去重键只留最早出现的那条（顺序不变），同时给出「键 → 下标」。 */
+function dedupeRelations(relations: Relation[]): { relations: Relation[]; at: Map<string, number> } {
+  const out: Relation[] = [];
+  const at = new Map<string, number>();
+  for (const r of relations) pushRelation(out, at, r);
+  return { relations: out, at };
 }
 
 /**
@@ -371,13 +411,7 @@ function reattachDanglingRelations(relations: Relation[], chars: Character[], ro
     return { ...r, from, to };
   });
   if (!changed) return relations;
-  const seen = new Set<string>();
-  return mapped.filter((r) => {
-    const key = relationKey(r);
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
+  return dedupeRelations(mapped).relations;
 }
 
 export function mergeCodex(existing: Codex, blockResults: CodexBlockResult[]): Codex {
@@ -385,7 +419,8 @@ export function mergeCodex(existing: Codex, blockResults: CodexBlockResult[]): C
 
   const characters: Character[] = existing.characters.map((c) => ({ ...c }));
   const terms: Term[] = existing.terms.map((t) => ({ ...t }));
-  let relations: Relation[] = [...existing.relations];
+  // 已有图鉴先按现行的键去一遍重：改规则之前存下的图鉴里，同一对人的同一个亲属词有好几条。
+  let relations: Relation[] = dedupeRelations(existing.relations).relations;
 
   for (const { partial } of sorted) {
     const incomingChars = (partial.characters ?? []).filter((c) => normalize(c.name) !== '');
@@ -469,7 +504,8 @@ export function mergeCodex(existing: Codex, blockResults: CodexBlockResult[]): C
     // 先把以前对不上人的端点重新认一遍（人物表这一块刚变过），再收这一块的关系
     relations = reattachDanglingRelations(relations, characters, roster);
 
-    const seen = new Set(relations.map(relationKey));
+    const deduped = dedupeRelations(relations);
+    relations = deduped.relations;
     const resolve = (endpoint: string): string => {
       const key = normalize(endpoint);
       const viaBlock = renamed.get(key);
@@ -488,11 +524,7 @@ export function mergeCodex(existing: Codex, blockResults: CodexBlockResult[]): C
         from = incomingRel.from;
         to = incomingRel.to;
       }
-      const rel: Relation = { ...incomingRel, from, to };
-      const key = relationKey(rel);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      relations.push(rel);
+      pushRelation(relations, deduped.at, { ...incomingRel, from, to });
     }
   }
 

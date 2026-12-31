@@ -65,6 +65,47 @@ describe('summaryBackground', () => {
       expect(summaryBackground(codex2, 50)).toContain('- 艾伦 → 艾莉丝：亲属（父女）');
     });
 
+    it('比的是亲属词不是说明全文：几条都是「父子」（生父、父子，表面不认亲）不算说法不一，写最早那条', () => {
+      const text = summaryBackground(
+        base([
+          { from: '菲利普', to: '艾伦', kind: '亲属', note: '生父', idx: 15 },
+          { from: '菲利普', to: '艾伦', kind: '亲属', note: '父子', idx: 39 },
+          { from: '菲利普', to: '艾伦', kind: '亲属', note: '父子，表面不认亲', idx: 87 },
+        ]),
+        100,
+      )!;
+      expect(text.split('\n').filter((l) => l.includes('菲利普 → 艾伦'))).toEqual(['- 菲利普 → 艾伦：亲属（生父）']);
+    });
+
+    it('亲属词不同（父子 / 养父子）还是说法不一，这一对不写；同词但方向相反也不写', () => {
+      const mixed = summaryBackground(
+        base([
+          { from: '菲利普', to: '艾伦', kind: '亲属', note: '父子', idx: 39 },
+          { from: '菲利普', to: '艾伦', kind: '亲属', note: '养父子', idx: 45 },
+        ]),
+        100,
+      )!;
+      expect(mixed).not.toMatch(/菲利普 → 艾伦|艾伦 → 菲利普/);
+      const flipped = summaryBackground(
+        base([
+          { from: '菲利普', to: '艾伦', kind: '亲属', note: '生父', idx: 15 },
+          { from: '艾伦', to: '菲利普', kind: '亲属', note: '父子，关系疏远', idx: 45 },
+        ]),
+        100,
+      )!;
+      expect(flipped).not.toMatch(/菲利普 → 艾伦|艾伦 → 菲利普/);
+      // 合并时已经把方向相反的那条并掉、只在留下的那条上记了章号（flippedAt）：读到那一章之后一样不写
+      const marked = base([
+        { from: '菲利普', to: '艾伦', kind: '亲属', note: '生父', idx: 25, flippedAt: 45 },
+        { from: '菲利普', to: '艾莉丝', kind: '亲属', note: '父女', idx: 20 },
+      ]);
+      expect(summaryBackground(marked, 100)).not.toMatch(/菲利普 → 艾伦|艾伦 → 菲利普/);
+      expect(summaryBackground(marked, 100)).toContain('- 菲利普 → 艾莉丝：亲属（父女）');
+      expect(summaryBackground(marked, 46)).not.toMatch(/菲利普 → 艾伦/);
+      // 还没读到写反的那一章（第 45 章）：当时只有一种写法，照常写
+      expect(summaryBackground(marked, 45)).toContain('- 菲利普 → 艾伦：亲属（生父）');
+    });
+
     it('同一对人正反两个方向都有（长幼写反了一条）：这一对不写', () => {
       const text = summaryBackground(
         base([
