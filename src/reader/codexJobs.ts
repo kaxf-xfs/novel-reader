@@ -14,6 +14,7 @@
  */
 import { AppState, type NativeEventSubscription } from 'react-native';
 
+import { FallbackTracker } from '../lib/ai/blockedFallback';
 import { AiError } from '../lib/ai/client';
 import { ensureCodex, type CodexPhase, type EnsureCodexDeps, type EnsureCodexResult } from '../lib/ai/ensureCodex';
 import { aiErrorNeedsSettings, aiErrorText } from '../lib/ai/errorText';
@@ -67,6 +68,10 @@ interface Job {
   sawBackground: boolean;
   /** 叫醒正在等的（重试的等待、等回前台）。 */
   wake: (() => void) | null;
+  /** 换 Pro 的记账：一次整理（含出错重试、回前台续跑）共用一个上限。 */
+  tracker: FallbackTracker;
+  /** 重建是什么时候开始的：这之前的占位重做一次；出错重试不改它（刚记的占位不重复做）。 */
+  rebuildStartedAt: number;
   state: CodexJobState;
 }
 
@@ -164,6 +169,8 @@ async function run(job: Job): Promise<void> {
         model: env.model,
         autoOn: env.autoOn,
         forceRebuild: job.rebuildPending,
+        fallbackTracker: job.tracker,
+        rebuildStartedAt: job.rebuildStartedAt,
         signal: ctrl.signal,
         onProgress: (done, total, phase, chapters) => {
           if (ctrl.signal.aborted) return; // 已经被掐掉的尝试，晚到的回调不算数
@@ -240,6 +247,8 @@ export function startCodexJob(env: CodexJobEnv, opts: { cutoff: number; forceReb
     ctrl: null,
     sawBackground: false,
     wake: null,
+    tracker: new FallbackTracker(),
+    rebuildStartedAt: Date.now(),
     state: {
       bookId,
       busy: true,

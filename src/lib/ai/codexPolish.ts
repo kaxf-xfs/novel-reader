@@ -5,7 +5,7 @@
  * identity+origin+events，词条是 def。若某个字段更新了但没进指纹，会造成
  * "该更新简介却没更新"的过期问题（不是泄漏，但是体验倒退）。
  */
-import { AiError, type ChatMessage, type ChatResult } from './client';
+import { AiError, isBlockedEmpty, type ChatMessage, type ChatResult } from './client';
 import type { Character, Codex, TextAtIdx, Term } from './codex';
 import { runPool } from './summarize';
 
@@ -147,7 +147,14 @@ export async function polishCodex(
     // 规则），绝不逐实体各自计算自己碎片的最大 idx——否则 LLM 跨实体信息串扰会
     // 让碎片较少/较早的实体提前泄漏批内其他实体的后期剧情。
     const batchMaxIdx = Math.max(...batch.flatMap((t) => t.fragments.map((f) => f.idx)));
-    const result = await deps.chat(polishMessages(batch), signal);
+    let result: ChatResult;
+    try {
+      result = await deps.chat(polishMessages(batch), signal);
+    } catch (e) {
+      // 这一批被挡（空回复）：跳过，保持脏状态留着下次再润；图鉴本身已经存好，不能因为它每次收尾都报错。
+      if (isBlockedEmpty(e)) return;
+      throw e;
+    }
     throwIfCancelled();
     const parsed = parsePolishJson(result.content);
     if (!parsed) return; // 坏 JSON：这一批全部保持脏状态，下轮重试，不炸

@@ -22,7 +22,7 @@ import {
   scoreChapterSummaries,
   type QueryHistoryTurn,
 } from './retrieval';
-import { ARC_SIZE, ensureSummaries, type SummarizeFn } from './summarize';
+import { ARC_SIZE, ensureSummaries, isPlaceholderSummary, type SummarizeFn, type SummaryFallback } from './summarize';
 
 export type AiMode = 'recap' | 'ask' | 'character';
 
@@ -139,7 +139,7 @@ export async function countMissingSummaries(
  * 一律 upgradeStale=false：旧版本小结照用，绝不在一次提问里重刷全书。
  */
 async function ensureSummariesBounded(
-  deps: { chat: SummarizeFn; fs: FileGateway; repo: BookRepository },
+  deps: { chat: SummarizeFn; fs: FileGateway; repo: BookRepository; fallback?: SummaryFallback },
   p: {
     book: BookRecord;
     chapters: ChapterRecord[];
@@ -166,7 +166,7 @@ async function ensureSummariesBounded(
 
 /** 读者点「整理全部已读章节」：补齐全部小结 + 弧小结。可中断、可续（已完成的章已落库）。 */
 export async function backfillAllSummaries(
-  deps: { chat: SummarizeFn; fs: FileGateway; repo: BookRepository },
+  deps: { chat: SummarizeFn; fs: FileGateway; repo: BookRepository; fallback?: SummaryFallback },
   p: {
     book: BookRecord;
     chapters: ChapterRecord[];
@@ -220,7 +220,7 @@ async function readCurrentChapterSoFar(
 }
 
 export async function buildReadContext(
-  deps: { chat: SummarizeFn; fs: FileGateway; repo: BookRepository },
+  deps: { chat: SummarizeFn; fs: FileGateway; repo: BookRepository; fallback?: SummaryFallback },
   params: BuildContextParams,
 ): Promise<BuiltContext> {
   const { chat, fs, repo } = deps;
@@ -230,13 +230,14 @@ export async function buildReadContext(
   // 保底但有上限，且 upgradeStale=false：旧版本摘要照用、只补真缺，绝不在一次
   // 回顾/人物调用里同步重刷全书（与 buildAskContext 一致的版本容忍迁移）。
   const cov = await ensureSummariesBounded(
-    { chat, fs, repo },
+    { chat, fs, repo, fallback: deps.fallback },
     { book, chapters, cutoff, model, backfill: params.backfill, signal, onProgress },
   );
 
-  const chapterSummaries = await repo.listSummaries(book.id, 0, cutoff);
+  // 占位（没整理出来的章 / 弧）不是内容，不进上下文。
+  const chapterSummaries = (await repo.listSummaries(book.id, 0, cutoff)).filter((s) => !isPlaceholderSummary(s));
   const lastArc = Math.floor((cutoff + 1) / ARC_SIZE) - 1;
-  const arcSummaries = await repo.listSummaries(book.id, 1, lastArc);
+  const arcSummaries = (await repo.listSummaries(book.id, 1, lastArc)).filter((s) => !isPlaceholderSummary(s));
 
   const currentChapterText = await readCurrentChapterSoFar(fs, book, chapters, currentChapterIndex, currentBlockIndex);
 
@@ -272,7 +273,7 @@ export interface BuildAskContextParams extends BuildContextParams {
  * 两条路都只碰 idx ≤ cutoff。
  */
 export async function buildAskContext(
-  deps: { chat: SummarizeFn; fs: FileGateway; repo: BookRepository },
+  deps: { chat: SummarizeFn; fs: FileGateway; repo: BookRepository; fallback?: SummaryFallback },
   params: BuildAskContextParams,
 ): Promise<BuiltContext> {
   const { chat, fs, repo } = deps;
@@ -281,7 +282,7 @@ export async function buildAskContext(
 
   // 1) 小结保底（有上限）：缺口小就补齐，缺口大只补最近一小段——绝不重刷已缓存的旧版本小结。
   const cov = await ensureSummariesBounded(
-    { chat, fs, repo },
+    { chat, fs, repo, fallback: deps.fallback },
     { book, chapters, cutoff, model, backfill: params.backfill, signal, onProgress },
   );
 
@@ -292,9 +293,9 @@ export async function buildAskContext(
 
   // 3) cached summaries, hard-clamped to ≤ cutoff (defense in depth on top of the
   // repo's own uptoIdx contract).
-  const chapterSummaries = (await repo.listSummaries(book.id, 0, cutoff)).filter((s) => s.idx <= cutoff);
+  const chapterSummaries = (await repo.listSummaries(book.id, 0, cutoff)).filter((s) => s.idx <= cutoff && !isPlaceholderSummary(s));
   const lastArc = Math.floor((cutoff + 1) / ARC_SIZE) - 1;
-  const arcSummaries = await repo.listSummaries(book.id, 1, lastArc);
+  const arcSummaries = (await repo.listSummaries(book.id, 1, lastArc)).filter((s) => !isPlaceholderSummary(s));
 
   // 4) rank candidate chapters by keyword hits in their cached summaries, top 10.
   const ranked = scoreChapterSummaries(chapterSummaries, terms).slice(0, 10);

@@ -25,6 +25,8 @@ import { AiSettingsModal } from '../../src/settings/AiSettingsModal';
 import { ReaderSyncProvider } from '../../src/settings/ReaderSyncContext';
 import { INITIAL_SYNC_STATUS, type ReaderSync, type SyncStatus } from '../../src/lib/sync/syncManager';
 import { AiPanel } from '../../src/reader/AiPanel';
+import { CodexModal } from '../../src/reader/CodexModal';
+import type { Codex } from '../../src/lib/ai/codex';
 import type { AiChat } from '../../src/reader/useAiChat';
 import type { ChatTurn } from '../../src/lib/ai/chatThread';
 import { SettingsProvider, useSettings } from '../../src/settings/SettingsContext';
@@ -458,6 +460,32 @@ function AiSyncScene({ variant }: { variant?: string }) {
   );
 }
 
+/** 图鉴顶部状态条的挡章兜底那一行：默认 = 有章没整理出来；pro = 只有换 Pro 做成的；cap = 换 Pro 到了上限；both = 再加上抽取没整理全的。 */
+function CodexBarScene({ variant }: { variant?: string }) {
+  const person = (name: string, identity: string, idx: number) => ({
+    name, aliases: [], identity: [{ text: identity, idx }], origin: [], groups: [], firstChapterIdx: idx,
+    events: [{ text: `${name}在渡口露面`, idx }], bio: [{ text: `${name}，${identity}。在渡口第一次露面，之后一路同行。`, idx }],
+  });
+  const codex: Codex = {
+    characters: [person('沈砚', '青石渡的摆渡人', 0), person('陆听雪', '北山药铺的学徒', 2), person('顾三', '镇上的更夫', 5)],
+    terms: [], relations: [],
+  };
+  const skipped = ['第一百三十八章 夜雨', '第九十七章 旧账'];
+  const note =
+    variant === 'pro' ? { skipped: [], proCount: 14, proUsd: 0.028 }
+      : variant === 'cap' ? { skipped: [...skipped, '第一百四十章', '第一百四十一章'], proCount: 60, proUsd: 0.12, capHit: true }
+        : { skipped, proCount: 14, proUsd: 0.03 };
+  const noop = () => {};
+  return (
+    <CodexModal
+      visible onClose={noop} configured consented onOpenSettings={noop} onConsent={noop}
+      codex={codex} complete versionMismatch={false} currentChapterLabel="第一百四十二章" busy={false} progress={null} error={null}
+      onComplete={noop} onRebuild={noop} onCancel={noop}
+      fallbackNote={note} missedChapters={variant === 'both' ? ['第七十三章 渡口'] : []}
+    />
+  );
+}
+
 function App() {
   const [scene, themeRaw, arg] = location.hash.replace('#', '').split('-');
   const theme = (themeRaw || 'dark') as ThemeId;
@@ -483,6 +511,8 @@ function App() {
       return <Provider theme={theme}><AiSettingsScene variant={arg} /></Provider>;
     case 'aisync':
       return <Provider theme={theme}><AiSyncScene variant={arg} /></Provider>;
+    case 'codexbar':
+      return <Provider theme={theme}><CodexBarScene variant={arg} /></Provider>;
     case 'library':
       return <Provider theme={theme} extra={arg === 'cards' || arg === 'localcards' ? { libraryLayout: 'cards' } : undefined}><LibraryScene local={arg === 'local' || arg === 'localcards'} /></Provider>;
     default:

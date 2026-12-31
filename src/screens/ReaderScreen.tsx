@@ -75,7 +75,9 @@ import { rankCharacters } from '../lib/ai/codexRank';
 import { isRecapDue, buildResumeRecap, generateRecentRecap } from '../lib/ai/recap';
 import { ResumeRecapCard } from '../reader/ResumeRecapCard';
 import { chatComplete, chatStream, type ChatMessage, type ChatResult } from '../lib/ai/client';
-import type { SummarizeFn } from '../lib/ai/summarize';
+import type { SummarizeFn, SummaryFallback } from '../lib/ai/summarize';
+import { fallbackPlan } from '../lib/ai/blockedFallback';
+import { codexFallbackForCutoff } from '../lib/ai/ensureCodex';
 import { CodexModal } from '../reader/CodexModal';
 import { RoleplayModal } from '../reader/roleplay/RoleplayModal';
 import type { RoleplayStore } from '../lib/roleplay/store';
@@ -529,6 +531,25 @@ export function ReaderScreen({ repo, fs, bookId, onBack, chatStore, roleplayStor
     [aiConfig],
   );
 
+  // 内容审核挡章的兜底（2026-12-30）：小结 / 抽取被挡时换 DeepSeek Pro（同一把 key，只换模型，参数不变）。
+  // 不是 DeepSeek、或者本来就设的 Pro：没有 Pro 可换（proConfig 为 null），见 blockedFallback.ts。
+  const blockedPlan = useMemo(() => fallbackPlan(aiConfig), [aiConfig]);
+  const summaryFallback = useMemo<Omit<SummaryFallback, 'tracker'>>(() => {
+    const pro = blockedPlan.proConfig;
+    if (!pro) return { retrySame: blockedPlan.retrySame };
+    return {
+      retrySame: blockedPlan.retrySame,
+      proChat: async (messages, sig) =>
+        (await chatComplete({ config: pro, messages, signal: sig, maxTokens: SUMMARY_MAX_TOKENS, temperature: 0.3 })).content,
+    };
+  }, [blockedPlan]);
+  const codexProChat = useMemo(() => {
+    const pro = blockedPlan.proConfig;
+    if (!pro) return undefined;
+    return async (messages: ChatMessage[], sig?: AbortSignal): Promise<ChatResult> =>
+      chatComplete({ config: pro, messages, signal: sig, maxTokens: CODEX_EXTRACT_MAX_TOKENS, temperature: 0.2, responseFormat: 'json_object' });
+  }, [blockedPlan]);
+
   // 抽取要 finishReason 做截断二分判断，所以不能复用只返回 content 字符串的
   // SummarizeFn；直接透传 chatComplete 的完整 ChatResult。上限见 CODEX_EXTRACT_MAX_TOKENS：1600 时
   // 一块根本写不完 JSON，一半请求被截断重来、整章作废（审计 2026-12-30）。换别家模型要先试一块，
@@ -547,7 +568,7 @@ export function ReaderScreen({ repo, fs, bookId, onBack, chatStore, roleplayStor
     [aiConfig],
   );
   useAutoSummarize(
-    { chat: aiChat, fs, repo },
+    { chat: aiChat, fs, repo, fallback: summaryFallback },
     {
       enabled:
         aiConfig.autoSummarize && aiConfig.enabled && aiConfig.apiKey.length > 0 && aiConfig.consentAt !== null,
@@ -584,11 +605,11 @@ export function ReaderScreen({ repo, fs, bookId, onBack, chatStore, roleplayStor
     (onProgress: (done: number, total: number) => void, signal: AbortSignal) => {
       if (!book || !chapters) return Promise.reject(new Error('book not loaded'));
       return generateRecentRecap(
-        { chat: cachedChat, fs, repo },
+        { chat: cachedChat, fs, repo, fallback: summaryFallback },
         { book, chapters, currentChapterIndex, model: aiConfig.model, onProgress, signal },
       );
     },
-    [cachedChat, book, chapters, fs, repo, currentChapterIndex, aiConfig.model],
+    [cachedChat, summaryFallback, book, chapters, fs, repo, currentChapterIndex, aiConfig.model],
   );
 
   // AI 已启用 + 已填 key（configured）且已同意外发（consented）——所有会往外发书内容的
@@ -613,6 +634,8 @@ export function ReaderScreen({ repo, fs, bookId, onBack, chatStore, roleplayStor
     chat: codexChat,
     polishChat,
     summarizeChat: aiChat,
+    summaryFallback,
+    extractProChat: codexProChat,
   });
 
   // 关了 AI / 撤了同意：正在跑的整理（不管哪本书）都停下，别还拿着开始时的旧配置往外发。
@@ -631,6 +654,18 @@ export function ReaderScreen({ repo, fs, bookId, onBack, chatStore, roleplayStor
     [displayCodex, chapters],
   );
 
+  // 挡章兜底那一行小字：哪几章没整理出来、几章换了 Pro。同样只含读完的章。
+  const codexFallbackNote = useMemo(() => {
+    const info = codexFallbackForCutoff(codexSession.codex, cutoff);
+    if (!info) return undefined;
+    return {
+      skipped: info.skippedIdx.map((i) => chapters?.[i]?.title?.trim() || `第 ${i + 1} 节`),
+      proCount: info.proIdx.length,
+      proUsd: info.proUsd,
+      capHit: !!info.capHit,
+    };
+  }, [codexSession.codex, cutoff, chapters]);
+
   // 「本章出场」：在当前章读到的位置（外加眼前这一屏）里出现过的已知人物。纯本地匹配。
   // 面板/弹窗打开时算一次即可（阅读位置是 ref，不随滚动重渲染）。
   const presentNames = useMemo(() => {
@@ -648,7 +683,7 @@ export function ReaderScreen({ repo, fs, bookId, onBack, chatStore, roleplayStor
   const runChat = useCallback(
     async ({ kind, question, history, onStage, onDelta, signal }: AiChatRunParams): Promise<AiChatRunResult> => {
       if (!book || !chapters) throw new Error('book not loaded');
-      const deps = { chat: aiChat, fs, repo };
+      const deps = { chat: aiChat, fs, repo, fallback: summaryFallback };
       const onProgress = (done: number, total: number) => onStage({ kind: 'summarize', done, total });
       if (kind === 'backfill') {
         await backfillAllSummaries(deps, {
@@ -1206,6 +1241,7 @@ export function ReaderScreen({ repo, fs, bookId, onBack, chatStore, roleplayStor
         complete={codexSession.complete}
         versionMismatch={codexSession.versionMismatch}
         missedChapters={missedChapterTitles}
+        fallbackNote={codexFallbackNote}
         currentChapterLabel={currentTitle}
         busy={codexSession.busy}
         progress={codexSession.progress}

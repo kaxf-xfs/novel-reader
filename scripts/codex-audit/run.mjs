@@ -37,7 +37,8 @@ const tmpDir = path.join(os.tmpdir(), 'codex-audit-bundle');
 mkdirSync(tmpDir, { recursive: true });
 const outfile = path.join(tmpDir, `audit.bundle.${process.pid}.mjs`);
 await build({
-  entryPoints: [path.join(here, 'entry.ts')],
+  // 默认打包 entry.ts；CODEX_AUDIT_ENTRY=blocked.ts 换成挡章兜底的实测（见该文件开头）。
+  entryPoints: [path.join(here, process.env.CODEX_AUDIT_ENTRY ?? 'entry.ts')],
   bundle: true,
   platform: 'node',
   format: 'esm',

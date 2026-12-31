@@ -27,7 +27,7 @@ import { useEffect, useRef } from 'react';
 import type { FileGateway } from '../lib/import/importBook';
 import type { BookRecord, BookRepository, ChapterRecord } from '../lib/import/repository';
 import { AiError } from '../lib/ai/client';
-import { ensureSummaries, type SummarizeFn } from '../lib/ai/summarize';
+import { ensureSummaries, type SummarizeFn, type SummaryFallback } from '../lib/ai/summarize';
 
 const DEBOUNCE_MS = 4000;
 const BACKFILL_WINDOW = 30;
@@ -38,6 +38,8 @@ export interface UseAutoSummarizeDeps {
   chat: SummarizeFn;
   fs: FileGateway;
   repo: BookRepository;
+  /** 小结被挡之后怎么兜底（换 Pro / 原模型重试）。占位记下之后这里不会再重试它。 */
+  fallback?: SummaryFallback;
 }
 
 export interface UseAutoSummarizeParams {
@@ -79,10 +81,10 @@ export function useAutoSummarize(deps: UseAutoSummarizeDeps, params: UseAutoSumm
     lastCutoffRef.current = cutoff;
     const controller = new AbortController();
     abortRef.current = controller;
-    const { chat, fs, repo } = depsRef.current;
+    const { chat, fs, repo, fallback } = depsRef.current;
 
     ensureSummaries(
-      { chat, fs, repo },
+      { chat, fs, repo, fallback },
       {
         book: bk,
         chapters: chs,

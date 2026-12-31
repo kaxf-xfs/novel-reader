@@ -6,7 +6,8 @@
 import type { FileGateway } from '../import/importBook';
 import type { BookRecord, BookRepository, ChapterRecord, SummaryRecord } from '../import/repository';
 import { readChapterText } from '../reader/readChapter';
-import { AiError, type ChatMessage } from './client';
+import { FallbackTracker } from './blockedFallback';
+import { AiError, isBlockedEmpty, type ChatMessage } from './client';
 import { storedSummaryBackground, type SummaryBackgroundFn } from './summaryBackground';
 
 /**
@@ -36,7 +37,22 @@ export function isLongChapter(chapter: Pick<ChapterRecord, 'byteStart' | 'byteEn
   return chapter.byteEnd - chapter.byteStart > LONG_CHAPTER_MIN_BYTES;
 }
 
-/** 这一章的小结该是哪个版本标记（长章 `v3s`，其余 `v3`）。 */
+/**
+ * 占位（2026-12-30，内容审核挡章兜底）：这一章换了模型、去了背景还是没做出来，先记一条占位，整本接着往下做。
+ * 照 `v3s` 的先例用一个专门的版本标记，不改表。规矩：
+ *  - 自动整理不重试占位（不然每翻几页就再花一次钱）；用户点「重建图鉴」才重做（见 retryPlaceholdersBefore）；
+ *  - 抽取、回顾、问书、弧小结都跳过占位（isPlaceholderSummary），不把这句话当成这一章的内容。
+ */
+export const SUMMARY_PLACEHOLDER_VERSION = 'v3x';
+export const SUMMARY_PLACEHOLDER_TEXT = '（本章没有整理出来）';
+/** 长章分段时，个别段没做出来写的那一句（别的段照常留下）。 */
+const SEGMENT_MISSING_TEXT = '（这一段没有整理出来）';
+
+export function isPlaceholderSummary(s: Pick<SummaryRecord, 'promptVersion'>): boolean {
+  return s.promptVersion === SUMMARY_PLACEHOLDER_VERSION;
+}
+
+/** 这一章该有的小结版本标记（长章 `v3s`，其余 `v3`）。 */
 export function summaryVersionFor(chapter: Pick<ChapterRecord, 'byteStart' | 'byteEnd'>): string {
   return isLongChapter(chapter) ? SUMMARY_LONG_PROMPT_VERSION : SUMMARY_PROMPT_VERSION;
 }
@@ -101,13 +117,48 @@ export function splitBodyIntoSegments(body: string, maxChars: number = SEGMENT_M
  * 正文不少于这么多字、小结却只有那一句，就重做一次。
  */
 const EMPTY_RETRY_MIN_BODY = 200;
+/** 不读正文时拿字节数估「正文够长」：200 个汉字约 600 字节（偏松没关系，重做时还会按字数再判一次）。 */
+const EMPTY_RETRY_MIN_BYTES = EMPTY_RETRY_MIN_BODY * 3;
 /** 整条小结就是「（本章没有正文）」这一句（容忍括号、空白的出入）；正常小结里顺带提到这几个字不算。 */
 function saysNoBody(summary: string): boolean {
   const s = summary.trim();
   return s.length <= 20 && s.includes('本章没有正文');
 }
 
+
+/**
+ * 升级前存下的旧占位：正文够长、小结却只有「（本章没有正文）」这一句，版本标记还是普通的 `v3`。
+ * 平时照旧当它是一条正常小结（不算过时）；重建图鉴时当成缺的重做一次。
+ */
+export function isLegacyNoBodySummary(
+  s: Pick<SummaryRecord, 'summary'>,
+  chapter: Pick<ChapterRecord, 'byteStart' | 'byteEnd'>,
+): boolean {
+  return saysNoBody(s.summary) && chapter.byteEnd - chapter.byteStart >= EMPTY_RETRY_MIN_BYTES;
+}
+
 export type SummarizeFn =(messages: ChatMessage[], signal?: AbortSignal) => Promise<string>;
+
+/** 被挡之后怎么兜底（见 blockedFallback.ts 的 fallbackPlan）。不给 = 没有 Pro 可换，原模型重试一次。 */
+export interface SummaryFallback {
+  /** 换 Pro 用的 chat；没有 Pro 可换就不给。 */
+  proChat?: SummarizeFn;
+  /** 没有 proChat 时，原模型先原样重试一次。 */
+  retrySame?: boolean;
+  /** 换 Pro 的记账和上限；不给 = 这一次调用自己记（上限照旧）。 */
+  tracker?: FallbackTracker;
+}
+
+const DEFAULT_FALLBACK: SummaryFallback = { retrySame: true };
+
+export interface ChapterSummaryResult {
+  /** 小结正文；placeholder 时是 SUMMARY_PLACEHOLDER_TEXT。 */
+  summary: string;
+  /** 没做出来，只是占位（存的时候版本标记用 SUMMARY_PLACEHOLDER_VERSION）。 */
+  placeholder: boolean;
+  /** 这一章（或其中一段）是换 Pro 做成的。 */
+  viaPro: boolean;
+}
 
 /** background = 「已知人物」几行（只含这一章之前已经揭示的内容）；没有就不带。 */
 export function chapterSummaryMessages(
@@ -146,37 +197,74 @@ export function chapterSummaryMessages(
 }
 
 /**
- * 做一章的小结。普通章：一次请求（正文明明够长却说没有正文时重做一次）。
- * 长章（`long`）：按段落切开，每段用同一份提示词各做一份，标上「本章第 k / n 段」拼起来，不再合并一遍。
+ * 做一章的小结。普通章一次请求；长章（`long`）按段落切开，每段用同一份提示词各做一份，
+ * 标上「本章第 k / n 段」拼起来，不再合并一遍。
+ *
+ * 被挡的兜底（每段各走一遍）：空回复（isBlockedEmpty），或者正文够长却说「没有正文」→
+ *  - 有 Pro 可换：直接换 Pro（带背景）→ 还不行就去掉背景再用 Pro 一次（不原样重发）；
+ *  - 没有 Pro 可换：原模型重试一次（`retrySame`）→ 去掉背景再试一次；
+ *  - 都不行（或者换 Pro 的次数到了上限）→ 占位，不抛错，调用方接着做下一章。
+ * 「只写了一句」算做出来了，不重试。「正文够长却说没正文」不一定是被审核挡的（上架通知、卷末感言），
+ * 所以这里和界面都只说「没整理出来」。别的错（断网、超时、思考把长度用完）照常抛出。
+ *
  * ensureSummaries 和续读回顾（recap.ts）共用，保证同一章不管谁做，做法和版本标记都一致。
  */
 export async function summarizeChapterBody(
   chat: SummarizeFn,
-  input: { title: string; body: string; background?: string; long: boolean; signal?: AbortSignal },
-): Promise<string> {
+  input: { title: string; body: string; background?: string; long: boolean; signal?: AbortSignal; fallback?: SummaryFallback },
+): Promise<ChapterSummaryResult> {
   const { title, body, background, signal } = input;
+  const fallback = input.fallback ?? DEFAULT_FALLBACK;
+  const takePro = () => (fallback.tracker ? fallback.tracker.take('summary') : true);
   const throwIfCancelled = () => {
     if (signal?.aborted) throw new AiError('cancelled', 'AI 已取消');
   };
-  const one = async (text: string, segment?: { k: number; n: number }): Promise<string> => {
-    const messages = chapterSummaryMessages(title, text, background, segment);
-    let summary = await chat(messages, signal);
-    // 正文明明够长却说没有正文：重做一次；再这么说就收下（不无限重试）。
-    if (text.trim().length >= EMPTY_RETRY_MIN_BODY && saysNoBody(summary)) {
+  let viaPro = false;
+  /** 一段的小结；null = 兜底走完还是没做出来。 */
+  const one = async (text: string, segment?: { k: number; n: number }): Promise<string | null> => {
+    const longEnough = text.trim().length >= EMPTY_RETRY_MIN_BODY;
+    const attempt = async (fn: SummarizeFn, bg: string | undefined): Promise<string | null> => {
       throwIfCancelled();
-      summary = await chat(messages, signal);
+      let summary: string;
+      try {
+        summary = await fn(chapterSummaryMessages(title, text, bg, segment), signal);
+      } catch (e) {
+        if (isBlockedEmpty(e)) return null;
+        throw e;
+      }
+      return longEnough && saysNoBody(summary) ? null : summary;
+    };
+    let summary = await attempt(chat, background);
+    if (summary !== null) return summary;
+    const pro = fallback.proChat;
+    if (pro) {
+      if (!takePro()) return null;
+      summary = await attempt(pro, background);
+      if (summary === null && background) {
+        if (!takePro()) return null;
+        summary = await attempt(pro, undefined);
+      }
+      if (summary !== null) viaPro = true;
+      return summary;
     }
+    if (fallback.retrySame) summary = await attempt(chat, background);
+    if (summary === null && background) summary = await attempt(chat, undefined);
     return summary;
   };
+  const done = (summary: string | null): ChapterSummaryResult =>
+    summary === null ? { summary: SUMMARY_PLACEHOLDER_TEXT, placeholder: true, viaPro: false } : { summary, placeholder: false, viaPro };
   const segments = input.long ? splitBodyIntoSegments(body) : [body];
-  if (segments.length === 1) return one(body);
+  if (segments.length === 1) return done(await one(body));
   const parts: string[] = [];
+  let made = 0;
   for (let k = 0; k < segments.length; k++) {
     throwIfCancelled();
     const summary = await one(segments[k], { k: k + 1, n: segments.length });
-    parts.push(`【本章第 ${k + 1} / ${segments.length} 段】\n${summary.trim()}`);
+    if (summary !== null) made += 1;
+    // 只有个别段没做出来：留下做出来的段，这一段写明没整理出来（整章都没做出来才算占位）。
+    parts.push(`【本章第 ${k + 1} / ${segments.length} 段】\n${(summary ?? SEGMENT_MISSING_TEXT).trim()}`);
   }
-  return parts.join('\n\n');
+  return made === 0 ? done(null) : done(parts.join('\n\n'));
 }
 
 function arcSummaryMessages(summaries: string[]): ChatMessage[] {
@@ -219,12 +307,20 @@ export interface EnsureSummariesParams {
   onSummary?: (record: SummaryRecord) => void;
   /** 要不要顺带并弧小结。默认：从头扫（fromIdx === 0）才并。 */
   arcs?: boolean;
+  /**
+   * 重做占位：这个时间点之前存下的占位（含旧版的「正文够长却只有（本章没有正文）」）当成缺的重做一次。
+   * 只有用户点「重建图鉴」时才给（值 = 那次重建开始的时间；重建中途停下再续跑，这次重建里新记的占位不会再做一遍）。
+   * 不给 = 不重试占位（自动整理、回顾、问书都不给）。
+   */
+  retryPlaceholdersBefore?: number;
 }
 
 interface Deps {
   chat: SummarizeFn;
   fs: FileGateway;
   repo: BookRepository;
+  /** 被挡之后怎么兜底；不给 = 原模型重试一次、去背景、占位。 */
+  fallback?: SummaryFallback;
 }
 
 export async function runPool<T>(items: T[], concurrency: number, worker: (item: T) => Promise<void>): Promise<void> {
@@ -246,12 +342,26 @@ export async function ensureSummaries(deps: Deps, params: EnsureSummariesParams)
 
   // true = 模型或提示词版本不一致都算过时；'prompt' = 只看提示词版本（换模型不重做）；false = 有就行。
   // wantVersion：章小结按这一章该有的标记比（长章 v3s，其余 v3）；弧小结一律 v3。
-  const isStale = (s: SummaryRecord, wantVersion: string = SUMMARY_PROMPT_VERSION): boolean =>
-    upgradeStale === true
+  // 占位：平时不算过时（不自动重试）；只有重建（retryPlaceholdersBefore）或者换了模型（upgradeStale === true）才重做。
+  // 旧版的「正文够长却只有（本章没有正文）」：平时照普通小结判，重建时也重做一次。
+  const retryBefore = params.retryPlaceholdersBefore;
+  const isStale = (s: SummaryRecord, wantVersion: string = SUMMARY_PROMPT_VERSION, chapter?: ChapterRecord): boolean => {
+    const placeholder = isPlaceholderSummary(s);
+    // 长章里个别段没做出来的（整章按正常小结存的）：重建时也重做一次。
+    const hole = s.level === 0 && s.summary.includes(SEGMENT_MISSING_TEXT);
+    if (placeholder || hole || (chapter && isLegacyNoBodySummary(s, chapter))) {
+      if (retryBefore != null && s.createdAt < retryBefore) return true;
+      if (placeholder) return upgradeStale === true && s.model !== model;
+    }
+    return upgradeStale === true
       ? s.model !== model || s.promptVersion !== wantVersion
       : upgradeStale === 'prompt'
         ? s.promptVersion !== wantVersion
         : false;
+  };
+  // 换 Pro 的记账：调用方（ensureCodex）给了就用它的（整次整理共用一个上限），没给就这一次自己记。
+  const fallback: SummaryFallback = { ...(deps.fallback ?? DEFAULT_FALLBACK) };
+  const tracker = (fallback.tracker ??= new FallbackTracker());
 
   const throwIfCancelled = () => {
     if (signal?.aborted) throw new AiError('cancelled', 'AI 已取消');
@@ -276,7 +386,7 @@ export async function ensureSummaries(deps: Deps, params: EnsureSummariesParams)
   const missing: number[] = [];
   for (let i = fromIdx; i <= cutoff && i < chapters.length; i++) {
     const cached = cachedByIdx.get(i) ?? null;
-    const isMissing = cached ? isStale(cached, summaryVersionFor(chapters[i])) : fillMissing;
+    const isMissing = cached ? isStale(cached, summaryVersionFor(chapters[i]), chapters[i]) : fillMissing;
     if (isMissing) missing.push(i);
   }
 
@@ -290,14 +400,18 @@ export async function ensureSummaries(deps: Deps, params: EnsureSummariesParams)
     const nl = text.indexOf('\n');
     const title = nl >= 0 ? text.slice(0, nl) : text;
     const body = nl >= 0 ? text.slice(nl + 1) : '';
-    const summary = await summarizeChapterBody(chat, {
-      title, body, background: background(i), long: isLongChapter(chapters[i]), signal,
+    const made = await summarizeChapterBody(chat, {
+      title, body, background: background(i), long: isLongChapter(chapters[i]), signal, fallback,
     });
     throwIfCancelled();
+    // model 一律存用户设的那个，Pro 做成的也是：回顾和自动整理拿它比对，存成 Pro 会被当成过时反复重做。
     const record: SummaryRecord = {
-      bookId: book.id, level: 0, idx: i, model, promptVersion: summaryVersionFor(chapters[i]), summary, createdAt: Date.now(),
+      bookId: book.id, level: 0, idx: i, model, summary: made.summary, createdAt: Date.now(),
+      promptVersion: made.placeholder ? SUMMARY_PLACEHOLDER_VERSION : summaryVersionFor(chapters[i]),
     };
     await repo.putSummary(record);
+    if (made.viaPro) tracker.proIdx.add(i);
+    else tracker.proIdx.delete(i);
     params.onSummary?.(record);
     done += 1;
     onProgress?.(done, total);
@@ -330,16 +444,38 @@ export async function ensureSummaries(deps: Deps, params: EnsureSummariesParams)
       // upgradeStale=false（全量按需保底路径）：任何已有弧小结都视为可用、不因
       // model/promptVersion 变化重合并——否则版本 bump 后深读用户首次问书会触发
       // cutoff/ARC_SIZE 次弧重合并（一次性但可观），与「版本容忍迁移」承诺相悖。
-      if (existing ? !isStale(existing) : !fillMissing) continue;
+      // 重建时：这一弧里有章小结比弧小结新（占位刚补做出来），弧也重并一次，不然那几章永远不在弧里。
+      const outdated =
+        !!existing && retryBefore != null &&
+        Array.from({ length: ARC_SIZE }, (_, k) => chapterSummaryByIdx.get(arc * ARC_SIZE + k))
+          .some((s) => !!s && !isPlaceholderSummary(s) && s.createdAt > existing.createdAt);
+      if (!outdated && (existing ? !isStale(existing) : !fillMissing)) continue;
       const parts: string[] = [];
       for (let c = arc * ARC_SIZE; c < (arc + 1) * ARC_SIZE; c++) {
         const s = chapterSummaryByIdx.get(c);
-        if (s) parts.push(s.summary);
+        if (s && !isPlaceholderSummary(s)) parts.push(s.summary); // 占位不是这一章的内容，不并进弧
       }
-      const merged = await chat(arcSummaryMessages(parts), signal);
+      if (parts.length === 0) continue;
+      // 弧小结被挡：换 Pro 一次；还不行（或没有 Pro 可换）就记占位跳过这一弧，后面的润色照常做。
+      const messages = arcSummaryMessages(parts);
+      const tryArc = async (fn: SummarizeFn): Promise<string | null> => {
+        try {
+          return await fn(messages, signal);
+        } catch (e) {
+          if (isBlockedEmpty(e)) return null;
+          throw e;
+        }
+      };
+      let merged = await tryArc(chat);
+      if (merged === null && fallback.proChat && tracker.take('summary')) {
+        throwIfCancelled();
+        merged = await tryArc(fallback.proChat);
+      }
       throwIfCancelled();
       await repo.putSummary({
-        bookId: book.id, level: 1, idx: arc, model, promptVersion: SUMMARY_PROMPT_VERSION, summary: merged, createdAt: Date.now(),
+        bookId: book.id, level: 1, idx: arc, model, createdAt: Date.now(),
+        promptVersion: merged === null ? SUMMARY_PLACEHOLDER_VERSION : SUMMARY_PROMPT_VERSION,
+        summary: merged ?? SUMMARY_PLACEHOLDER_TEXT,
       });
     }
   }
