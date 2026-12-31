@@ -374,3 +374,94 @@ describe('extractCodex — 截断 / 坏 JSON 不悄悄丢', () => {
     expect(r.partial.characters?.[0].identity[0].text).toBe('自称"天下第一}]"的人');
   });
 });
+
+describe('extractCodex — 代码判方向（上下级 / 主仆 / 师徒）', () => {
+  const reply = (o: unknown): ChatResult => ({ content: JSON.stringify(o), finishReason: 'stop' });
+
+  it('说明写明 from 在下的对调，记进 directionFixed；写法拿不准的原样', async () => {
+    const chat = jest.fn(async (): Promise<ChatResult> =>
+      reply({
+        characters: [{ name: '叶老' }, { name: '钟灵道' }, { name: '周平' }, { name: '吴安' }, { name: '燕歌' }],
+        relations: [
+          { from: '叶老', to: '钟灵道', kind: '上下级', note: '管事与掌门' },
+          { from: '周平', to: '吴安', kind: '上下级', note: '周平受雇于吴安' },
+          { from: '吴安', to: '燕歌', kind: '师徒', note: '大弟子' },
+          { from: '燕歌', to: '周平', kind: '上下级', note: '麾下' },
+        ],
+      }),
+    );
+    const [r] = await extractCodex({ chat }, { blocks: [block([{ idx: 4, summary: 's' }])], roster: [] });
+    expect(r.partial.relations).toEqual([
+      { from: '钟灵道', to: '叶老', kind: '上下级', note: '管事与掌门', idx: 4 },
+      { from: '吴安', to: '周平', kind: '上下级', note: '周平受雇于吴安', idx: 4 },
+      { from: '吴安', to: '燕歌', kind: '师徒', note: '大弟子', idx: 4 },
+      { from: '周平', to: '燕歌', kind: '上下级', note: '麾下', idx: 4 },
+    ]);
+    expect(r.directionFixed?.map((d) => `${d.from}>${d.to}:${d.rule}`)).toEqual(['钟灵道>叶老:A', '吴安>周平:B', '周平>燕歌:C']);
+  });
+
+  it('名册里的别名也认（说明里写的是别名）', async () => {
+    const chat = jest.fn(async (): Promise<ChatResult> =>
+      reply({ characters: [{ name: '白羽笙' }], relations: [{ from: '白羽笙', to: '帝夕颜', kind: '上下级', note: '女帝最信任的将领' }] }),
+    );
+    const roster: RosterEntry[] = [{ name: '帝夕颜', aliases: ['女帝'] }];
+    const [r] = await extractCodex({ chat }, { blocks: [block([{ idx: 4, summary: 's' }])], roster });
+    expect(r.partial.relations).toEqual([{ from: '帝夕颜', to: '白羽笙', kind: '上下级', note: '女帝最信任的将领', idx: 4 }]);
+  });
+
+  it('同一块里同一对人、同一类关系两个方向都有：只留先写的那条（对调之后再比）', async () => {
+    const chat = jest.fn(async (): Promise<ChatResult> =>
+      reply({
+        characters: [{ name: '魏虎' }, { name: '吕坤平' }, { name: '甲' }, { name: '乙' }],
+        relations: [
+          { from: '魏虎', to: '吕坤平', kind: '上下级', note: '头领与部将' },
+          { from: '吕坤平', to: '魏虎', kind: '上下级', note: '听他调度' },
+          { from: '甲', to: '乙', kind: '上下级', note: '管事与掌门' }, // 对调成 乙 → 甲
+          { from: '乙', to: '甲', kind: '上下级', note: '掌门与管事' }, // 和上面那条重复
+          { from: '甲', to: '乙', kind: '主仆', note: '另一类关系，照留' },
+          { from: '乙', to: '甲', kind: '朋友' },
+          { from: '甲', to: '乙', kind: '朋友' }, // 别的关系不在这条规矩里
+        ],
+      }),
+    );
+    const [r] = await extractCodex({ chat }, { blocks: [block([{ idx: 4, summary: 's' }])], roster: [] });
+    expect(r.partial.relations?.map((x) => `${x.from}>${x.to}:${x.kind}`)).toEqual([
+      '魏虎>吕坤平:上下级', '乙>甲:上下级', '甲>乙:主仆', '乙>甲:朋友', '甲>乙:朋友',
+    ]);
+  });
+
+  it('亲属和负面类不归这条规则管：说明再像也不动、条数不变', async () => {
+    const relations = [
+      { from: '周平', to: '吴安', kind: '敌对', note: '管事与掌门' },
+      { from: '周平', to: '吴安', kind: '不和', note: '麾下' },
+      { from: '周平', to: '吴安', kind: '竞争', note: '周平受雇于吴安' },
+      { from: '周平', to: '吴安', kind: '同门', note: '弟子与掌门' },
+      { from: '吴安', to: '周平', kind: '敌对', note: '掌门与管事' },
+      { from: '周平', to: '吴安', kind: '亲属', note: '父亲', evidence: '周平是吴安的父亲' },
+    ];
+    const chat = jest.fn(async (): Promise<ChatResult> => reply({ characters: [{ name: '周平' }, { name: '吴安' }], relations }));
+    const blocks = [block([{ idx: 4, summary: '- 周平是吴安的父亲。' }])];
+    const [on] = await extractCodex({ chat }, { blocks, roster: [] });
+    const [off] = await extractCodex({ chat }, { blocks, roster: [], direction: { off: true } });
+    expect(on.partial.relations).toEqual(off.partial.relations);
+    expect(on.partial.relations).toHaveLength(6);
+    expect(on.directionFixed).toBeUndefined();
+  });
+
+  it('开关：off 整个不判；第 5 条（nameHint）默认关', async () => {
+    const chat = jest.fn(async (): Promise<ChatResult> =>
+      reply({
+        characters: [{ name: '胖子' }, { name: '王门主' }, { name: '叶老' }, { name: '钟灵道' }],
+        relations: [
+          { from: '胖子', to: '王门主', kind: '上下级', note: '门主与贴身亲信' },
+          { from: '叶老', to: '钟灵道', kind: '上下级', note: '管事与掌门' },
+        ],
+      }),
+    );
+    const blocks = [block([{ idx: 4, summary: 's' }])];
+    const pairs = (r: { partial: { relations?: { from: string; to: string }[] } }) => r.partial.relations?.map((x) => `${x.from}>${x.to}`);
+    expect(pairs((await extractCodex({ chat }, { blocks, roster: [] }))[0])).toEqual(['胖子>王门主', '钟灵道>叶老']);
+    expect(pairs((await extractCodex({ chat }, { blocks, roster: [], direction: { off: true } }))[0])).toEqual(['胖子>王门主', '叶老>钟灵道']);
+    expect(pairs((await extractCodex({ chat }, { blocks, roster: [], direction: { nameHint: true } }))[0])).toEqual(['王门主>胖子', '钟灵道>叶老']);
+  });
+});

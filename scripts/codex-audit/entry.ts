@@ -2,7 +2,7 @@
  * 图鉴离线重跑的主体（由 run.mjs 打包后执行）。直接调 src/lib/ai 的生产代码，
  * 调模型的参数照 ReaderScreen.tsx 里那三个适配器（aiChat / codexChat / polishChat）。
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { AiError, chatComplete, type ChatMessage, type ChatResult } from '../../src/lib/ai/client';
@@ -11,10 +11,12 @@ import { rankCharacters } from '../../src/lib/ai/codexRank';
 import { buildGroupedRoster } from '../../src/lib/ai/codexRelations';
 import type { AiConfig } from '../../src/lib/ai/config';
 import { DEFAULT_AI_CONFIG } from '../../src/lib/ai/config';
-import { extractCodex, type CodexBlock, type CodexBlockResult } from '../../src/lib/ai/codexExtract';
+import { extractCodex, type CodexBlock, type CodexBlockResult, type DirectionFixed, type DirectionOptions } from '../../src/lib/ai/codexExtract';
 import { mergeCodex } from '../../src/lib/ai/codexMerge';
 import { ensureCodex, rosterFrom } from '../../src/lib/ai/ensureCodex';
+import { nameForms } from '../../src/lib/ai/kinEvidence';
 import { kinClass, kinTerm } from '../../src/lib/ai/kinTerm';
+import { DIRECTED_KINDS, rankDirection } from '../../src/lib/ai/rankDirection';
 import { ensureSummaries } from '../../src/lib/ai/summarize';
 import { summaryBackground } from '../../src/lib/ai/summaryBackground';
 import { decodeToUtf8, detectEncoding } from '../../src/lib/encoding';
@@ -151,6 +153,32 @@ function readJson<T>(file: string, fallback: T): T {
 }
 
 /**
+ * 单实例锁：输出目录里放一个 build.pid。里面记的进程还活着就拒绝启动——同一个目录两个 build 一起跑，
+ * 各记各的账、后写的盖掉先写的，钱花两份（第二轮实跑多花的 $0.05 就是这么来的）。返回释放函数。
+ */
+function acquireBuildLock(outDir: string): () => void {
+  const file = path.join(outDir, 'build.pid');
+  if (existsSync(file)) {
+    const pid = Number(readFileSync(file, 'utf8').trim());
+    let alive = false;
+    if (Number.isInteger(pid) && pid > 0 && pid !== process.pid) {
+      // 信号 0 只探测不发信号；EPERM 也说明进程在（只是没权限）
+      try { process.kill(pid, 0); alive = true; } catch (e) { alive = (e as NodeJS.ErrnoException).code === 'EPERM'; }
+    }
+    if (alive) throw new Error(`这个输出目录已经有一个 build 在跑（pid ${pid}，见 ${file}）。日志停住不等于进程死了；确认它真的没了再删掉 build.pid 重来。`);
+  }
+  writeFileSync(file, String(process.pid));
+  return () => {
+    try { if (readFileSync(file, 'utf8').trim() === String(process.pid)) unlinkSync(file); } catch { /* 已经没了 */ }
+  };
+}
+
+/** 一个目录的 usage.json 里记的累计花费（美元）；没有就是 0。 */
+function usdOnDisk(dir: string): number {
+  try { return Number(readJson<{ usd?: number }>(path.join(dir, 'usage.json'), {}).usd) || 0; } catch { return 0; }
+}
+
+/**
  * 照线上「重建图鉴」那条路跑：直接调 ensureCodex（autoOn），由它按批（40 章）先备小结
  *（带前面几批整理出的人物背景）再抽取，最后润色。新目录里没有旧图鉴 → strict，等价于 forceRebuild。
  * 三个适配器的参数照 ReaderScreen.tsx（小结 1600、抽取 16000、润色 2000；超时都是 chatComplete 默认的 60 秒）。
@@ -163,6 +191,15 @@ async function build(argv: string[]): Promise<void> {
   const prewarm = arg(argv, 'prewarm', '0') === '1';
   const sumConcurrency = Number(arg(argv, 'sum-concurrency', '10'));
   mkdirSync(outDir, { recursive: true });
+  const releaseLock = acquireBuildLock(outDir);
+  try {
+    await buildLocked(argv, file, n, outDir, prewarm, sumConcurrency);
+  } finally {
+    releaseLock();
+  }
+}
+
+async function buildLocked(argv: string[], file: string, n: number, outDir: string, prewarm: boolean, sumConcurrency: number): Promise<void> {
   const { book, chapters, fs } = loadBook(file);
   const cutoff = Math.min(n, chapters.length) - 1;
   console.log(`书：${book.title}｜编码 ${book.encoding}｜索引 ${chapters.length} 章｜跑 0..${cutoff}（到「${chapters[cutoff].title}」）`);
@@ -177,7 +214,17 @@ async function build(argv: string[]): Promise<void> {
   const calls: TracedCall[] = readJson<TracedCall[]>(callsFile, []);
   const repo = diskRepo(outDir);
 
+  // 停线：每次请求前把账加一遍——这个目录 usage.json 里的累计（和内存里的取大的，防着别的进程也往里记过）
+  // 加上 --budget-dirs 点名的别的目录（同一轮实验的几本书共用一条停线）。到了 --max-usd 就停，不再发请求。
+  const maxUsd = Number(arg(argv, 'max-usd', '0.3'));
+  const budgetDirs = arg(argv, 'budget-dirs', '').split(',').map((d) => d.trim()).filter((d) => d && path.resolve(d) !== path.resolve(outDir));
+  const spent = () => Math.max(usage.reduce((s, u) => s + u.usd, 0), usdOnDisk(outDir)) + budgetDirs.reduce((s, d) => s + usdOnDisk(d), 0);
+  const checkBudget = () => {
+    const now = spent();
+    if (now >= maxUsd) throw new Error(`花费到停线了（累计 $${now.toFixed(4)} ≥ --max-usd ${maxUsd}${budgetDirs.length ? `，含 ${budgetDirs.length} 个共用停线的目录` : ''}），停`);
+  };
   const metered = (label: string) => {
+    checkBudget();
     const local: Usage[] = [];
     const f = meteredFetch(local, { current: label });
     return { f, take: () => { usage.push(...local); return local[local.length - 1]; } };
@@ -627,8 +674,12 @@ async function variantPilot(argv: string[]): Promise<void> {
   const n = Number(arg(argv, 'chapters'));
   const blockSize = Number(arg(argv, 'block', '8'));
   const batchSize = Number(arg(argv, 'batch', '5'));
+  // --direction on（默认，线上的样子）| off（不做代码判方向，对照用）| name（加可选的第 5 条：身份词出现在 to 的名字里）
+  const dirMode = arg(argv, 'direction', 'on');
+  if (!['on', 'off', 'name'].includes(dirMode)) throw new Error('--direction 只能是 on / off / name');
+  const direction: DirectionOptions = dirMode === 'off' ? { off: true } : dirMode === 'name' ? { nameHint: true } : {};
   mkdirSync(outDir, { recursive: true });
-  writeFileSync(path.join(outDir, 'summaries.json'), readFileSync(path.join(from, 'summaries.json')));
+  if (path.resolve(from) !== path.resolve(outDir)) writeFileSync(path.join(outDir, 'summaries.json'), readFileSync(path.join(from, 'summaries.json')));
   const summaries = (JSON.parse(readFileSync(path.join(from, 'summaries.json'), 'utf8')) as SummaryRecord[])
     .filter((s) => s.level === 0 && s.idx < n).sort((a, b) => a.idx - b.idx);
   const config: AiConfig = { ...DEFAULT_AI_CONFIG, apiKey: loadKey(), enabled: true, consentAt: 1 };
@@ -673,9 +724,11 @@ async function variantPilot(argv: string[]): Promise<void> {
   const rejected: NonNullable<CodexBlockResult['rejected']> = [];
   const identityCut: (NonNullable<CodexBlockResult['identityCut']>[number] & { idx: number })[] = [];
   const missed: number[] = [];
+  const directionFixed: DirectionFixed[] = [];
   for (let bi = 0; bi < blocks.length; bi += batchSize) {
-    const results = await extractCodex({ chat }, { blocks: blocks.slice(bi, bi + batchSize), roster: rosterFrom(codex) });
+    const results = await extractCodex({ chat }, { blocks: blocks.slice(bi, bi + batchSize), roster: rosterFrom(codex), direction });
     for (const r of results) {
+      directionFixed.push(...(r.directionFixed ?? []));
       rejected.push(...(r.rejected ?? []));
       identityCut.push(...(r.identityCut ?? []).map((x) => ({ ...x, idx: r.maxIdx })));
       missed.push(...(r.missedIdx ?? []));
@@ -689,8 +742,9 @@ async function variantPilot(argv: string[]): Promise<void> {
   writeJson(path.join(outDir, 'codex.json'), codex);
   writeJson(path.join(outDir, 'rejected.json'), rejected);
   writeJson(path.join(outDir, 'identity-cut.json'), identityCut);
+  writeJson(path.join(outDir, 'direction-fixed.json'), directionFixed);
   if (replay) {
-    console.log(`pilot 重放（块 ${blockSize}）：人物 ${codex.characters.length}｜设定 ${codex.terms.length}｜关系 ${codex.relations.length}｜没收的关系 ${rejected.length}｜身份删改 ${identityCut.length}｜漏章 ${JSON.stringify(missed)}${replayMissing ? `｜录像里没有的请求 ${replayMissing} 次（当成被挡）` : ''}`);
+    console.log(`pilot 重放（块 ${blockSize}，方向 ${dirMode}：对调 ${directionFixed.length} 条）：人物 ${codex.characters.length}｜设定 ${codex.terms.length}｜关系 ${codex.relations.length}｜没收的关系 ${rejected.length}｜身份删改 ${identityCut.length}｜漏章 ${JSON.stringify(missed)}${replayMissing ? `｜录像里没有的请求 ${replayMissing} 次（当成被挡）` : ''}`);
     return;
   }
   writeJson(path.join(outDir, 'codex-calls.json'), calls);
@@ -769,8 +823,34 @@ function bgF3(argv: string[]): void {
   }
 }
 
+// ── dir-fix：把代码判方向直接用在一份现成的 codex.json 上（没有录像的图鉴，如 v3 基线）────────────────
+// 每条上下级 / 主仆 / 师徒按现行 rankDirection 判一遍（名字写法取图鉴里的名字 + 别名），打印对调了哪些；
+// 再过一遍 mergeCodex 的去重（两向都有的只留最早）。--save 存结果，--name-hint 1 打开可选的第 5 条。零花费。
+
+function dirFix(argv: string[]): void {
+  const codex = JSON.parse(readFileSync(arg(argv, 'codex'), 'utf8')) as Codex;
+  const nameHint = arg(argv, 'name-hint', '0') === '1';
+  const forms = new Map(codex.characters.map((c) => [c.name, nameForms(c.name, c.aliases.map((a) => a.text))]));
+  const formsOf = (name: string) => forms.get(name) ?? nameForms(name, []);
+  const fixed: DirectionFixed[] = [];
+  const relations = codex.relations.map((r) => {
+    if (!DIRECTED_KINDS.has(r.kind)) return r;
+    const rule = rankDirection({ kind: r.kind, note: r.note, fromForms: formsOf(r.from), toForms: formsOf(r.to) }, { nameHint });
+    if (!rule) return r;
+    fixed.push({ from: r.to, to: r.from, kind: r.kind, ...(r.note ? { note: r.note } : {}), rule, idx: r.idx });
+    return { ...r, from: r.to, to: r.from };
+  });
+  const out = mergeCodex({ ...codex, relations }, []);
+  const directed = (c: Codex) => c.relations.filter((r) => DIRECTED_KINDS.has(r.kind)).length;
+  console.log(`上下级 / 主仆 / 师徒 ${directed(codex)} 条 → 对调 ${fixed.length} 条，两向去重后剩 ${directed(out)} 条；别的关系 ${codex.relations.length - directed(codex)} → ${out.relations.length - directed(out)}`);
+  for (const f of fixed) console.log(`- [${f.rule}] ${f.to} → ${f.from} 改成 ${f.from} → ${f.to}：${f.kind}（${f.note ?? ''}）@${f.idx}`);
+  const save = arg(argv, 'save', '');
+  if (save) { writeJson(save, { codex: out, fixed }); console.log(`写了 ${save}`); }
+}
+
 export async function main(argv: string[]): Promise<void> {
   const cmd = argv[0];
+  if (cmd === 'dir-fix') return dirFix(argv);
   if (cmd === 'bg-f3') return bgF3(argv);
   if (cmd === 'replay-merge') return replayMerge(argv);
   if (cmd === 'variant' && arg(argv, 'variant') === 'pilot') return variantPilot(argv);

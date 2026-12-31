@@ -28,6 +28,7 @@
 import type { Character, Codex, NamedAtIdx, Relation, Term, TextAtIdx } from './codex';
 import type { CodexBlockResult } from './codexExtract';
 import { kinTerm } from './kinTerm';
+import { DIRECTED_KINDS } from './rankDirection';
 
 function normalize(s: string): string {
   return s.trim().toLowerCase();
@@ -354,8 +355,11 @@ function mergeCharacterInto(base: Character, incoming: Character, aliases: TextA
  * 记在留下的那条上：flippedAt = 最早一次写反是在哪一章（见 pushRelation）。
  */
 function relationKey(r: Relation): string {
-  if (normalize(r.kind) !== '亲属') return `${normalize(r.from)} ${normalize(r.to)} ${normalize(r.kind)}`;
+  const kind = normalize(r.kind);
   const [a, b] = [normalize(r.from), normalize(r.to)].sort();
+  // 上下级 / 主仆 / 师徒也不分方向：同一对人正反各写一条的只留最早那条（界面的 buildGroupedRoster 本来就这么取）。
+  if (DIRECTED_KINDS.has(kind)) return `${a} ${b} ${kind}`;
+  if (kind !== '亲属') return `${normalize(r.from)} ${normalize(r.to)} ${kind}`;
   return `${a} ${b} 亲属 ${normalize(kinTerm(r.note))}`;
 }
 
