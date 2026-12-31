@@ -100,6 +100,8 @@ export function LibraryScreen({ repo, fs, covers, onOpenBook, onOpenStats }: Lib
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [renamingBook, setRenamingBook] = useState<BookRecord | null>(null);
+  /** 点了「重新生成封面」、电脑还没回话：底部挂一句「正在联系电脑…」，不挡操作。 */
+  const [contactingPc, setContactingPc] = useState(false);
 
   const reload = useCallback(async () => {
     setLoadingList(true);
@@ -125,13 +127,18 @@ export function LibraryScreen({ repo, fs, covers, onOpenBook, onOpenStats }: Lib
                 text: '重新生成封面',
                 onPress: async () => {
                   let outcome: Awaited<ReturnType<LibraryCoverActions['regenerate']>> = 'failed';
+                  setContactingPc(true);
                   try {
                     outcome = await covers.regenerate(book.id);
                   } catch {
                     outcome = 'failed';
+                  } finally {
+                    setContactingPc(false);
                   }
-                  if (outcome === 'ok') Alert.alert('已经让电脑重画了', '大约几分钟，画好会自动换上。');
+                  if (outcome === 'ok') Alert.alert('已经让电脑重画了', '画好会自动换上。');
+                  else if (outcome === 'not-synced') Alert.alert('电脑还没收到这本书', '过一会儿再试。');
                   else if (outcome === 'rate-limited') Alert.alert('刚重画过', '同一本书一小时只能重画一次，晚点再试。');
+                  else if (outcome === 'busy') Alert.alert('电脑那边暂时排不上', '晚点再试。');
                   else Alert.alert('没连上电脑', '电脑上的写作服务没开，或者现在连不到它。');
                 },
               },
@@ -374,6 +381,12 @@ export function LibraryScreen({ repo, fs, covers, onOpenBook, onOpenStats }: Lib
 
       {error !== null && <Text style={styles.error}>{error}</Text>}
       {content()}
+      {contactingPc && (
+        <View style={styles.contacting} pointerEvents="none" testID="cover-contacting">
+          <ActivityIndicator color="#ffffff" size="small" />
+          <Text style={styles.contactingText}>正在联系电脑…</Text>
+        </View>
+      )}
       <RenameBookModal
         visible={renamingBook !== null}
         book={renamingBook}
@@ -458,6 +471,19 @@ const styles = StyleSheet.create({
   importButtonText: { color: '#ffffff', fontSize: 14, fontWeight: '600' },
   error: { color: '#b23b2e', paddingHorizontal: 20, marginBottom: 8, fontSize: 13 },
   loading: { marginTop: 60 },
+  contacting: {
+    position: 'absolute',
+    bottom: 32,
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 20,
+    backgroundColor: 'rgba(28,28,30,0.88)',
+  },
+  contactingText: { color: '#ffffff', fontSize: 14 },
   empty: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingBottom: 100 },
   emptyText: { color: MUTED, fontSize: 18, marginBottom: 8 },
   emptyHint: { color: FAINT, fontSize: 13 },

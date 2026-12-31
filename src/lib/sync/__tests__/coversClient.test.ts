@@ -8,6 +8,7 @@ import {
   COVER_POLL_WINDOW_MS,
   READER_COVERS_PATH,
   READER_COVERS_REGENERATE_PATH,
+  REGENERATE_TIMEOUT_MS,
   createCoverSync,
   createCoversApi,
   parseCoverList,
@@ -105,10 +106,47 @@ describe('createCoversApi', () => {
     expect(sent.headers).toMatchObject({ 'x-reader-sync-token': READER_SYNC_TOKEN, 'content-type': 'application/json' });
   });
 
-  it('重新生成：一小时内第二次是 429；别的失败、连不上都算没成，不抛', async () => {
-    const limited = apiHarness((req) => (req.path === PROBE_PATH ? PROBE_OK : { status: 429, json: { ok: false } }));
-    expect(await limited.api.regenerate('abc')).toBe('rate-limited');
+  it('重新生成：电脑还没收到这本书（404）→ not-synced，不说成没连上', async () => {
+    const h = apiHarness((req) =>
+      req.path === PROBE_PATH ? PROBE_OK : { status: 404, json: { ok: false, error: '电脑上还没有这本书的记录，先同步一次' } },
+    );
+    expect(await h.api.regenerate('abc')).toBe('not-synced');
+  });
 
+  it('重新生成：429 分两种——一小时内第二次是 rate-limited，队列满了 / 认不出原因是 busy', async () => {
+    const reply = (error?: string) =>
+      apiHarness((req) => (req.path === PROBE_PATH ? PROBE_OK : { status: 429, json: { ok: false, ...(error ? { error } : {}) } }));
+
+    expect(await reply('这本书一小时内已经重新生成过一次').api.regenerate('abc')).toBe('rate-limited');
+    expect(await reply('排队的书太多了，晚点再试').api.regenerate('abc')).toBe('busy');
+    expect(await reply().api.regenerate('abc')).toBe('busy');
+
+    const notJson = apiHarness((req) => (req.path === PROBE_PATH ? PROBE_OK : { status: 429, text: 'Too Many Requests' }));
+    expect(await notJson.api.regenerate('abc')).toBe('busy');
+  });
+
+  it('重新生成：电脑一直不回话，最多等 8 秒就当没连上（不用等满探地址的 15 秒）', async () => {
+    jest.useFakeTimers();
+    try {
+      const api = createCoversApi({
+        transport: () => new Promise(() => {}), // 永远不回
+        loadConfig: async () => ({ servers: [LAN], lastGoodId: null }),
+      });
+      let outcome: RegenerateOutcome | null = null;
+      void api.regenerate('abc').then((o) => {
+        outcome = o;
+      });
+
+      await jest.advanceTimersByTimeAsync(REGENERATE_TIMEOUT_MS - 1);
+      expect(outcome).toBeNull();
+      await jest.advanceTimersByTimeAsync(1);
+      expect(outcome).toBe('failed');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('重新生成：别的失败、连不上都算没成，不抛', async () => {
     const broken = apiHarness((req) => (req.path === PROBE_PATH ? PROBE_OK : { status: 500, text: 'oops' }));
     expect(await broken.api.regenerate('abc')).toBe('failed');
 
@@ -305,6 +343,14 @@ describe('createCoverSync', () => {
     await advance(COVER_POLL_INTERVAL_MS);
     expect(h.store.get('abc')).toEqual({ version: 2, uri: 'file:///docs/covers/abc-v2.jpg' });
     expect(h.files.names()).toEqual(['abc-v2.jpg']);
+    expect(h.sync.isPolling()).toBe(false);
+  });
+
+  it.each(['not-synced', 'busy'] as const)('重新生成结果 %s：原样交给界面，不轮询', async (outcome) => {
+    const h = syncHarness({ regenerate: outcome });
+    expect(await h.sync.regenerate('abc')).toBe(outcome);
+    await advance(0);
+    expect(h.state.listCalls).toBe(0);
     expect(h.sync.isPolling()).toBe(false);
   });
 
