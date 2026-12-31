@@ -18,6 +18,85 @@ export const SUMMARY_PROMPT_VERSION = 'v3';
 export const ARC_SIZE = 25;
 
 /**
+ * 长章分段（F9，2026-12-30）：并章的超长章（无职索引 303 约 3.3 万字）一次只有 450 字的份额，
+ * 小结写到一半就停（停在斩首之前）。超过约 1.2 万字的章按段落切开，每段各做一份小结再拼起来。
+ * 只有长章用 `v3s` 这个版本标记：升级后只重做这几章，别的章还是 `v3`，不会全本重做。
+ */
+export const SUMMARY_LONG_PROMPT_VERSION = 'v3s';
+/**
+ * 多长算长章：按章节的字节数判（不用读正文就能判断过不过时）。判长章、存版本标记、判过时都只看这一个数，
+ * 三处不会对不上。实测无职的长章每字约 2.8 字节（汉字 3 字节，换行、空格、数字 1 字节），3.6 万字节约 1.27 万字：
+ * 够切成两段、每段 6000 字以上。无职前 320 章里过线的正好是 216 / 238 / 303 三章（全书 467 章里共 6 章）。
+ */
+export const LONG_CHAPTER_MIN_BYTES = 36_000;
+/** 每段最多这么多字；段数 = ⌈字数 / 8000⌉（至少 2），各段尽量一样长，所以每段大多落在 6000～8000（最短约 5300）。 */
+export const SEGMENT_MAX_CHARS = 8000;
+
+export function isLongChapter(chapter: Pick<ChapterRecord, 'byteStart' | 'byteEnd'>): boolean {
+  return chapter.byteEnd - chapter.byteStart > LONG_CHAPTER_MIN_BYTES;
+}
+
+/** 这一章的小结该是哪个版本标记（长章 `v3s`，其余 `v3`）。 */
+export function summaryVersionFor(chapter: Pick<ChapterRecord, 'byteStart' | 'byteEnd'>): string {
+  return isLongChapter(chapter) ? SUMMARY_LONG_PROMPT_VERSION : SUMMARY_PROMPT_VERSION;
+}
+
+const SENTENCE_END = /[。！？!?…”」』\n]/;
+
+/** 单独一段就超过上限（整章没有换行之类）：退到句末标点切，再不行才硬切。 */
+function splitOversized(unit: string, max: number): string[] {
+  const out: string[] = [];
+  let rest = unit;
+  while (rest.length > max) {
+    let cut = max;
+    for (let i = max; i > max / 2; i--) {
+      if (SENTENCE_END.test(rest[i - 1])) {
+        cut = i;
+        break;
+      }
+    }
+    out.push(rest.slice(0, cut));
+    rest = rest.slice(cut);
+  }
+  if (rest) out.push(rest);
+  return out;
+}
+
+/**
+ * 把长正文按段落（换行）切成几段，不切在句子中间；各段原样拼回去就是原文。
+ * 不超过 maxChars 的正文原样返回一段。
+ */
+export function splitBodyIntoSegments(body: string, maxChars: number = SEGMENT_MAX_CHARS): string[] {
+  if (body.length <= maxChars) return [body];
+  const units: string[] = [];
+  for (const line of body.match(/[^\n]*\n|[^\n]+$/g) ?? []) {
+    if (line.length > maxChars) units.push(...splitOversized(line, maxChars));
+    else units.push(line);
+  }
+  const count = Math.max(2, Math.ceil(body.length / maxChars));
+  const target = body.length / count;
+  const segments: string[] = [];
+  let cur = '';
+  let consumed = 0;
+  for (const u of units) {
+    // 到了这一段该收的位置（离目标更近的那一侧），或者再加就超上限：收段。
+    const boundary = target * (segments.length + 1);
+    const before = consumed;
+    const after = consumed + u.length;
+    const closeHere =
+      cur.length > 0 && (cur.length + u.length > maxChars || (after > boundary && boundary - before <= after - boundary));
+    if (closeHere) {
+      segments.push(cur);
+      cur = '';
+    }
+    cur += u;
+    consumed = after;
+  }
+  if (cur) segments.push(cur);
+  return segments;
+}
+
+/**
  * 空章误判兜底（2026-12-30 验证：无职索引 60 有 5865 字正文，小结却是「（本章没有正文）」，320 章里 1 章）。
  * 正文不少于这么多字、小结却只有那一句，就重做一次。
  */
@@ -31,7 +110,16 @@ function saysNoBody(summary: string): boolean {
 export type SummarizeFn =(messages: ChatMessage[], signal?: AbortSignal) => Promise<string>;
 
 /** background = 「已知人物」几行（只含这一章之前已经揭示的内容）；没有就不带。 */
-export function chapterSummaryMessages(title: string, body: string, background?: string): ChatMessage[] {
+export function chapterSummaryMessages(
+  title: string,
+  body: string,
+  background?: string,
+  /** 长章分段时：这是本章第 k / n 段（k 从 1 起）。 */
+  segment?: { k: number; n: number },
+): ChatMessage[] {
+  const part = segment
+    ? `（本章很长，分成 ${segment.n} 段分别小结。下面是本章第 ${segment.k} / ${segment.n} 段的正文，只小结这一段写到的内容。）\n\n`
+    : '';
   const known = background
     ? `已知人物（从前面章节整理来的，只用来认人、对称呼；和本章正文不一致时以正文为准，本章没写到的不要抄进小结）：\n${background}\n\n`
     : '';
@@ -53,8 +141,42 @@ export function chapterSummaryMessages(title: string, body: string, background?:
         '拿不准某个称呼指的是谁，就照原文的叫法写，不要自己换成某个人名，也不要推断他们是什么亲属。' +
         '正文是空的或只有标题时，只输出「（本章没有正文）」，不要照标题编内容。',
     },
-    { role: 'user', content: `${known}章节标题：${title}\n\n正文：\n${body}` },
+    { role: 'user', content: `${known}章节标题：${title}\n\n${part}正文：\n${body}` },
   ];
+}
+
+/**
+ * 做一章的小结。普通章：一次请求（正文明明够长却说没有正文时重做一次）。
+ * 长章（`long`）：按段落切开，每段用同一份提示词各做一份，标上「本章第 k / n 段」拼起来，不再合并一遍。
+ * ensureSummaries 和续读回顾（recap.ts）共用，保证同一章不管谁做，做法和版本标记都一致。
+ */
+export async function summarizeChapterBody(
+  chat: SummarizeFn,
+  input: { title: string; body: string; background?: string; long: boolean; signal?: AbortSignal },
+): Promise<string> {
+  const { title, body, background, signal } = input;
+  const throwIfCancelled = () => {
+    if (signal?.aborted) throw new AiError('cancelled', 'AI 已取消');
+  };
+  const one = async (text: string, segment?: { k: number; n: number }): Promise<string> => {
+    const messages = chapterSummaryMessages(title, text, background, segment);
+    let summary = await chat(messages, signal);
+    // 正文明明够长却说没有正文：重做一次；再这么说就收下（不无限重试）。
+    if (text.trim().length >= EMPTY_RETRY_MIN_BODY && saysNoBody(summary)) {
+      throwIfCancelled();
+      summary = await chat(messages, signal);
+    }
+    return summary;
+  };
+  const segments = input.long ? splitBodyIntoSegments(body) : [body];
+  if (segments.length === 1) return one(body);
+  const parts: string[] = [];
+  for (let k = 0; k < segments.length; k++) {
+    throwIfCancelled();
+    const summary = await one(segments[k], { k: k + 1, n: segments.length });
+    parts.push(`【本章第 ${k + 1} / ${segments.length} 段】\n${summary.trim()}`);
+  }
+  return parts.join('\n\n');
 }
 
 function arcSummaryMessages(summaries: string[]): ChatMessage[] {
@@ -123,11 +245,12 @@ export async function ensureSummaries(deps: Deps, params: EnsureSummariesParams)
   if (cutoff < 0) return;
 
   // true = 模型或提示词版本不一致都算过时；'prompt' = 只看提示词版本（换模型不重做）；false = 有就行。
-  const isStale = (s: SummaryRecord): boolean =>
+  // wantVersion：章小结按这一章该有的标记比（长章 v3s，其余 v3）；弧小结一律 v3。
+  const isStale = (s: SummaryRecord, wantVersion: string = SUMMARY_PROMPT_VERSION): boolean =>
     upgradeStale === true
-      ? s.model !== model || s.promptVersion !== SUMMARY_PROMPT_VERSION
+      ? s.model !== model || s.promptVersion !== wantVersion
       : upgradeStale === 'prompt'
-        ? s.promptVersion !== SUMMARY_PROMPT_VERSION
+        ? s.promptVersion !== wantVersion
         : false;
 
   const throwIfCancelled = () => {
@@ -153,7 +276,7 @@ export async function ensureSummaries(deps: Deps, params: EnsureSummariesParams)
   const missing: number[] = [];
   for (let i = fromIdx; i <= cutoff && i < chapters.length; i++) {
     const cached = cachedByIdx.get(i) ?? null;
-    const isMissing = cached ? isStale(cached) : fillMissing;
+    const isMissing = cached ? isStale(cached, summaryVersionFor(chapters[i])) : fillMissing;
     if (isMissing) missing.push(i);
   }
 
@@ -167,16 +290,12 @@ export async function ensureSummaries(deps: Deps, params: EnsureSummariesParams)
     const nl = text.indexOf('\n');
     const title = nl >= 0 ? text.slice(0, nl) : text;
     const body = nl >= 0 ? text.slice(nl + 1) : '';
-    const messages = chapterSummaryMessages(title, body, background(i));
-    let summary = await chat(messages, signal);
-    // 正文明明够长却说没有正文：重做一次；再这么说就收下（不无限重试）。
-    if (body.trim().length >= EMPTY_RETRY_MIN_BODY && saysNoBody(summary)) {
-      throwIfCancelled();
-      summary = await chat(messages, signal);
-    }
+    const summary = await summarizeChapterBody(chat, {
+      title, body, background: background(i), long: isLongChapter(chapters[i]), signal,
+    });
     throwIfCancelled();
     const record: SummaryRecord = {
-      bookId: book.id, level: 0, idx: i, model, promptVersion: SUMMARY_PROMPT_VERSION, summary, createdAt: Date.now(),
+      bookId: book.id, level: 0, idx: i, model, promptVersion: summaryVersionFor(chapters[i]), summary, createdAt: Date.now(),
     };
     await repo.putSummary(record);
     params.onSummary?.(record);

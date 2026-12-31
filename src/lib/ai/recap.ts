@@ -2,7 +2,10 @@ import type { FileGateway } from '../import/importBook';
 import type { BookRecord, BookRepository, ChapterRecord } from '../import/repository';
 import { readChapterText } from '../reader/readChapter';
 import { AiError, type ChatMessage } from './client';
-import { SUMMARY_PROMPT_VERSION, chapterSummaryMessages, type SummarizeFn } from './summarize';
+import {
+  isLongChapter, summarizeChapterBody, summaryVersionFor,
+  SUMMARY_LONG_PROMPT_VERSION, SUMMARY_PROMPT_VERSION, type SummarizeFn,
+} from './summarize';
 import { storedSummaryBackground } from './summaryBackground';
 
 const DAY_MS = 86_400_000;
@@ -19,6 +22,11 @@ export function isRecapDue({ lastReadAt, now, gapDays, currentChapterIndex }: Is
   if (lastReadAt == null) return false;
   if (currentChapterIndex <= 0) return false;
   return now - lastReadAt >= gapDays * DAY_MS;
+}
+
+/** 章小结的版本标记是不是现行的（普通章 v3、长章分段 v3s 都算；只用来挑能直接用的小结）。 */
+function isCurrentSummaryVersion(v: string): boolean {
+  return v === SUMMARY_PROMPT_VERSION || v === SUMMARY_LONG_PROMPT_VERSION;
 }
 
 /** Synthesizes a short (2-3 sentence) spoiler-free "previously on" recap prompt from chapter summaries. */
@@ -55,7 +63,7 @@ export async function buildResumeRecap(
   if (cutoff < 0) return { kind: 'needs-generation' };
   const all = await deps.repo.listSummaries(params.bookId, 0, cutoff); // idx ≤ cutoff（防剧透）
   const hits = all.filter(
-    (s) => s.idx >= from && s.idx <= cutoff && s.model === params.model && s.promptVersion === SUMMARY_PROMPT_VERSION,
+    (s) => s.idx >= from && s.idx <= cutoff && s.model === params.model && isCurrentSummaryVersion(s.promptVersion),
   );
   const needed = Math.min(window, cutoff + 1, 3);
   if (hits.length < needed) return { kind: 'needs-generation' };
@@ -87,7 +95,7 @@ export async function generateRecentRecap(
   const missing: number[] = [];
   for (let i = from; i <= cutoff && i < params.chapters.length; i++) {
     const c = await deps.repo.getSummary(params.book.id, 0, i);
-    if (!c || c.model !== params.model || c.promptVersion !== SUMMARY_PROMPT_VERSION) missing.push(i);
+    if (!c || c.model !== params.model || c.promptVersion !== summaryVersionFor(params.chapters[i])) missing.push(i);
   }
   const total = missing.length;
   let done = 0;
@@ -98,14 +106,17 @@ export async function generateRecentRecap(
     const nl = raw.indexOf('\n');
     const title = nl >= 0 ? raw.slice(0, nl) : raw;
     const body = nl >= 0 ? raw.slice(nl + 1) : '';
-    const summary = await deps.chat(chapterSummaryMessages(title, body, background(i)), params.signal);
+    // 和 ensureSummaries 同一个做法（长章分段），版本标记也一样，两边不会互相当成过时来回重做。
+    const summary = await summarizeChapterBody(deps.chat, {
+      title, body, background: background(i), long: isLongChapter(params.chapters[i]), signal: params.signal,
+    });
     if (params.signal?.aborted) throw new AiError('cancelled', 'AI 已取消');
     await deps.repo.putSummary({
       bookId: params.book.id,
       level: 0,
       idx: i,
       model: params.model,
-      promptVersion: SUMMARY_PROMPT_VERSION,
+      promptVersion: summaryVersionFor(params.chapters[i]),
       summary,
       createdAt: Date.now(),
     });
@@ -114,7 +125,7 @@ export async function generateRecentRecap(
   }
   const hits = await deps.repo.listSummaries(params.book.id, 0, cutoff);
   const recent = hits.filter(
-    (s) => s.idx >= from && s.idx <= cutoff && s.model === params.model && s.promptVersion === SUMMARY_PROMPT_VERSION,
+    (s) => s.idx >= from && s.idx <= cutoff && s.model === params.model && isCurrentSummaryVersion(s.promptVersion),
   );
   return deps.chat(recapMessages(recent.map((s) => s.summary)), params.signal);
 }
