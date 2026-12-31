@@ -125,3 +125,103 @@ describe('checkIdentity：身份里点了别人名字的亲属说法也要有出
     expect(checkIdentity('孤儿，父母双亡', forms('甲甲'), others('菲利普'), lines)).toBe('孤儿，父母双亡');
   });
 });
+
+describe('checkEvidence 放宽（B 式）：出处里有代词才看整条要点', () => {
+  const l = summaryLines([
+    '- 希尔达在走廊拦住艾伦，屏退侍女；她是艾伦此身的亲生母亲。',
+    '- 柳鸣翻看卷宗：其父柳阳宗，瞻南郡阳元城人。',
+    '- 红衣丑妇与蓝袍男子拦住去路，二人自称刑部专属银鳞供奉，为夫妇。',
+    '- 基列奴对艾莉丝说起艾伦，说艾伦是保罗的弟子，也是艾莉丝的远方堂兄。',
+    '- 艾伦对艾莉丝说：我不是希尔达的孩子，但她却是我的母亲。',
+    '- 艾伦向艾莉丝澄清：王都那个艾伦也不是我的堂兄！',
+    '- 柳鸣得知自己与牧明珠有婚约，态度随其自然。',
+    '- 柳鸣父亲向牧家提亲、两家订下婚约，要她嫁给白聪天；牧明珠不肯。',
+    '- 艾伦在屋顶上想起洛琪希，回屋后洛琪希与他定情。',
+    '- 保罗回村，其他人都说塞妮丝是个好母亲；鲁迪乌斯点头。',
+    '- 石坚带绿云赴宴，称她是自己的妻子。',
+  ]);
+  const forms = (n: string, a: string[] = []) => nameForms(n, a);
+  const ck = (from: string, to: string, kind: EvidenceInput['kind'], note: string | undefined, evidence: string) =>
+    checkEvidence({ kind, note, evidence, fromForms: forms(from), toForms: forms(to), lines: l });
+
+  it('出处用代词指另一个人，同一条要点里写着那个人：收', () => {
+    expect(ck('希尔达', '艾伦', '亲属', '母亲', '她是艾伦此身的亲生母亲')).toBe('ok');
+    expect(ck('柳阳宗', '柳鸣', '亲属', '父亲', '其父柳阳宗，瞻南郡阳元城人')).toBe('ok');
+    expect(ck('艾伦', '洛琪希', '恋人', '定情', '洛琪希与他定情')).toBe('ok');
+  });
+
+  it('两个人都用代词带过（「二人」「她 / 自己」）：同一条要点里两个名字都在就收', () => {
+    expect(ck('红衣丑妇', '蓝袍男子', '夫妻', '夫妇', '二人自称刑部专属银鳞供奉，为夫妇')).toBe('ok');
+    expect(ck('石坚', '绿云', '夫妻', undefined, '称她是自己的妻子')).toBe('ok');
+  });
+
+  it('出处里没有代词：照旧要两个名字都在出处里', () => {
+    expect(ck('艾伦', '艾莉丝', '亲属', '远方堂兄', '也是艾莉丝的远方堂兄')).toBe('name-missing');
+  });
+
+  it('「其他」里的「其」「他」不算代词', () => {
+    expect(ck('塞妮丝', '鲁迪乌斯', '亲属', '母亲', '其他人都说塞妮丝是个好母亲')).toBe('name-missing');
+  });
+
+  it('另一个人不在同一条要点里（在别的要点里也不行）：不收', () => {
+    expect(ck('希尔达', '柳鸣', '亲属', '母亲', '她是艾伦此身的亲生母亲')).toBe('name-missing');
+  });
+
+  it('有代词但字眼对不上：不收', () => {
+    expect(ck('希尔达', '艾伦', '夫妻', undefined, '她是艾伦此身的亲生母亲')).toBe('no-cue');
+  });
+
+  it('出处带否定词（不是 / 并非）：不放宽', () => {
+    expect(ck('希尔达', '艾伦', '亲属', '养母', '我不是希尔达的孩子，但她却是我的母亲')).toBe('name-missing');
+    expect(ck('艾伦', '艾莉丝', '亲属', '堂兄', '王都那个艾伦也不是我的堂兄！')).toBe('name-missing');
+  });
+
+  it('婚约 / 订婚 / 定亲不算夫妻（放宽的路上）', () => {
+    expect(ck('柳鸣', '牧明珠', '夫妻', '有婚约', '与牧明珠有婚约，态度随其自然')).toBe('no-cue');
+    expect(ck('柳鸣', '牧明珠', '夫妻', '已订婚约，三年后成亲', '柳鸣父亲向牧家提亲、两家订下婚约，要她嫁给白聪天')).toBe('no-cue');
+  });
+
+  it('两个名字本来就都在出处里的：不受否定词、婚约这两条影响（没放宽的照旧）', () => {
+    const l2 = summaryLines(['- 甲甲与乙乙订婚后成婚，并非外人所传的假夫妻。']);
+    expect(checkEvidence({ kind: '夫妻', evidence: '甲甲与乙乙订婚后成婚，并非外人所传的假夫妻', fromForms: ['甲甲'], toForms: ['乙乙'], lines: l2 })).toBe('ok');
+  });
+});
+
+describe('checkEvidence 放宽：没有名字的人物（描述式条目名）只核字眼', () => {
+  const l = summaryLines([
+    '- 少女的兄长赶到：身材与曲魂相当的魁梧巨汉。',
+    '- 少女姓南，是南大师十分钟爱的一位孙女。',
+    '- 化一宗兄妹：男子面容英俊，女子十七八岁、娇小可爱；二人穿化一宗服饰，自称“兄妹”。',
+    '- 韩立看到两位白发苍苍的老人（父母）。',
+    '- 黑衣少女与青衫少年订婚，尚未过门。',
+  ]);
+  const forms = (n: string, a: string[] = []) => nameForms(n, a);
+  const ck = (from: string[], to: string[], kind: EvidenceInput['kind'], note: string | undefined, evidence: string) =>
+    checkEvidence({ kind, note, evidence, fromForms: from, toForms: to, lines: l });
+
+  it('两个人都没有名字：出处在小结里、字眼对得上就收', () => {
+    expect(ck(forms('巨汉兄长'), forms('少女摊主'), '亲属', '哥哥', '少女的兄长赶到：身材与曲魂相当的魁梧巨汉')).toBe('ok');
+    expect(ck(forms('化一宗男子'), forms('化一宗女子'), '亲属', '兄长', '化一宗兄妹：男子面容英俊，女子十七八岁、娇小可爱')).toBe('ok');
+  });
+
+  it('一个有名字、一个没有：有名字的那个还得在出处里', () => {
+    expect(ck(forms('南大师'), forms('九窍山少女'), '亲属', '祖父', '少女姓南，是南大师十分钟爱的一位孙女')).toBe('ok');
+    expect(ck(forms('柳阳宗'), forms('九窍山少女'), '亲属', '祖父', '少女姓南，是南大师十分钟爱的一位孙女')).toBe('name-missing');
+  });
+
+  it('字眼对不上、出处不是原文：照旧不收', () => {
+    expect(ck(forms('巨汉兄长'), forms('少女摊主'), '夫妻', undefined, '少女的兄长赶到：身材与曲魂相当的魁梧巨汉')).toBe('no-cue');
+    expect(ck(forms('巨汉兄长'), forms('少女摊主'), '亲属', '哥哥', '巨汉是少女的哥哥')).toBe('not-in-summary');
+  });
+
+  it('有一个正经名字或别名的不算「没有名字」；称谓式的名字（韩父）也不算', () => {
+    expect(ck(forms('少女摊主', ['南小蝶']), forms('南大师'), '亲属', '孙女', '少女的兄长赶到：身材与曲魂相当的魁梧巨汉')).toBe('name-missing');
+    expect(ck(forms('韩父'), forms('韩立'), '亲属', '父母', '韩立看到两位白发苍苍的老人（父母）')).toBe('name-missing');
+  });
+
+  it('没有名字的人物，订婚 / 定亲同样不算夫妻', () => {
+    // 两个名字都在出处里：走的是原来的三件事
+    expect(ck(forms('黑衣少女'), forms('青衫少年'), '夫妻', undefined, '黑衣少女与青衫少年订婚，尚未过门')).toBe('ok');
+    expect(ck(forms('白衣少女'), forms('青衫少年'), '夫妻', undefined, '黑衣少女与青衫少年订婚，尚未过门')).toBe('no-cue');
+  });
+});
