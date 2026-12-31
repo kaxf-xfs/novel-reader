@@ -35,6 +35,20 @@ node scripts/codex-audit/run.mjs variant --variant C --book "$BOOK" --chapters 3
 
 章小结并发和 App 里一样是 4（`ensureCodex` 自己定的）。2026-12-30 修复后的重跑结果见 `docs/reports/2026-12-30-codex-fix-verify.md`。
 
+## 录像重放（`replay-merge`，不调模型、零花费）
+
+改合并规则（`codexMerge.ts`）或抽取的清洗（`codexExtract.ts`）之后，先拿录好的回包重放一遍再上线：
+
+```bash
+V=/d/Games/ai-writer/tmp/codex-fix-verify-20261230      # 三本书的录像：mushoku / fanren / motian
+node scripts/codex-audit/run.mjs replay-merge --out $V/motian
+node scripts/codex-audit/run.mjs replay-merge --out $V/motian --show "孙师兄,辛师弟" --save /tmp/motian-replay.json
+```
+
+- 读 `--out` 目录里的 `summaries.json` 和 `codex-calls.json`（每条 `kind: extract` 的 `content` 是模型原始输出），按 `--block` 章一块（默认 15，录像是这个大小）、`--batch` 块一批（默认 5，一批共用名册）喂给现行的 `extractCodex → mergeCodex`，再和同目录的 `codex.json` 比。回包按请求里的小结正文对号，对不上就报错，不会去调模型。
+- 打印：人物 / 设定 / 关系条数（左是 `codex.json`，右是重放）；原来有现在没有的人物（并进了谁）；多出来的人物；别名或经历条数变了的人物。`--show` 点名看几个人现在的别名和经历（没有这一条时会说它是谁的别名），`--save` 把重放出的图鉴存成 JSON（改之前、改之后各存一份就能直接比）。
+- 测到的是「现行合并规则遇到这批真实回包会怎样」。回包是录制时的名册和块大小（15）下生成的，测不到提示词、块大小改动的效果；重放不跑润色，`codex.json` 里的简介不在比较范围内。
+
 ## 变体（改法对比，不改 `src/`）
 
 复用基线目录里的章小结，只重跑抽取和合并，不跑润色：

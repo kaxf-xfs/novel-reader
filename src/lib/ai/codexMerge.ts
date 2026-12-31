@@ -11,8 +11,10 @@
  * 旧规则是「名字或任何一个别名撞上已有人物的名字或别名就算同一个人，取人物表里排
  * 最前的」，两本长篇里把鲁迪、艾莉丝并进了希露菲，把张铁并进了韩立。现在：
  *   1. 名字完全相同优先；
- *   2. 新来的别名里点了「恰好一个」已有人物的正式名字 → 是那个人；
+ *   2. 新来的别名里点了「恰好一个」已有人物的正式名字 → 是那个人
+ *      （点到的是「姓 + 称呼」如「孙师兄」时，新来的名字里得带着这个姓才算）；
  *   3. 新来的名字是「恰好一个」已有人物的别名 → 是那个人；
+ *      2 和 3 指向两个不同的人 → 信号打架，不并，当新人；
  *   4. 带间隔号的全名和它的第一段（「保罗·格雷拉特」/「保罗」）→ 同一个人；
  *   不做别名对别名。同一块里模型把两个名字分开列成两个人的，不拿 2、3、4 把他们并起来。
  * 别名只收专有的叫法：泛称不收，撞到别人名字或别名的不收，和别人名字只差一个字的
@@ -75,6 +77,18 @@ export function isGenericAppellation(text: string): boolean {
   const appearance = APPEARANCE_RE.exec(t);
   if (appearance && Array.from(appearance[1]).length > 1 && isGenericAppellation(appearance[1])) return true;
   return false;
+}
+
+// 「姓 + 称呼」：「孙师兄」「辛师弟」「钟师姑」「嫣小姐」「王长老」「李兄」。同姓的师兄、长老可以有好几个，
+// 这种名字不算专名。「老张」「小李」不在内（和「小明」这种小名分不开）；「青松道人」「玄天真人」这类道号也不算。
+const TITLED_NAME_RE =
+  /^(.{1,2}?)(师兄|师弟|师姐|师妹|师叔|师伯|师姑|师侄|师祖|师父|师傅|师尊|师太|师娘|长老|护法|堂主|掌柜|管家|道友|道长|前辈|小姐|公子|姑娘|少爷|老爷|夫人|太太|先生|老师|大夫|大人|大哥|大姐|大嫂|大叔|大伯|大娘|大婶|大爷|老头|老汉|老者|婆婆)$|^(.)(兄|哥|姐|叔|伯|婶|嫂|爷)$/u;
+
+/** 名字是「1～2 个字 + 称呼」就给出前面那 1～2 个字（姓，或名里的一个字）；不是就给 null。 */
+function surnameOfTitledName(nameKey: string): string | null {
+  const m = TITLED_NAME_RE.exec(nameKey);
+  if (!m) return null;
+  return m[1] ?? m[3];
 }
 
 /**
@@ -140,13 +154,19 @@ function findCharacterIndex(
   const nameIsGeneric = isGenericAppellation(incoming.name);
   const exact = roster.byName.get(nameKey) ?? -1;
 
-  // 别名里点到的已有人物正式名字（泛称名字、这一块里另列的人不算）
+  // 别名里点到的已有人物正式名字（泛称名字、这一块里另列的人不算）。
+  // 点到的名字是「姓 + 称呼」（「孙师兄」）时，光凭它认不了人：同姓的师兄不止一个。新来的名字里
+  // 带着同一个姓（或名里的那个字）才算数——「司马天，别名司马师兄」「白嫣儿，别名嫣小姐」认，
+  // 「血河殿青年，别名孙师兄」不认（魔天记把血河殿的孙师兄并进了蛮鬼宗的孙师兄）。
   const named = new Set<number>();
   for (const a of incoming.aliases) {
     const key = normalize(a.text);
     if (key === nameKey || blockNames.has(key) || isGenericAppellation(a.text)) continue;
     const i = roster.byName.get(key);
-    if (i !== undefined) named.add(i);
+    if (i === undefined) continue;
+    const surname = surnameOfTitledName(key);
+    if (surname !== null && !nameKey.includes(surname)) continue;
+    named.add(i);
   }
   const byNamedAlias = named.size === 1 ? (named.values().next().value as number) : -1;
 
@@ -154,10 +174,18 @@ function findCharacterIndex(
   // 别掉进同名的泛称条目里。
   if (nameIsGeneric && byNamedAlias !== -1) return byNamedAlias;
   if (exact !== -1) return exact;
-  if (byNamedAlias !== -1) return byNamedAlias;
+  // 新来的名字是「恰好一个」已有人物的别名（那个人没在这一块里另列）
+  let byOwnName = -1;
   if (!nameIsGeneric) {
     const owner = soleAliasOwner(roster, nameKey);
-    if (owner !== -1 && !blockNames.has(normalize(chars[owner].name))) return owner;
+    if (owner !== -1 && !blockNames.has(normalize(chars[owner].name))) byOwnName = owner;
+  }
+  // 别名说是甲、名字说是乙：两个信号打架，谁也不并，当新人（并错了会把两个人的事搅在一起，
+  // 多出一条只是零碎；新人的名字照旧从乙的别名里收回，见 mergeCodex）。
+  if (byNamedAlias !== -1 && byOwnName !== -1 && byNamedAlias !== byOwnName) return -1;
+  if (byNamedAlias !== -1) return byNamedAlias;
+  if (byOwnName !== -1) return byOwnName;
+  if (!nameIsGeneric) {
     const viaFullName = matchByGivenName(chars, roster, nameKey);
     if (viaFullName !== -1 && !blockNames.has(normalize(chars[viaFullName].name))) return viaFullName;
   }

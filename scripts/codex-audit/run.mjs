@@ -10,6 +10,8 @@
 //   node scripts/codex-audit/run.mjs dump    --book <txt> --chapters 300 --to <文件>    # 原文按索引分章导成 UTF-8，核对时检索用
 //   node scripts/codex-audit/run.mjs variant --variant A|B|C --book <txt> --chapters 300 --from <基线目录> --out <目录>
 //                                                                                        # 改法对比：复用基线的章小结，只重跑抽取 + 合并
+//   node scripts/codex-audit/run.mjs replay-merge --out <目录> [--show 名字1,名字2] [--save <文件>] [--block 15] [--batch 5]
+//                                                                                        # 不调模型：用现行代码把录下的抽取回包重新合并，和 codex.json 比
 // 详见同目录 README.md。
 //
 // 依赖：esbuild 借用 scripts/ui-preview/node_modules 里那一份；在 worktree 里跑时用
