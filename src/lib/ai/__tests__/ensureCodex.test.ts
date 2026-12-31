@@ -265,7 +265,7 @@ describe('ensureCodex — polish integration', () => {
     expect(res.coveredUptoIdx).toBe(9); // 和没有润色时的行为一致，润色不推高也不压低覆盖进度
   });
 
-  it('名册带每个人最新的势力（没有势力的不带）；不带身份', () => {
+  it('名册只有名字和别名：不带势力（F10 已拿掉）、不带身份', () => {
     const roster = rosterFrom({
       characters: [
         { name: '孙师兄', aliases: [{ text: '孙二狗', idx: 3 }], identity: [{ text: '圭如泉之父', idx: 3 }], groups: [{ name: '白云观', idx: 3 }, { name: '蛮鬼宗', idx: 40 }], firstChapterIdx: 3 },
@@ -274,7 +274,7 @@ describe('ensureCodex — polish integration', () => {
       terms: [],
       relations: [],
     });
-    expect(roster).toEqual([{ name: '孙师兄', aliases: ['孙二狗'], group: '蛮鬼宗' }, { name: '柳鸣', aliases: [] }]);
+    expect(roster).toEqual([{ name: '孙师兄', aliases: ['孙二狗'] }, { name: '柳鸣', aliases: [] }]);
   });
 
   it('CODEX_PROMPT_VERSION is v4', () => {

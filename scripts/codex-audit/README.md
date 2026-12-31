@@ -73,6 +73,9 @@ node scripts/codex-audit/run.mjs bg-f3 --codex $O/mushoku/codex.json --at 120,20
 - 复用 `--from` 的章小结，不做小结、不润色。编排照 `ensureCodex`（`--block` 章一块、5 块一批、一批共用名册），调模型的参数照线上抽取（16000 / 0.2 / json_object / 60 秒）。花费超过 `--max-usd`（默认 0.15）就停。
 - 除了 `codex.json`、`codex-calls.json`、`usage.json`，多写 `rejected.json`（原句核对没过、没收的亲属 / 夫妻 / 恋人，带原因和模型给的出处）和 `identity-cut.json`（被去掉亲属说法的身份）。
 - `--replay 1`：不调模型，拿 `--out` 目录里录下的回包按整份请求对号，用现行代码重新清洗、核对、合并。只改了核对 / 清洗规则（没改提示词、名册）时用它重算。名册由人物表生成，核对只动关系和身份，所以重放和实跑逐条一致；改了会影响人物表的规则就对不上号，会报错。
+- `build --skip-empty 1`（2026-12-30 第二轮实跑加的）：成人向的书（《春秋风华录》）有些章节会被 DeepSeek 的内容审核挡成空回复，线上遇到会停在那一章。带上这个参数：小结被挡 3 次就写一句占位小结接着跑；抽取被挡就当成「截断」交给生产代码对半拆，拆到一章还被挡的进 `missedIdx`。被挡的请求记在 `skipped-summaries.json`。
+- `build` 不写 `rejected.json`。要看没收了什么，把它的 `codex-calls.json` 拷到新目录用 `variant --variant pilot --replay 1` 重放；`build` 中途断过、续跑过的，名册批次和从头跑不一样，加 `--loose 1`（整份请求对不上时只按小结正文对号），带过 `--skip-empty` 的重放时也带上。重放完和 `build` 的 `codex.json` 比一下关系是不是逐条一样。
+- ⚠️ 同一个 `--out` 目录不要同时跑两个 `build`：两个进程各记各的账，后写的盖掉先写的，钱花两份（第二轮实跑踩过，多花约 $0.05）。日志停住不等于进程死了，先用 `tasklist` 看。
 - `bg-f3`：离线预览「章小结背景按 F3 算」会写出什么（身份不带亲属字眼、亲属词按哪一层关系比），同时打印线上现行 `summaryBackground` 的结果。线上代码没改。
 - 注意：v4 起亲属 / 夫妻 / 恋人没有 `evidence` 就不收，所以拿 v3 的录像（`codex-fix-verify*-20261230`）跑 `replay-merge`，这三类关系会全部被丢掉——要看 v3 录像请用 v3 的代码。
 
