@@ -11,6 +11,9 @@
  * 人物身份里带亲属字眼、点了另一个人名字的（「艾伦之父」），同样要在这一块小结里找得到同时
  * 写着两个人、带同一层字眼的一句话，找不到就去掉这一段。
  *
+ * ② 有两处放宽（见文件里「放宽」一节）：出处里有代词时，缺的那个人可以去同一条要点里找；没有名字的人物
+ *（「少女摊主」这类描述式条目名）不要求名字在出处里。
+ *
  * 出处只用来核对，不存进图鉴。纯代码，不发请求。
  */
 import { kinClass, kinTerm, type KinClass } from './kinTerm';
@@ -157,15 +160,14 @@ function titleForms(forms: readonly string[]): string[] {
 }
 
 /**
- * 这段文字里是不是两个人都写着。一个人的写法可能是另一个人写法的一部分（「索玛尔太太」和「索玛尔」、
- * 「菲利普·伯雷亚斯·格雷拉特」和别人的「伯雷亚斯·格雷拉特」），所以从头扫一遍，每个位置只认最长的那个写法、
- * 认了就整个跳过去：全名里夹着的短写法不另算一个人。返回抹掉两个人之后剩下的文字（验字眼用）；
- * 不是两个人都在就返回 null。
+ * 从头扫一遍，把两个人的写法抹掉（验字眼用），顺带记下各自见没见到。一个人的写法可能是另一个人写法的一部分
+ *（「索玛尔太太」和「索玛尔」、「菲利普·伯雷亚斯·格雷拉特」和别人的「伯雷亚斯·格雷拉特」），所以每个位置只认
+ * 最长的那个写法、认了就整个跳过去：全名里夹着的短写法不另算一个人。
  */
-function stripBoth(text: string, a: readonly string[], b: readonly string[]): string | null {
+function stripNames(text: string, a: readonly string[], b: readonly string[]): { rest: string; seen: [boolean, boolean] } {
   const keep = new Set([...titleForms(a), ...titleForms(b)]);
   const forms = [...a.map((f) => ({ f, who: 0 })), ...b.map((f) => ({ f, who: 1 }))].sort((x, y) => y.f.length - x.f.length);
-  const seen = [false, false];
+  const seen: [boolean, boolean] = [false, false];
   let rest = '';
   for (let i = 0; i < text.length; ) {
     const hit = forms.find(({ f }) => text.startsWith(f, i));
@@ -179,7 +181,48 @@ function stripBoth(text: string, a: readonly string[], b: readonly string[]): st
     rest += keep.has(hit.f) ? hit.f : '\u0000';
     i += hit.f.length;
   }
+  return { rest, seen };
+}
+
+/** 这段文字里是不是两个人都写着：是就返回抹掉两个人之后剩下的文字，不是返回 null。 */
+function stripBoth(text: string, a: readonly string[], b: readonly string[]): string | null {
+  const { rest, seen } = stripNames(text, a, b);
   return seen[0] && seen[1] ? rest : null;
+}
+
+// ── 放宽（复审 docs/reports/2026-12-30-atlas-extract-pilot-review.md §2.1 的「B + 婚约 + 无名只核字眼」）──────
+//
+// 「两个人的名字都在出处里」卡掉了不少真关系：小结用代词（「其父柳阳宗」「她是艾伦此身的亲生母亲」「二人…为夫妇」），
+// 或者人物根本没有名字（「少女摊主」「化一宗男子」，小结里每次写法都不一样）。只对这两种情况放一道口子：
+//  · 出处里有代词，才允许缺的那个人去「包含这句出处的那一条要点」里找名字；
+//  · 没有名字的人物（条目名和别名全是描述式的）不要求名字在出处里；有名字的那一个照旧要在。
+// 走这道口子的另加两条：出处带否定词（「不是」「并非」）的不放宽；「婚约 / 订婚 / 定亲」不算夫妻。
+// 出处是小结原文、字眼对得上这两件事不放宽；两个名字本来就都在出处里的，完全照旧。
+
+/** 「其他」「尤其」这类词里的「其」「他」不是代词，找代词前先抹掉。 */
+const NOT_PRONOUN_RE = /其[他她它余中实次间后]|尤其|极其|与其|何其|莫名其妙|自我|我[国方军]/gu;
+const PRONOUN_RE = /[他她其我]|二人|两人|俩|自己/u;
+const NEGATION_RE = /不是|并非|并不|而非|绝非|不算|不再是/u;
+const ENGAGED_RE = /婚约|订婚|定婚|定亲|订亲|未婚[夫妻]/u;
+/** 描述式的条目名：没有名字，只有「衣着 / 门派 / 长相 + 泛称」。 */
+const DESCRIPTIVE_RE = /少女|少年|男子|女子|老者|老头|老人|老妪|弟子|青年|中年|大汉|巨汉|壮汉|摊主|[丑少美老]妇|妇人|童子|男孩|女孩|修士|身影/u;
+
+function isUnnamed(forms: readonly string[]): boolean {
+  return forms.length > 0 && forms.every((f) => DESCRIPTIVE_RE.test(f));
+}
+
+/** 出处里没有同时写着两个人时，放宽之后算不算「两个人都对得上」。 */
+function relaxedNames(ev: string, rest: string, seen: readonly [boolean, boolean], input: EvidenceInput): boolean {
+  if (NEGATION_RE.test(ev)) return false;
+  const forms = [input.fromForms, input.toForms];
+  const need = [0, 1].filter((i) => !seen[i] && !isUnnamed(forms[i])); // 还得找到名字的人
+  if (!need.length) return true;
+  if (!PRONOUN_RE.test(rest.replace(NOT_PRONOUN_RE, ''))) return false;
+  return input.lines.some((line) => {
+    if (!line.includes(ev)) return false;
+    const inLine = stripNames(line, input.fromForms, input.toForms).seen;
+    return need.every((i) => inLine[i]);
+  });
 }
 
 // ── 核对 ────────────────────────────────────────────────────────────────────────────────
@@ -201,8 +244,12 @@ export function checkEvidence(input: EvidenceInput): EvidenceVerdict {
   if ([...ev].length < EVIDENCE_MIN) return 'no-evidence';
   if ([...ev].length > EVIDENCE_MAX) return 'too-long';
   if (!input.lines.some((line) => line.includes(ev))) return 'not-in-summary';
-  const rest = stripBoth(ev, input.fromForms, input.toForms);
-  if (rest === null) return 'name-missing';
+  const { rest, seen } = stripNames(ev, input.fromForms, input.toForms);
+  if (!(seen[0] && seen[1])) {
+    // 出处里没有同时写着两个人：只有放宽的两种情况能过（见上面「放宽」一节）
+    if (!relaxedNames(ev, rest, seen, input)) return 'name-missing';
+    if (input.kind === '夫妻' && (ENGAGED_RE.test(ev) || ENGAGED_RE.test(input.note ?? ''))) return 'no-cue';
+  }
   const have = cueClasses(rest);
   return wantedClasses(input.kind, input.note).some((c) => have.has(c)) ? 'ok' : 'no-cue';
 }

@@ -78,6 +78,21 @@ node scripts/codex-audit/run.mjs bg-f3 --codex $O/mushoku/codex.json --at 120,20
 
 结果见 `docs/reports/2026-12-30-atlas-extract-pilot.md`。
 
+### direction.py：逐对比方向（零花费，2026-12-30 加）
+
+随机抽 20 条量不出方向回退（样本里上下级、主仆太少），改成逐对比：基线和新版里同一对人都有的上下级 / 主仆 / 师徒，方向变了没有。改了抽取提示词之后拿它当门槛（复审 `docs/reports/2026-12-30-atlas-extract-pilot-review.md` §2.3：两边都有的上下级 / 主仆，新版写反 ≤ 1 对；凡人最灵敏）。
+
+```bash
+export PYTHONIOENCODING=utf-8
+P=/d/Games/ai-writer/tmp/atlas-extract-pilot-20261230
+python scripts/codex-audit/direction.py $P/_baseline/fanren.json $P/fanren/codex.json            # 汇总表 + 方向不一样的每一对
+python scripts/codex-audit/direction.py $P/_baseline/fanren.json $P/fanren/codex.json --quiet    # 只要汇总表
+```
+
+- 两边的人按名字、独属一人的别名、带间隔号全名的头一段对号。
+- 机械能定的：两边都有几对、方向一样、新版两向都写。**「写反 / 改对」是按说明里的字眼猜谁是上级**（「受…差遣」「听命」「弟子与门主」「甲为乙上级」），猜不出的进「要人看」；明细里每对都打印两边的说明，数字要对着明细看一眼再用。师徒的说明常常两头都能用（「魔术老师」），多半落在「要人看」。
+- 只出现在一边的对没法这样比。
+
 ## 两个小分析脚本（Python，读 `D:/Games/ai-writer/tmp/codex-audit-out/<目录名>/`）
 
 ```bash
