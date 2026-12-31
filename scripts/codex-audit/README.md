@@ -45,7 +45,7 @@ node scripts/codex-audit/run.mjs replay-merge --out $V/motian
 node scripts/codex-audit/run.mjs replay-merge --out $V/motian --show "孙师兄,辛师弟" --save /tmp/motian-replay.json
 ```
 
-- 读 `--out` 目录里的 `summaries.json` 和 `codex-calls.json`（每条 `kind: extract` 的 `content` 是模型原始输出），按 `--block` 章一块（默认 15，录像是这个大小）、`--batch` 块一批（默认 5，一批共用名册）喂给现行的 `extractCodex → mergeCodex`，再和同目录的 `codex.json` 比。回包按请求里的小结正文对号，对不上就报错，不会去调模型。
+- 读 `--out` 目录里的 `summaries.json` 和 `codex-calls.json`（每条 `kind: extract` 的 `content` 是模型原始输出），按 `--block` 章一块（默认 15；`codex-fix-verify-20261230` 的录像是这个大小，`codex-fix-verify2-20261230` 的录像是 8 章一块，要带 `--block 8`）、`--batch` 块一批（默认 5，一批共用名册）喂给现行的 `extractCodex → mergeCodex`，再和同目录的 `codex.json` 比。回包按请求里的小结正文对号，对不上就报错，不会去调模型。
 - 打印：人物 / 设定 / 关系条数（左是 `codex.json`，右是重放）；原来有现在没有的人物（并进了谁）；多出来的人物；别名或经历条数变了的人物。`--show` 点名看几个人现在的别名和经历（没有这一条时会说它是谁的别名），`--save` 把重放出的图鉴存成 JSON（改之前、改之后各存一份就能直接比）。
 - 测到的是「现行合并规则遇到这批真实回包会怎样」。回包是录制时的名册和块大小（15）下生成的，测不到提示词、块大小改动的效果；重放不跑润色，`codex.json` 里的简介不在比较范围内。
 

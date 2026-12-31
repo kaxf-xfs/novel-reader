@@ -10,6 +10,7 @@
  */
 import type { Character, Relation } from './codex';
 import { characterScore, relationDegrees } from './codexRank';
+import { kinTerm, kinTermOf } from './kinTerm';
 
 export const UNGROUPED = '散';
 
@@ -63,17 +64,36 @@ export function relationLabel(r: Pick<Relation, 'kind' | 'note'>): string {
   return note && note !== r.kind ? `${r.kind}（${note}）` : r.kind;
 }
 
-/** 放不下长字的地方（关系图连线上）用的短写法：亲属直接写说明（「父子」），其余只写关系词。 */
+/**
+ * 放不下长字的地方（关系图连线上）用的短写法：亲属写亲属词（「父子，表面不认亲」「生父」都是「父子」），
+ * 其余只写关系词。亲属词归不出来又太长的（「被保罗一家视为家人」）就只写「亲属」。
+ */
 export function relationShortLabel(r: Pick<Relation, 'kind' | 'note'>): string {
-  const note = r.note?.trim();
-  if (baseKind(r.kind) === '亲属' && note && [...note].length <= 4) return note;
+  if (baseKind(r.kind) === '亲属') {
+    const term = kinTerm(r.note);
+    if (term && [...term].length <= 4) return term;
+  }
   return baseKind(r.kind) || r.kind;
+}
+
+/**
+ * 同一对人的几条关系算不算「同一句话」的键：亲属按亲属词（旧图鉴里同一对人的「父子」可能存了好几条，
+ * 说明各不相同），其余按显示的文字。
+ */
+function relationDisplayKey(r: Pick<Relation, 'kind' | 'note'>): string {
+  const term = kinTermOf(r);
+  return term ? `亲属|${term}` : relationLabel(r);
 }
 
 export interface RelationChip {
   otherName: string;
   /** 显示用的文字（relationLabel）。 */
   kind: string;
+}
+
+/** 建芯片时用：带着去重键，交出去之前拿掉。 */
+interface KeyedChip extends RelationChip {
+  key: string;
 }
 
 export interface RosterNode {
@@ -143,14 +163,17 @@ export function buildGroupedRoster(characters: Character[], relations: Relation[
   }
 
   // 3) 非树关系（含跨组树类关系降级）→ 芯片，排除已经渲染为树边的那一对。
-  const chipsByName = new Map<string, RelationChip[]>();
+  const chipsByName = new Map<string, KeyedChip[]>();
   for (const r of nonTreeRelations) {
     const [x, y] = [r.from, r.to].sort();
     if (treePairsRendered.has(`${x}|${y}`)) continue; // 树边与芯片互斥
     const label = relationLabel(r);
-    addChip(chipsByName, r.from, { otherName: r.to, kind: label });
-    addChip(chipsByName, r.to, { otherName: r.from, kind: label });
+    const key = relationDisplayKey(r);
+    addChip(chipsByName, r.from, { otherName: r.to, kind: label, key });
+    addChip(chipsByName, r.to, { otherName: r.from, kind: label, key });
   }
+  const chipsOf = (name: string): RelationChip[] =>
+    (chipsByName.get(name) ?? []).map(({ otherName, kind }) => ({ otherName, kind }));
 
   // 4) 按组分桶，组内先放根节点（无父）再深度优先展开子树。
   const sections = new Map<string, RosterNode[]>();
@@ -163,7 +186,7 @@ export function buildGroupedRoster(characters: Character[], relations: Relation[
     if (visited.has(name)) return;
     visited.add(name);
     const subtitle = characterSubtitle(charByName.get(name));
-    sections.get(group)!.push({ name, subtitle, depth, chips: chipsByName.get(name) ?? [] });
+    sections.get(group)!.push({ name, subtitle, depth, chips: chipsOf(name) });
     for (const child of childrenOf.get(name) ?? []) emit(child, depth + 1, group);
   }
   for (const c of characters) {
@@ -181,10 +204,13 @@ export function buildGroupedRoster(characters: Character[], relations: Relation[
     });
 }
 
-/** 同一对人物、同一 kind 只留一个芯片（双向重复的关系会各自生成一次）。 */
-function addChip(map: Map<string, RelationChip[]>, name: string, chip: RelationChip) {
+/**
+ * 同一对人物、同一个说法只留一个芯片（双向重复的关系会各自生成一次；亲属按亲属词算，
+ * 「父子」「父子，关系疏远」只出最早那一个）。
+ */
+function addChip(map: Map<string, KeyedChip[]>, name: string, chip: KeyedChip) {
   const list = map.get(name) ?? [];
-  if (!list.some((c) => c.otherName === chip.otherName && c.kind === chip.kind)) list.push(chip);
+  if (!list.some((c) => c.otherName === chip.otherName && c.key === chip.key)) list.push(chip);
   map.set(name, list);
 }
 
@@ -205,7 +231,11 @@ function characterSubtitle(c: Character | undefined): string | undefined {
   return c.bio?.[0]?.text ?? c.identity?.[0]?.text;
 }
 
-/** 一个邻居聚合后的关系：同一对人物的多种关系合并成 kinds（去重、保持首次出现顺序）。 */
+/**
+ * 一个邻居聚合后的关系：同一对人物的多种关系合并成 kinds（去重、保持首次出现顺序）。
+ * 亲属按亲属词去重：同一对人的「生父」「父子」「父子，暗中庇佑」只出最早那一条；
+ * 亲属词不同的（「父子」和「养父子」）各出一条。
+ */
 export interface NeighborRelation {
   name: string;
   /** 显示用的文字（relationLabel），列表里用。 */
@@ -217,15 +247,18 @@ export interface NeighborRelation {
 /** 焦点人物的全部直接邻居（按邻居聚合），只含 characters 里存在的人物。顺序 = 首次出现顺序。 */
 export function neighborRelations(focalName: string, characters: Character[], relations: Relation[]): NeighborRelation[] {
   const known = new Set(characters.map((c) => c.name));
-  const byName = new Map<string, { kinds: string[]; shortKinds: string[] }>();
+  const byName = new Map<string, { kinds: string[]; shortKinds: string[]; keys: Set<string> }>();
   for (const r of relations) {
     if (r.from !== focalName && r.to !== focalName) continue;
     const other = r.from === focalName ? r.to : r.from;
     if (other === focalName || !known.has(other)) continue;
-    const entry = byName.get(other) ?? { kinds: [], shortKinds: [] };
-    const label = relationLabel(r);
+    const entry = byName.get(other) ?? { kinds: [], shortKinds: [], keys: new Set<string>() };
+    const key = relationDisplayKey(r);
+    if (!entry.keys.has(key)) {
+      entry.keys.add(key);
+      entry.kinds.push(relationLabel(r));
+    }
     const short = relationShortLabel(r);
-    if (!entry.kinds.includes(label)) entry.kinds.push(label);
     if (!entry.shortKinds.includes(short)) entry.shortKinds.push(short);
     byName.set(other, entry);
   }
