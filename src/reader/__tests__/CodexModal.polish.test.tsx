@@ -149,6 +149,41 @@ describe('CodexModal — states', () => {
     expect(onRebuild).toHaveBeenCalled();
   });
 
+  // 内容审核挡章兜底（2026-12-30）：一行小字，两种文案。
+  it('有章没整理出来：说是哪几章、给重建入口；不写「被审核挡下」「内容太多」', () => {
+    const onRebuild = jest.fn();
+    const { getByTestId, queryByTestId } = renderWithSettings(
+      <CodexModal {...base} codex={codex} fallbackNote={{ skipped: ['第138章', '上架感言'], proCount: 14, proUsd: 0.03 }} onRebuild={onRebuild} />,
+    );
+    const el = getByTestId('codex-skipped');
+    expect(el).toHaveTextContent('有 2 章没整理出来：第138章、上架感言。重建图鉴会再试一次（消耗 API）。');
+    expect(el).not.toHaveTextContent('审核', { exact: false });
+    expect(el).not.toHaveTextContent('内容太多', { exact: false });
+    expect(queryByTestId('codex-pro-note')).toBeNull(); // 有没做出来的就只说这一行
+    fireEvent.press(getByTestId('codex-rebuild'));
+    fireEvent.press(getByTestId('codex-rebuild-confirm'));
+    expect(onRebuild).toHaveBeenCalled();
+  });
+
+  it('都做出来了、只是有的章换了 Pro：说多花了多少，不给重建入口', () => {
+    const { getByTestId, queryByTestId } = renderWithSettings(
+      <CodexModal {...base} codex={codex} fallbackNote={{ skipped: [], proCount: 14, proUsd: 0.028 }} />,
+    );
+    expect(getByTestId('codex-pro-note')).toHaveTextContent('有 14 章换用 DeepSeek Pro 整理，多花约 $0.03。');
+    expect(queryByTestId('codex-skipped')).toBeNull();
+    expect(queryByTestId('codex-rebuild')).toBeNull();
+  });
+
+  it('换 Pro 到了上限：那一行里说明后面的没再换；花得很少写「不到 $0.01」', () => {
+    const a = renderWithSettings(
+      <CodexModal {...base} codex={codex} fallbackNote={{ skipped: ['第9章'], proCount: 60, proUsd: 0.12, capHit: true }} />,
+    );
+    expect(a.getByTestId('codex-skipped')).toHaveTextContent('到了上限（60 次）', { exact: false });
+    a.unmount();
+    const b = renderWithSettings(<CodexModal {...base} codex={codex} fallbackNote={{ skipped: [], proCount: 2, proUsd: 0.004 }} />);
+    expect(b.getByTestId('codex-pro-note')).toHaveTextContent('有 2 章换用 DeepSeek Pro 整理，多花不到 $0.01。');
+  });
+
   it('没有漏章、版本也没变：不出现重建那一块', () => {
     const { queryByTestId } = renderWithSettings(<CodexModal {...base} codex={codex} />);
     expect(queryByTestId('codex-missed')).toBeNull();

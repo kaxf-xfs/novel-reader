@@ -40,6 +40,8 @@ export interface CodexModalProps {
   pendingChapters?: number;
   /** 默认 []。抽取时没整理全的章（标题）。 */
   missedChapters?: string[];
+  /** 挡章兜底那一行小字（哪几章没整理出来、几章换了 Pro）。不传 = 没有。 */
+  fallbackNote?: CodexStatusBarProps['fallbackNote'];
   /** 默认 []。「本章出场」的人物 canonical 名。 */
   presentNames?: string[];
   /** 人物卡上的「问 AI」；未传就不显示按钮。 */
@@ -169,6 +171,7 @@ export function CodexModal(props: CodexModalProps) {
           currentChapterLabel={currentChapterLabel}
           versionMismatch={versionMismatch}
           missedChapters={missedChapters}
+          fallbackNote={props.fallbackNote}
           suppressCompletePrompt={globalEmpty}
           onComplete={onComplete}
           onRebuild={onRebuild}

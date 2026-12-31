@@ -38,6 +38,12 @@ export class AiError extends Error {
    * 「详情」和本地对话记录，方便用户截图排查；不进主提示文案。
    */
   detail?: string;
+  /**
+   * 只有 empty-response 会带：这次空回复的结束原因（`content_filter` = 被内容审核收走）
+   * 和有没有思考内容。整理图鉴靠它分清「被挡了，换个办法再试」和「思考把长度用完」（见 isBlockedEmpty）。
+   */
+  finishReason?: string | null;
+  reasoned?: boolean;
   constructor(kind: AiErrorKind, message: string, status?: number, detail?: string) {
     super(message);
     this.name = 'AiError';
@@ -45,6 +51,24 @@ export class AiError extends Error {
     this.status = status;
     this.detail = detail;
   }
+}
+
+/** 被内容审核收走的空回复（DeepSeek：`finish_reason` 是 `content_filter`，正文为空）。 */
+export function isContentFiltered(e: unknown): boolean {
+  return e instanceof AiError && e.kind === 'empty-response' && e.finishReason === 'content_filter';
+}
+
+/**
+ * 这次空回复算不算「这一份内容模型不肯写」（章小结 / 图鉴抽取的兜底只接这一种）：
+ * 被审核收走的算；没有思考内容、正常结束（`stop` / 没标原因）的空正文也算（别家接口不一定标 content_filter）。
+ * 「思考把长度用完」「只有思考没有正文」不算——那是模型 / 参数的问题，每一章都会这样，不能当挡章去换模型。
+ * 别的结束原因（如 DeepSeek 的 `insufficient_system_resource`：服务端资源不足）也不算：那是临时故障，该报错重试，
+ * 不该记成占位。没带结束原因的 empty-response（不是 chatComplete 抛的）也不算。
+ */
+export function isBlockedEmpty(e: unknown): boolean {
+  if (!(e instanceof AiError) || e.kind !== 'empty-response') return false;
+  if (e.finishReason === 'content_filter') return true;
+  return (e.finishReason === 'stop' || e.finishReason === null) && !e.reasoned;
 }
 
 export interface ChatResult {
@@ -197,7 +221,10 @@ function interpretPlain(body: unknown, diag: () => string): ChatResult | null {
   if (typeof content !== 'string' && content != null) return null;
   const reasoned = typeof message.reasoning_content === 'string' && message.reasoning_content.length > 0;
   if (content === '' && finishReason === 'length' && !reasoned) return { content: '', finishReason };
-  throw new AiError('empty-response', 'AI 没有给出正文', undefined, diag());
+  const err = new AiError('empty-response', 'AI 没有给出正文', undefined, diag());
+  err.finishReason = finishReason;
+  err.reasoned = reasoned;
+  throw err;
 }
 
 export async function chatComplete(opts: ChatOptions): Promise<ChatResult> {
@@ -586,7 +613,10 @@ export async function chatStream(opts: ChatStreamOptions): Promise<ChatResult> {
     });
   } catch (e) {
     if (e instanceof AiError && (e.kind === 'bad-response' || e.kind === 'empty-response' || e.kind === 'not-ai-endpoint')) {
-      throw new AiError(e.kind, e.message, e.status, `${streamDiag}；改用普通请求：${e.detail ?? e.message}`);
+      const wrapped = new AiError(e.kind, e.message, e.status, `${streamDiag}；改用普通请求：${e.detail ?? e.message}`);
+      wrapped.finishReason = e.finishReason;
+      wrapped.reasoned = e.reasoned;
+      throw wrapped;
     }
     throw e;
   }

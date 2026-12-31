@@ -17,7 +17,7 @@ import type { ChatMessage, ChatResult } from '../lib/ai/client';
 import { EMPTY_CODEX, type Codex } from '../lib/ai/codex';
 import type { PolishChatFn } from '../lib/ai/codexPolish';
 import { CODEX_PROMPT_VERSION } from '../lib/ai/ensureCodex';
-import type { SummarizeFn } from '../lib/ai/summarize';
+import type { SummarizeFn, SummaryFallback } from '../lib/ai/summarize';
 import {
   getCodexJobState,
   startCodexJob,
@@ -48,6 +48,9 @@ export interface UseCodexSessionParams {
   chat: (messages: ChatMessage[], signal?: AbortSignal) => Promise<ChatResult>;
   polishChat: PolishChatFn;
   summarizeChat: SummarizeFn;
+  /** 内容审核挡章的兜底（见 EnsureCodexDeps）。 */
+  summaryFallback?: Omit<SummaryFallback, 'tracker'>;
+  extractProChat?: (messages: ChatMessage[], signal?: AbortSignal) => Promise<ChatResult>;
 }
 
 export interface CodexSession {
@@ -72,7 +75,10 @@ export interface CodexSession {
 function envOf(cur: UseCodexSessionParams): CodexJobEnv | null {
   if (!cur.book || !cur.chapters) return null;
   return {
-    deps: { chat: cur.chat, polishChat: cur.polishChat, summarizeChat: cur.summarizeChat, fs: cur.fs, repo: cur.repo },
+    deps: {
+      chat: cur.chat, polishChat: cur.polishChat, summarizeChat: cur.summarizeChat,
+      summaryFallback: cur.summaryFallback, extractProChat: cur.extractProChat, fs: cur.fs, repo: cur.repo,
+    },
     book: cur.book,
     chapters: cur.chapters,
     model: cur.model,
@@ -118,7 +124,7 @@ export function useCodexSession(p: UseCodexSessionParams): CodexSession {
   useEffect(() => {
     const env = envOf(latest.current);
     if (env) updateCodexJobEnv(env);
-  }, [p.chat, p.polishChat, p.summarizeChat, p.model, p.autoOn, p.fs, repo, book, chapters]);
+  }, [p.chat, p.polishChat, p.summarizeChat, p.summaryFallback, p.extractProChat, p.model, p.autoOn, p.fs, repo, book, chapters]);
 
   // 读本地缓存（一次）。
   useEffect(() => {

@@ -319,13 +319,14 @@ describe('ensureSummaries — 有正文却说没有正文', () => {
     expect((await repo.getSummary('b1', 0, 0))?.summary).toBe('- 他进了屋');
   });
 
-  it('重做了还这么说：收下，不再试', async () => {
+  // 2026-12-30 挡章兜底：原来是「收下那句话」，现在记占位（自己的版本记号），详见 blockedFallback.test.ts。
+  it('重做了还这么说：记占位，不再试', async () => {
     const { repo, fs, book, chapters } = await seed([LONG]);
     const chat = jest.fn(async () => ` ${EMPTY}\n`);
     const seen: number[] = [];
     await ensureSummaries({ chat, fs, repo }, { book, chapters, cutoff: 0, model: 'm', onProgress: (d) => seen.push(d) });
     expect(chat).toHaveBeenCalledTimes(2);
-    expect((await repo.getSummary('b1', 0, 0))?.summary).toContain('本章没有正文');
+    expect(await repo.getSummary('b1', 0, 0)).toMatchObject({ promptVersion: 'v3x', summary: '（本章没有整理出来）' });
     expect(seen).toEqual([1]); // 重做不多算一章
   });
 

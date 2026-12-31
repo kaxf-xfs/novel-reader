@@ -2,6 +2,7 @@
 import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { PRO_FALLBACK_LIMIT } from '../lib/ai/blockedFallback';
 import type { Theme } from '../lib/settings/styles';
 
 export const CODEX_ERROR_COLOR = '#d9534f';
@@ -27,6 +28,11 @@ export interface CodexStatusBarProps {
   versionMismatch: boolean;
   /** 抽取时没整理全的章（标题）。不传 = 没有。 */
   missedChapters?: string[];
+  /**
+   * 挡章兜底：skipped = 小结没做出来的章（标题）；proCount / proUsd = 换 DeepSeek Pro 做成了几章、大约多花多少；
+   * capHit = 换 Pro 的次数到过上限。不传 = 没有。
+   */
+  fallbackNote?: { skipped: string[]; proCount: number; proUsd: number; capHit?: boolean };
   /** 图鉴还是空的：页面中间已经有「开始整理」，这里就不再摆一个做同一件事的按钮。 */
   suppressCompletePrompt?: boolean;
   onComplete: () => void;
@@ -58,7 +64,21 @@ export function CodexStatusBar(p: CodexStatusBarProps) {
   const MISSED_SHOWN = 3;
   const missedText =
     missed.length > 0
-      ? `有 ${missed.length} 章内容太多，人物和设定没整理全：${missed.slice(0, MISSED_SHOWN).join('、')}${missed.length > MISSED_SHOWN ? ' 等' : ''}。重建图鉴会再试一次（消耗 API）。`
+      ? `有 ${missed.length} 章的人物和设定没整理全：${missed.slice(0, MISSED_SHOWN).join('、')}${missed.length > MISSED_SHOWN ? ' 等' : ''}。重建图鉴会再试一次（消耗 API）。`
+      : null;
+  // 挡章兜底：只说「没整理出来」，不说原因——有的是被审核挡的，有的本来就没有剧情（上架通知、卷末感言）。
+  const note = p.fallbackNote;
+  const skipped = note?.skipped ?? [];
+  const skippedText =
+    skipped.length > 0
+      ? `有 ${skipped.length} 章没整理出来：${skipped.slice(0, MISSED_SHOWN).join('、')}${skipped.length > MISSED_SHOWN ? ' 等' : ''}。` +
+        (note?.capHit ? `换用 DeepSeek Pro 的次数到了上限（${PRO_FALLBACK_LIMIT} 次），后面的没再换。` : '') +
+        '重建图鉴会再试一次（消耗 API）。'
+      : null;
+  // 都做出来了、只是有的章换了 Pro：说一声多花了多少，不带重建按钮。
+  const proText =
+    !skippedText && note && note.proCount > 0
+      ? `有 ${note.proCount} 章换用 DeepSeek Pro 整理，多花${note.proUsd < 0.01 ? '不到 $0.01' : `约 $${note.proUsd.toFixed(2)}`}。`
       : null;
 
   return (
@@ -116,7 +136,15 @@ export function CodexStatusBar(p: CodexStatusBarProps) {
         </View>
       )}
 
-      {(versionMismatch || missedText) && !busy && (
+      {proText && !busy && (
+        <View style={styles.rebuildWrap}>
+          <Text testID="codex-pro-note" style={[styles.sub, { color: theme.subtle }]}>
+            {proText}
+          </Text>
+        </View>
+      )}
+
+      {(versionMismatch || missedText || skippedText) && !busy && (
         <View style={styles.rebuildWrap}>
           {versionMismatch && (
             <Text testID="codex-version-hint" style={[styles.sub, { color: theme.subtle }]}>
@@ -126,6 +154,11 @@ export function CodexStatusBar(p: CodexStatusBarProps) {
           {missedText && (
             <Text testID="codex-missed" style={[styles.sub, { color: theme.subtle }]}>
               {missedText}
+            </Text>
+          )}
+          {skippedText && (
+            <Text testID="codex-skipped" style={[styles.sub, { color: theme.subtle }]}>
+              {skippedText}
             </Text>
           )}
           {confirmingRebuild ? (

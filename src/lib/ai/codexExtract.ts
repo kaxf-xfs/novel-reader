@@ -11,7 +11,8 @@
  *    还不行就把这几章记进 missedIdx（界面会提示「有几章没整理全」）。
  */
 
-import { AiError, type ChatMessage, type ChatResult } from './client';
+import type { FallbackTracker } from './blockedFallback';
+import { AiError, isBlockedEmpty, type ChatMessage, type ChatResult } from './client';
 import { RELATION_KINDS, type Character, type Codex, type Relation, type Term, type TermCategory } from './codex';
 import { checkEvidence, checkIdentity, EVIDENCE_KINDS, nameForms, summaryLines, type EvidenceKind, type EvidenceVerdict } from './kinEvidence';
 import { kinRole } from './kinTerm';
@@ -457,6 +458,25 @@ interface BlockOutcome extends Stamped {
   missed: number[];
 }
 
+/** 被挡之后换 Pro 用的东西（内容审核挡章兜底）。不给 = 没有 Pro 可换。 */
+export interface ExtractFallback {
+  proChat?: CodexChatFn;
+  /** 换 Pro 的记账和上限（和小结共用一个）。 */
+  tracker?: FallbackTracker;
+}
+
+/** 调一次模型；被挡的空回复（isBlockedEmpty）返回 null，别的错照常抛。 */
+async function chatOrBlocked(chat: CodexChatFn, messages: ChatMessage[], signal: AbortSignal | undefined): Promise<ChatResult | null> {
+  try {
+    return await chat(messages, signal);
+  } catch (e) {
+    if (isBlockedEmpty(e)) return null;
+    throw e;
+  }
+}
+
+const nothing = (): Stamped => ({ partial: { characters: [], terms: [], relations: [] }, rejected: [], identityCut: [], directionFixed: [] });
+
 async function extractOneBlock(
   chat: CodexChatFn,
   block: CodexBlock,
@@ -464,16 +484,39 @@ async function extractOneBlock(
   signal: AbortSignal | undefined,
   depth: number,
   direction: DirectionOptions,
+  fallback: ExtractFallback = {},
 ): Promise<BlockOutcome> {
   const maxIdx = Math.max(...block.items.map((it) => it.idx));
   const messages = extractMessages(block, roster);
-  const result = await chat(messages, signal);
+  const throwIfCancelled = () => {
+    if (signal?.aborted) throw new AiError('cancelled', 'AI 已取消');
+  };
+  const first = await chatOrBlocked(chat, messages, signal);
+  // 被挡（空回复）：先对半拆（新书被挡的 9 块对半拆后全过了，用的还是测过的模型）；
+  // 拆到单章还被挡，才换 Pro 做一次；仍不行就把这一章记进 missedIdx，不卡住整本。
+  const blocked = first === null;
+  let result: ChatResult;
+  if (first !== null) {
+    result = first;
+  } else if (block.items.length > 1) {
+    result = { content: '', finishReason: 'length' }; // 走下面「对半拆」那一支
+  } else {
+    throwIfCancelled();
+    const pro = fallback.proChat && (fallback.tracker ? fallback.tracker.take('extract') : true) ? fallback.proChat : null;
+    const viaPro = pro ? await chatOrBlocked(pro, messages, signal) : null;
+    if (viaPro === null) return { ...nothing(), missed: block.items.map((it) => it.idx) };
+    const parsed = viaPro.finishReason !== 'length' ? parseJsonBlock(viaPro.content) : null;
+    if (parsed) return { ...stampBlock(parsed, maxIdx, roster, block, direction), missed: [] };
+    // Pro 回了但截断 / 不是合法 JSON：能留的留下，不再花一次 Pro 重试。
+    const kept = salvageJson(viaPro.content);
+    return { ...(kept ? stampBlock(kept, maxIdx, roster, block, direction) : nothing()), missed: block.items.map((it) => it.idx) };
+  }
   const truncated = result.finishReason === 'length';
 
-  if (truncated && block.items.length > 1 && depth < MAX_SPLIT_DEPTH) {
+  if (truncated && block.items.length > 1 && (blocked || depth < MAX_SPLIT_DEPTH)) {
     const mid = Math.ceil(block.items.length / 2);
-    const left = await extractOneBlock(chat, { items: block.items.slice(0, mid) }, roster, signal, depth + 1, direction);
-    const right = await extractOneBlock(chat, { items: block.items.slice(mid) }, roster, signal, depth + 1, direction);
+    const left = await extractOneBlock(chat, { items: block.items.slice(0, mid) }, roster, signal, depth + 1, direction, fallback);
+    const right = await extractOneBlock(chat, { items: block.items.slice(mid) }, roster, signal, depth + 1, direction, fallback);
     return {
       partial: {
         characters: [...(left.partial.characters ?? []), ...(right.partial.characters ?? [])],
@@ -494,23 +537,22 @@ async function extractOneBlock(
 
   // 拆不动了还截断，或者返回的不是合法 JSON：先留下已经写完整的条目，再重试一次。
   let best = salvageJson(result.content);
-  if (signal?.aborted) throw new AiError('cancelled', 'AI 已取消');
-  const again = await chat(messages, signal);
-  if (again.finishReason !== 'length') {
+  throwIfCancelled();
+  // 重试这一次被挡（空回复）：当它什么都没回，留下第一次抢救出来的。
+  const again = await chatOrBlocked(chat, messages, signal);
+  if (again && again.finishReason !== 'length') {
     const parsed = parseJsonBlock(again.content);
     if (parsed) return { ...stampBlock(parsed, maxIdx, roster, block, direction), missed: [] };
   }
-  const second = salvageJson(again.content);
+  const second = again ? salvageJson(again.content) : null;
   if (entryCount(second) > entryCount(best)) best = second;
   // 还是不行：能留的留下，并把这几章记下来（不悄悄丢）。
-  const stamped: Stamped = best
-    ? stampBlock(best, maxIdx, roster, block, direction)
-    : { partial: { characters: [], terms: [], relations: [] }, rejected: [], identityCut: [], directionFixed: [] };
+  const stamped: Stamped = best ? stampBlock(best, maxIdx, roster, block, direction) : nothing();
   return { ...stamped, missed: block.items.map((it) => it.idx) };
 }
 
 export async function extractCodex(
-  deps: { chat: CodexChatFn },
+  deps: { chat: CodexChatFn; fallback?: ExtractFallback },
   params: {
     blocks: CodexBlock[];
     roster: RosterEntry[];
@@ -532,7 +574,9 @@ export async function extractCodex(
     async ({ b, i }) => {
       if (signal?.aborted) throw new AiError('cancelled', 'AI 已取消');
       const maxIdx = Math.max(...b.items.map((it) => it.idx));
-      const { partial, missed, rejected, identityCut, directionFixed } = await extractOneBlock(deps.chat, b, roster, signal, 0, params.direction ?? {});
+      const { partial, missed, rejected, identityCut, directionFixed } = await extractOneBlock(
+        deps.chat, b, roster, signal, 0, params.direction ?? {}, deps.fallback,
+      );
       results[i] = missed.length ? { maxIdx, partial, missedIdx: missed } : { maxIdx, partial };
       if (rejected.length) results[i].rejected = rejected;
       if (identityCut.length) results[i].identityCut = identityCut;

@@ -17,16 +17,25 @@
  *    所以重建到一半停下、出错重试、回前台续跑，后面的章照样会重做小结。
  *    旧版本图鉴还没重建时不变：旧小结照用，只增量扩展（版本容忍）。
  *  - 抽取没整理全的章记在 Codex.missedIdx 里，跟着图鉴一起存。
+ *
+ * 内容审核挡章兜底（2026-12-30，第二轮）：
+ *  - 章小结被挡不再卡住整本：换 Pro → 去背景 → 记占位（summarize.ts）；占位的章不喂给抽取。
+ *  - 抽取被挡：先对半拆，单章还被挡才换 Pro，仍不行进 missedIdx（codexExtract.ts）。
+ *  - 换 Pro 的次数整次整理共用一个上限（FallbackTracker）；用了几章、哪几章没做出来记在存档的
+ *    `fallback` 里（CodexFallbackInfo），界面据此写一行小字。
+ *  - 占位平时不重试；「重建图鉴」时把重建开始之前的占位重做一次（retryBefore 跟着存档走，
+ *    重建到一半停下再续跑也认，这次重建里新记的占位不会重复做）。
  */
 
 import type { FileGateway } from '../import/importBook';
 import type { BookRecord, BookRepository, ChapterRecord, SummaryRecord } from '../import/repository';
+import { FallbackTracker } from './blockedFallback';
 import { AiError, type ChatMessage, type ChatResult } from './client';
 import { CODEX_PROMPT_VERSION, EMPTY_CODEX, type Codex } from './codex';
 import { extractCodex, type CodexBlock, type CodexBlockResult, type RosterEntry } from './codexExtract';
 import { isCharacterDirty, isTermDirty, polishCodex, type PolishChatFn } from './codexPolish';
 import { mergeCodex } from './codexMerge';
-import { ensureSummaries, type SummarizeFn } from './summarize';
+import { ensureSummaries, isPlaceholderSummary, type SummarizeFn, type SummaryFallback } from './summarize';
 import { summaryBackground } from './summaryBackground';
 
 export { CODEX_PROMPT_VERSION };
@@ -45,8 +54,44 @@ export interface EnsureCodexDeps {
   polishChat: PolishChatFn;
   /** 章小结：autoOn 时补缺；图鉴是当前版本 / 重建时，旧版本的小结也用它重做（复用 ensureSummaries）。 */
   summarizeChat: SummarizeFn;
+  /** 章小结 / 弧小结被挡之后怎么兜底（换 Pro 的 chat、或者原模型重试）。不给 = 原模型重试一次。 */
+  summaryFallback?: Omit<SummaryFallback, 'tracker'>;
+  /** 抽取拆到单章还被挡时换 Pro 用的 chat（参数同 chat，只换模型）。没有 Pro 可换就不给。 */
+  extractProChat?: CodexChatFn;
   fs: FileGateway;
   repo: BookRepository;
+}
+
+/** 挡章兜底留在图鉴存档里的记录（只给界面那一行小字用；合并、润色都不看）。旧存档没有。 */
+export interface CodexFallbackInfo {
+  /** 小结是换 Pro 做成的章。 */
+  proIdx: number[];
+  /** 小结没做出来、只记了占位的章。 */
+  skippedIdx: number[];
+  /** 换 Pro 大约多花的钱（美元，按非高峰标价估，不是账单）。 */
+  proUsd: number;
+  /** 换 Pro 的次数到过上限，有的章没换成。 */
+  capHit?: boolean;
+  /** 最近一次「重建图鉴」开始的时间：这之前存下的占位，整理到它那一批时重做一次。 */
+  retryBefore?: number;
+}
+
+/** 存档里的图鉴 = Codex + 挡章兜底的记录。 */
+export interface StoredCodex extends Codex {
+  fallback?: CodexFallbackInfo;
+}
+
+/**
+ * 界面要显示的挡章兜底记录：只留读完的章（idx ≤ cutoff），没有可说的返回 null。
+ * 和 codexForCutoff 一样是展示门：存档里的章号可能超过读者现在的位置（往回翻）。
+ */
+export function codexFallbackForCutoff(codex: Codex, cutoff: number): CodexFallbackInfo | null {
+  const info = (codex as StoredCodex).fallback;
+  if (!info) return null;
+  const proIdx = (info.proIdx ?? []).filter((i) => i <= cutoff);
+  const skippedIdx = (info.skippedIdx ?? []).filter((i) => i <= cutoff);
+  if (!proIdx.length && !skippedIdx.length) return null;
+  return { proIdx, skippedIdx, proUsd: info.proUsd ?? 0, ...(info.capHit ? { capHit: true } : {}) };
 }
 
 export interface EnsureCodexParams {
@@ -57,6 +102,13 @@ export interface EnsureCodexParams {
   autoOn: boolean;
   /** 显式「重建图鉴」：忽略已缓存的 codex，从零重抽（仍受 cutoff/已缓存摘要约束）。 */
   forceRebuild?: boolean;
+  /** 换 Pro 的记账和上限。整理任务（codexJobs）出错重试时传同一个，上限按「一次整理」算；不给就这一次调用自己记。 */
+  fallbackTracker?: FallbackTracker;
+  /**
+   * 这次重建是什么时候开始的（forceRebuild 时用）。整理任务（codexJobs）在开始时定一次：第一次落库之前
+   * 出错重试，还是同一个时间点，这次重建里刚记的占位不会被当成「重建之前的」再做一遍。不给 = 现在。
+   */
+  rebuildStartedAt?: number;
   signal?: AbortSignal;
   /**
    * phase：summarize = 先补章节梗概（仅 autoOn）；extract = 抽取人物/设定；polish = 润色简介。
@@ -71,7 +123,8 @@ export interface EnsureCodexParams {
 export type CodexPhase = 'summarize' | 'extract' | 'polish';
 
 export interface EnsureCodexResult {
-  codex: Codex;
+  /** 带着 missedIdx 和挡章兜底的记录（fallback），和存档里的一样。 */
+  codex: StoredCodex;
   coveredUptoIdx: number;
   complete: boolean;
   /** 已存 codex 的 model/promptVersion 与当前不一致（UI 据此显示「重建图鉴」）。 */
@@ -131,18 +184,41 @@ export async function ensureCodex(deps: EnsureCodexDeps, params: EnsureCodexPara
     const versionMismatch = !!existingRecord && (existingRecord.model !== model || existingRecord.promptVersion !== CODEX_PROMPT_VERSION);
     // 新建 / 重建 / 已经是当前版本的图鉴：喂进去的小结必须是当前提示词版本。
     const strict = !existingRecord || existingRecord.promptVersion === CODEX_PROMPT_VERSION;
-    const loaded: Codex = existingRecord ? (JSON.parse(existingRecord.json) as Codex) : EMPTY_CODEX;
+    const loaded: StoredCodex = existingRecord ? (JSON.parse(existingRecord.json) as StoredCodex) : EMPTY_CODEX;
     let codex: Codex = plain(loaded);
     let coveredUptoIdx = existingRecord?.coveredUptoIdx ?? -1;
 
     // 没整理全的章：合并、润色都不带它，存档 / 返回时再挂回去。
     const missed = new Set<number>(loaded.missedIdx ?? []);
-    const withMissed = (c: Codex, extra: number[] = []): Codex => {
-      const all = [...new Set([...missed, ...extra])].sort((a, b) => a - b);
-      return all.length ? { ...plain(c), missedIdx: all } : plain(c);
+    // 挡章兜底的记账。重建：从零记，并把「这一刻之前的占位」标成要重做；否则接着存档里的记。
+    const tracker = params.fallbackTracker ?? new FallbackTracker();
+    const usdAtStart = tracker.usd;
+    const prior = loaded.fallback;
+    const retryBefore = forceRebuild ? (params.rebuildStartedAt ?? Date.now()) : prior?.retryBefore;
+    const priorProIdx = new Set<number>(prior?.proIdx ?? []);
+    const summaryByIdx = new Map<number, SummaryRecord>();
+    /** 这次调用里每存下一条章小结都过这里：存档里「上次是 Pro 做的」以这次为准。 */
+    const noteSummary = (r: SummaryRecord) => {
+      summaryByIdx.set(r.idx, r);
+      priorProIdx.delete(r.idx);
+    };
+    const fallbackInfo = (): CodexFallbackInfo | undefined => {
+      const proIdx = [...new Set([...priorProIdx, ...tracker.proIdx])].filter((i) => i <= cutoff).sort((a, b) => a - b);
+      const skippedIdx = [...summaryByIdx.values()].filter(isPlaceholderSummary).map((s) => s.idx).sort((a, b) => a - b);
+      const capHit = tracker.capHit || !!prior?.capHit;
+      if (!proIdx.length && !skippedIdx.length && !capHit && retryBefore == null) return undefined;
+      const proUsd = Math.round(((prior?.proUsd ?? 0) + tracker.usd - usdAtStart) * 10000) / 10000;
+      return { proIdx, skippedIdx, proUsd, ...(capHit ? { capHit } : {}), ...(retryBefore != null ? { retryBefore } : {}) };
     };
 
-    const put = async (snapshot: Codex, uptoIdx: number) => {
+    const withMissed = (c: Codex, extra: number[] = []): StoredCodex => {
+      const all = [...new Set([...missed, ...extra])].sort((a, b) => a - b);
+      const out: StoredCodex = all.length ? { ...plain(c), missedIdx: all } : plain(c);
+      const fallback = fallbackInfo();
+      return fallback ? { ...out, fallback } : out;
+    };
+
+    const put = async (snapshot: StoredCodex, uptoIdx: number) => {
       await deps.repo.putCodex({
         bookId: book.id,
         coveredUptoIdx: uptoIdx,
@@ -178,9 +254,11 @@ export async function ensureCodex(deps: EnsureCodexDeps, params: EnsureCodexPara
     // re-fetching per chapter / per batch inside the loop below (each fetch is a
     // native-bridge round-trip — the real-device freeze). ensureSummaries gets
     // this map handed in (`cached`) and reports back what it writes (`onSummary`).
-    const summaryByIdx = new Map<number, SummaryRecord>();
     for (const s of await deps.repo.listSummaries(book.id, 0, cutoff)) summaryByIdx.set(s.idx, s);
-    const summarizeDeps = { chat: deps.summarizeChat, fs: deps.fs, repo: deps.repo };
+    const summarizeDeps = {
+      chat: deps.summarizeChat, fs: deps.fs, repo: deps.repo,
+      fallback: { ...(deps.summaryFallback ?? { retrySame: true }), tracker },
+    };
     const summaryMode = strict ? ('prompt' as const) : false;
 
     const availableIdx: number[] = [];
@@ -199,6 +277,8 @@ export async function ensureCodex(deps: EnsureCodexDeps, params: EnsureCodexPara
       if (upto < 0) return;
       await ensureSummaries(summarizeDeps, {
         book, chapters, cutoff: upto, model, signal, upgradeStale: summaryMode, fillMissing: autoOn,
+        retryPlaceholdersBefore: retryBefore,
+        onSummary: noteSummary,
         onProgress: (d, t) => onProgress?.(d, t, 'summarize', { done: Math.max(0, upto + 1 - t + d), total: totalChapters, ratio: ratioNow() }),
       });
     };
@@ -221,8 +301,13 @@ export async function ensureCodex(deps: EnsureCodexDeps, params: EnsureCodexPara
     };
 
     const finish = async (): Promise<EnsureCodexResult> => {
+      const before = JSON.stringify(fallbackInfo() ?? null);
       await settleSummaries();
       await runPolishIfDirty();
+      // 收尾那次补小结 / 并弧又换过 Pro、又记了占位：把记录补存一次。旧版本的图鉴不补存——
+      // 存档会盖上当前的版本标记，不能只为这一行小字就让「该重建了」的提示消失。
+      const changed = JSON.stringify(fallbackInfo() ?? null) !== before;
+      if (changed && !versionMismatch && (existingRecord || coveredUptoIdx >= 0)) await persist(coveredUptoIdx);
       const complete = autoOn ? true : await isCoverageComplete(deps.repo, book.id, cutoff);
       return { codex: withMissed(codex), coveredUptoIdx, complete, versionMismatch };
     };
@@ -259,7 +344,8 @@ export async function ensureCodex(deps: EnsureCodexDeps, params: EnsureCodexPara
           arcs: false,
           background: () => background,
           cached: summaryByIdx,
-          onSummary: (r) => summaryByIdx.set(r.idx, r),
+          onSummary: noteSummary,
+          retryPlaceholdersBefore: retryBefore,
           onProgress: (d, t) => {
             batchSummaryTotal = Math.min(t, batchLen);
             batchSummaryDone = Math.min(d, batchSummaryTotal);
@@ -270,15 +356,30 @@ export async function ensureCodex(deps: EnsureCodexDeps, params: EnsureCodexPara
       }
       throwIfCancelled();
 
-      const codexBlocks: CodexBlock[] = batch.map((idxs) => ({
-        items: idxs.map((idx) => ({ idx, summary: summaryByIdx.get(idx)?.summary ?? '' })),
-      }));
+      // 占位的章不喂给抽取（那句话不是这一章的内容）。整块都是占位的块不发请求，直接算做完。
+      const codexBlocks: CodexBlock[] = [];
+      const liveAt: number[] = []; // codexBlocks 里第 k 块 = batch 里第 liveAt[k] 块
+      batch.forEach((idxs, at) => {
+        const items = idxs
+          .filter((idx) => { const s = summaryByIdx.get(idx); return !s || !isPlaceholderSummary(s); })
+          .map((idx) => ({ idx, summary: summaryByIdx.get(idx)?.summary ?? '' }));
+        if (items.length) {
+          codexBlocks.push({ items });
+          liveAt.push(at);
+        }
+      });
 
       // 批内提前存：3 路并发，块不一定按顺序做完，只有「从头数起连续做完」的那几块才能算数
       //（coveredUptoIdx 不许跳过没做的章）。存的是 base + 这几块合并后的一份快照，本批正在跑的
       // 请求看到的名册不变；整批做完仍然是 base + 全部块一次合并，和以前一样。
       const base = codex;
       const got: (CodexBlockResult | undefined)[] = new Array(batch.length);
+      batch.forEach((idxs, at) => {
+        if (liveAt.includes(at)) return;
+        got[at] = { maxIdx: Math.max(...idxs), partial: { characters: [], terms: [], relations: [] } };
+        doneChapters += idxs.length;
+        batchExtracted += idxs.length;
+      });
       let savedPrefix = 0;
       let open = true;
       let saveChain: Promise<void> = Promise.resolve();
@@ -295,18 +396,18 @@ export async function ensureCodex(deps: EnsureCodexDeps, params: EnsureCodexPara
         saveChain = saveChain.then(() => put(snapshot, upto)).catch(() => undefined);
       };
 
-      let results: CodexBlockResult[];
       try {
-        results = await extractCodex(
-          { chat: deps.chat },
+        await extractCodex(
+          { chat: deps.chat, fallback: { proChat: deps.extractProChat, tracker } },
           {
             blocks: codexBlocks,
             roster: rosterFrom(codex),
             signal,
-            onBlock: (i, r) => {
-              got[i] = r;
-              doneChapters += batch[i].length;
-              batchExtracted += batch[i].length;
+            onBlock: (k, r) => {
+              const at = liveAt[k];
+              got[at] = r;
+              doneChapters += batch[at].length;
+              batchExtracted += batch[at].length;
               saveContiguous();
             },
             onProgress: (d) => onProgress?.(doneBlocks + d, blocks.length, 'extract', chapterProgress()),
@@ -320,6 +421,7 @@ export async function ensureCodex(deps: EnsureCodexDeps, params: EnsureCodexPara
       }
       open = false;
       await saveChain;
+      const results = got as CodexBlockResult[];
       codex = plain(mergeCodex(codex, results));
       for (const r of results) for (const i of r.missedIdx ?? []) missed.add(i);
       doneBlocks += batch.length;
