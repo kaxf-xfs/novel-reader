@@ -15,6 +15,7 @@ import { AiError, type ChatMessage, type ChatResult } from './client';
 import { RELATION_KINDS, type Character, type Codex, type Relation, type Term, type TermCategory } from './codex';
 import { checkEvidence, checkIdentity, EVIDENCE_KINDS, nameForms, summaryLines, type EvidenceKind, type EvidenceVerdict } from './kinEvidence';
 import { kinRole } from './kinTerm';
+import { DIRECTED_KINDS, rankDirection, type DirectionRule } from './rankDirection';
 import { runPool } from './summarize';
 
 export interface CodexSummaryItem {
@@ -50,6 +51,24 @@ export interface CodexBlockResult {
   /** 原句核对没过的关系 / 被去掉亲属说法的身份（v4）。只给离线审计用，合并、存档都不看。 */
   rejected?: RejectedRelation[];
   identityCut?: { name: string; before: string; after: string }[];
+  /** 代码判方向对调过的上下级 / 主仆 / 师徒（from / to 是对调之后的）。只给离线审计用。 */
+  directionFixed?: DirectionFixed[];
+}
+
+/** 代码判方向对调过的一条关系（见 rankDirection.ts）。 */
+export interface DirectionFixed {
+  from: string;
+  to: string;
+  kind: string;
+  note?: string;
+  rule: DirectionRule;
+  idx: number;
+}
+
+/** 代码判方向的开关。默认开 A～C；nameHint 是可选的第 5 条，默认关；off 整个关掉（离线对照用）。 */
+export interface DirectionOptions {
+  off?: boolean;
+  nameHint?: boolean;
 }
 
 type CodexChatFn = (messages: ChatMessage[], signal?: AbortSignal) => Promise<ChatResult>;
@@ -290,9 +309,15 @@ export function normalizeRelationKind(kindRaw: string, noteRaw?: unknown): { kin
   return note ? { kind, note } : { kind };
 }
 
-/** 同一块里算不算重复：亲属连说明一起比（和合并的去重键一致，同一对人的不同说明都留下）。 */
+/**
+ * 同一块里算不算重复：亲属连说明一起比（和合并的去重键一致，同一对人的不同说明都留下）。
+ * 上下级 / 主仆 / 师徒不分方向：同一对人正反各写一条的只留先写的那条（合并的去重键同样不分方向）。
+ */
 function sameRelation(a: Relation, b: Relation): boolean {
-  if (a.from !== b.from || a.to !== b.to || a.kind !== b.kind) return false;
+  if (a.kind !== b.kind) return false;
+  const same = a.from === b.from && a.to === b.to;
+  if (DIRECTED_KINDS.has(a.kind)) return same || (a.from === b.to && a.to === b.from);
+  if (!same) return false;
   return a.kind !== '亲属' || (a.note ?? '') === (b.note ?? '');
 }
 
@@ -308,9 +333,10 @@ interface Stamped {
   partial: Partial<Codex>;
   rejected: RejectedRelation[];
   identityCut: { name: string; before: string; after: string }[];
+  directionFixed: DirectionFixed[];
 }
 
-function stampBlock(raw: RawExtraction, maxIdx: number, roster: RosterEntry[], block: CodexBlock): Stamped {
+function stampBlock(raw: RawExtraction, maxIdx: number, roster: RosterEntry[], block: CodexBlock, direction: DirectionOptions = {}): Stamped {
   const owner = rosterOwners(roster);
   const rawCharacters = arrayOf<RawCharacter>(raw.characters).filter(
     (rc) => rc && typeof rc.name === 'string' && rc.name.trim(), // 坏实体跳过，不影响其余
@@ -335,6 +361,7 @@ function stampBlock(raw: RawExtraction, maxIdx: number, roster: RosterEntry[], b
   };
   const rejected: RejectedRelation[] = [];
   const identityCut: Stamped['identityCut'] = [];
+  const directionFixed: DirectionFixed[] = [];
 
   const characters: Character[] = [];
   for (const rc of rawCharacters) {
@@ -407,12 +434,23 @@ function stampBlock(raw: RawExtraction, maxIdx: number, roster: RosterEntry[], b
         continue;
       }
     }
+    if (!direction.off && DIRECTED_KINDS.has(norm.kind)) {
+      // 上下级 / 主仆 / 师徒：说明自己写明了 from 在下的才对调，拿不准不动
+      const rule = rankDirection(
+        { kind: norm.kind, note: norm.note, fromForms: formsOf(from), toForms: formsOf(to) },
+        { nameHint: direction.nameHint },
+      );
+      if (rule) {
+        [from, to] = [to, from];
+        directionFixed.push({ from, to, ...norm, rule, idx: maxIdx });
+      }
+    }
     const rel: Relation = { from, to, ...norm, idx: maxIdx };
     if (relations.some((r) => sameRelation(r, rel))) continue;
     relations.push(rel);
   }
 
-  return { partial: { characters, terms, relations }, rejected, identityCut };
+  return { partial: { characters, terms, relations }, rejected, identityCut, directionFixed };
 }
 
 interface BlockOutcome extends Stamped {
@@ -425,6 +463,7 @@ async function extractOneBlock(
   roster: RosterEntry[],
   signal: AbortSignal | undefined,
   depth: number,
+  direction: DirectionOptions,
 ): Promise<BlockOutcome> {
   const maxIdx = Math.max(...block.items.map((it) => it.idx));
   const messages = extractMessages(block, roster);
@@ -433,8 +472,8 @@ async function extractOneBlock(
 
   if (truncated && block.items.length > 1 && depth < MAX_SPLIT_DEPTH) {
     const mid = Math.ceil(block.items.length / 2);
-    const left = await extractOneBlock(chat, { items: block.items.slice(0, mid) }, roster, signal, depth + 1);
-    const right = await extractOneBlock(chat, { items: block.items.slice(mid) }, roster, signal, depth + 1);
+    const left = await extractOneBlock(chat, { items: block.items.slice(0, mid) }, roster, signal, depth + 1, direction);
+    const right = await extractOneBlock(chat, { items: block.items.slice(mid) }, roster, signal, depth + 1, direction);
     return {
       partial: {
         characters: [...(left.partial.characters ?? []), ...(right.partial.characters ?? [])],
@@ -444,12 +483,13 @@ async function extractOneBlock(
       missed: [...left.missed, ...right.missed],
       rejected: [...left.rejected, ...right.rejected],
       identityCut: [...left.identityCut, ...right.identityCut],
+      directionFixed: [...left.directionFixed, ...right.directionFixed],
     };
   }
 
   if (!truncated) {
     const parsed = parseJsonBlock(result.content);
-    if (parsed) return { ...stampBlock(parsed, maxIdx, roster, block), missed: [] };
+    if (parsed) return { ...stampBlock(parsed, maxIdx, roster, block, direction), missed: [] };
   }
 
   // 拆不动了还截断，或者返回的不是合法 JSON：先留下已经写完整的条目，再重试一次。
@@ -458,14 +498,14 @@ async function extractOneBlock(
   const again = await chat(messages, signal);
   if (again.finishReason !== 'length') {
     const parsed = parseJsonBlock(again.content);
-    if (parsed) return { ...stampBlock(parsed, maxIdx, roster, block), missed: [] };
+    if (parsed) return { ...stampBlock(parsed, maxIdx, roster, block, direction), missed: [] };
   }
   const second = salvageJson(again.content);
   if (entryCount(second) > entryCount(best)) best = second;
   // 还是不行：能留的留下，并把这几章记下来（不悄悄丢）。
   const stamped: Stamped = best
-    ? stampBlock(best, maxIdx, roster, block)
-    : { partial: { characters: [], terms: [], relations: [] }, rejected: [], identityCut: [] };
+    ? stampBlock(best, maxIdx, roster, block, direction)
+    : { partial: { characters: [], terms: [], relations: [] }, rejected: [], identityCut: [], directionFixed: [] };
   return { ...stamped, missed: block.items.map((it) => it.idx) };
 }
 
@@ -479,6 +519,8 @@ export async function extractCodex(
     /** 每做完一块就报一次（i = 这一块在 blocks 里的位置）；在 onProgress 之前调。 */
     onBlock?: (i: number, result: CodexBlockResult) => void;
     concurrency?: number;
+    /** 代码判方向的开关（默认开，第 5 条默认关）。 */
+    direction?: DirectionOptions;
   },
 ): Promise<CodexBlockResult[]> {
   const { blocks, roster, signal, onProgress, concurrency = 3 } = params;
@@ -490,10 +532,11 @@ export async function extractCodex(
     async ({ b, i }) => {
       if (signal?.aborted) throw new AiError('cancelled', 'AI 已取消');
       const maxIdx = Math.max(...b.items.map((it) => it.idx));
-      const { partial, missed, rejected, identityCut } = await extractOneBlock(deps.chat, b, roster, signal, 0);
+      const { partial, missed, rejected, identityCut, directionFixed } = await extractOneBlock(deps.chat, b, roster, signal, 0, params.direction ?? {});
       results[i] = missed.length ? { maxIdx, partial, missedIdx: missed } : { maxIdx, partial };
       if (rejected.length) results[i].rejected = rejected;
       if (identityCut.length) results[i].identityCut = identityCut;
+      if (directionFixed.length) results[i].directionFixed = directionFixed;
       params.onBlock?.(i, results[i]);
       done += 1;
       onProgress?.(done, blocks.length);

@@ -639,3 +639,42 @@ describe('mergeCodex — 认人规则（审计翻车实例）', () => {
     expect(once.relations[0]).toEqual({ from: '厉飞雨', to: '韩立', kind: '同门', idx: 10 }); // 悬着的接上了
   });
 });
+
+describe('mergeCodex — 上下级 / 主仆 / 师徒两个方向都有的只留最早那条', () => {
+  const blockOf = (maxIdx: number, relations: { from: string; to: string; kind: string; note?: string }[]): CodexBlockResult => ({
+    maxIdx,
+    partial: {
+      characters: [char({ name: '魏虎', firstChapterIdx: maxIdx }), char({ name: '吕坤平', firstChapterIdx: maxIdx })],
+      terms: [],
+      relations: relations.map((r) => ({ ...r, idx: maxIdx })),
+    },
+  });
+
+  it('后面的块把同一对人反着又写了一遍：不收；别的 kind 照旧按方向分', () => {
+    const merged = mergeCodex(EMPTY_CODEX, [
+      blockOf(15, [{ from: '魏虎', to: '吕坤平', kind: '上下级', note: '头领与部将' }, { from: '魏虎', to: '吕坤平', kind: '敌对' }]),
+      blockOf(40, [
+        { from: '吕坤平', to: '魏虎', kind: '上下级', note: '听他调度' },
+        { from: '吕坤平', to: '魏虎', kind: '主仆' },
+        { from: '吕坤平', to: '魏虎', kind: '敌对' },
+      ]),
+      blockOf(60, [{ from: '魏虎', to: '吕坤平', kind: '主仆' }, { from: '魏虎', to: '吕坤平', kind: '师徒' }, { from: '吕坤平', to: '魏虎', kind: '师徒' }]),
+    ]);
+    expect(merged.relations.map((r) => `${r.from}>${r.to}:${r.kind}@${r.idx}`)).toEqual([
+      '魏虎>吕坤平:上下级@15', '魏虎>吕坤平:敌对@15', '吕坤平>魏虎:主仆@40', '吕坤平>魏虎:敌对@40', '魏虎>吕坤平:师徒@60',
+    ]);
+    expect(merged.relations.every((r) => r.flippedAt === undefined)).toBe(true);
+  });
+
+  it('旧图鉴里正反各存了一条的，再合并时收成一条', () => {
+    const old: Codex = {
+      characters: [char({ name: '魏虎' }), char({ name: '吕坤平' })],
+      terms: [],
+      relations: [
+        { from: '吕坤平', to: '魏虎', kind: '上下级', idx: 8 },
+        { from: '魏虎', to: '吕坤平', kind: '上下级', idx: 15 },
+      ],
+    };
+    expect(mergeCodex(old, []).relations).toEqual([{ from: '吕坤平', to: '魏虎', kind: '上下级', idx: 8 }]);
+  });
+});
