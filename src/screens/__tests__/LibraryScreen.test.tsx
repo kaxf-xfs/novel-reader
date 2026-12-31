@@ -98,14 +98,14 @@ describe('LibraryScreen', () => {
     type AlertButton = { text?: string; style?: string; onPress?: () => void | Promise<void> };
     /** 记下每次 Alert：第一次是长按菜单，之后是结果提示。 */
     function captureAlerts() {
-      const calls: Array<{ title: string; buttons: AlertButton[] }> = [];
-      jest.spyOn(Alert, 'alert').mockImplementation((title, _message, buttons) => {
-        calls.push({ title, buttons: (buttons ?? []) as AlertButton[] });
+      const calls: Array<{ title: string; message?: string; buttons: AlertButton[] }> = [];
+      jest.spyOn(Alert, 'alert').mockImplementation((title, message, buttons) => {
+        calls.push({ title, message, buttons: (buttons ?? []) as AlertButton[] });
       });
       return calls;
     }
     const texts = (buttons: AlertButton[]) => buttons.map((b) => b.text);
-    const fakeActions = (outcome: 'ok' | 'rate-limited' | 'failed' = 'ok') => ({
+    const fakeActions = (outcome: 'ok' | 'not-synced' | 'rate-limited' | 'busy' | 'failed' = 'ok') => ({
       regenerate: jest.fn(async () => outcome),
       remove: jest.fn(async () => {}),
     });
@@ -145,10 +145,12 @@ describe('LibraryScreen', () => {
     });
 
     it.each([
-      ['ok', '已经让电脑重画了'],
-      ['rate-limited', '刚重画过'],
-      ['failed', '没连上电脑'],
-    ] as const)('点「重新生成封面」：让电脑重画这本书，结果 %s → 提示「%s」', async (outcome, title) => {
+      ['ok', '已经让电脑重画了', '画好会自动换上。'],
+      ['not-synced', '电脑还没收到这本书', '过一会儿再试。'],
+      ['rate-limited', '刚重画过', '同一本书一小时只能重画一次，晚点再试。'],
+      ['busy', '电脑那边暂时排不上', '晚点再试。'],
+      ['failed', '没连上电脑', '电脑上的写作服务没开，或者现在连不到它。'],
+    ] as const)('点「重新生成封面」：让电脑重画这本书，结果 %s → 提示「%s」', async (outcome, title, message) => {
       const { repo, fs } = makeSetup();
       const book = await seedReader(repo, fs, { title: '长夜行', chapters: ONE_CHAPTER });
       const covers = fakeActions(outcome);
@@ -156,10 +158,42 @@ describe('LibraryScreen', () => {
 
       const { findByText } = renderLib(repo, fs, () => {}, undefined, covers);
       fireEvent(await findByText('长夜行'), 'longPress');
-      await alerts[0].buttons.find((b) => b.text === '重新生成封面')!.onPress!();
+      await act(async () => {
+        await alerts[0].buttons.find((b) => b.text === '重新生成封面')!.onPress!();
+      });
 
       expect(covers.regenerate).toHaveBeenCalledWith(book.id);
       expect(alerts[1].title).toBe(title);
+      expect(alerts[1].message).toBe(message);
+    });
+
+    it('点了「重新生成封面」、电脑还没回话：先挂一句「正在联系电脑…」，有结果了就收掉', async () => {
+      const { repo, fs } = makeSetup();
+      await seedReader(repo, fs, { title: '长夜行', chapters: ONE_CHAPTER });
+      let answer: (o: 'failed') => void = () => {};
+      const covers = {
+        regenerate: jest.fn(() => new Promise<'failed'>((resolve) => (answer = resolve))),
+        remove: jest.fn(async () => {}),
+      };
+      const alerts = captureAlerts();
+
+      const { findByText, queryByText } = renderLib(repo, fs, () => {}, undefined, covers);
+      fireEvent(await findByText('长夜行'), 'longPress');
+      expect(queryByText('正在联系电脑…')).toBeNull();
+
+      let done: void | Promise<void>;
+      act(() => {
+        done = alerts[0].buttons.find((b) => b.text === '重新生成封面')!.onPress!();
+      });
+      expect(queryByText('正在联系电脑…')).toBeTruthy();
+      expect(alerts).toHaveLength(1); // 还没弹结果
+
+      await act(async () => {
+        answer('failed');
+        await done;
+      });
+      expect(queryByText('正在联系电脑…')).toBeNull();
+      expect(alerts[1].title).toBe('没连上电脑');
     });
 
     it('删书：把这本书的本地封面一起删掉', async () => {

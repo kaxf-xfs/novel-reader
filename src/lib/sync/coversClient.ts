@@ -4,7 +4,8 @@
  * 接口（电脑端 ai-writer 照同一份契约做）：
  *   GET  /api/reader-covers                    → { ok, covers: [{ bookId, version, path }], pending }
  *   GET  /api/reader-covers/image?bookId=&v=   → image/jpeg
- *   POST /api/reader-covers/regenerate {bookId} → { ok }；同一本 1 小时内第二次 429
+ *   POST /api/reader-covers/regenerate {bookId} → { ok }；同一本 1 小时内第二次 429、队列满了也是 429
+ *        （回包 `{ ok:false, error }`，靠 error 里的字分辨）；电脑还没见过这本书 404
  * 都带口令头 `x-reader-sync-token`（和 /api/reader-sync 同一个）。
  *
  * 地址和 upload.ts 一样：用「创作」那边的地址表 + WriterClient 探路（家里局域网 / 隧道）。
@@ -29,6 +30,11 @@ export const READER_COVERS_REGENERATE_PATH = '/api/reader-covers/regenerate';
 const IMAGE_PATH_PREFIX = '/api/reader-covers/';
 
 const LIST_TIMEOUT_MS = 15_000;
+/**
+ * 「重新生成」是用户点的，等着看结果：整件事（探地址 + 发请求）最多等这么久，到点就当没连上。
+ * 不设的话电脑关机时要等 15～20 秒（探地址 15 秒 + 查网 5 秒）才有回音。
+ */
+export const REGENERATE_TIMEOUT_MS = 8_000;
 
 export const COVER_POLL_INTERVAL_MS = 30_000;
 export const COVER_POLL_WINDOW_MS = 10 * 60_000;
@@ -50,7 +56,26 @@ export interface CoverList {
   pending: number;
 }
 
-export type RegenerateOutcome = 'ok' | 'rate-limited' | 'failed';
+/**
+ * 「重新生成」的结果：
+ *  - ok            电脑收下了，排队去画
+ *  - not-synced    电脑还没收到这本书（404：刚导入，同步还没推上去）
+ *  - rate-limited  这本书一小时内已经重画过一次（429）
+ *  - busy          电脑那边排不上（429 的其它原因，比如队列满了）
+ *  - failed        没连上 / 超时 / 别的错
+ */
+export type RegenerateOutcome = 'ok' | 'not-synced' | 'rate-limited' | 'busy' | 'failed';
+
+/** 429 是哪一种：回包的 error 里提到「一小时」的是限频，其余（队列满、认不出来的）都算排不上。 */
+function classifyTooMany(text: string): RegenerateOutcome {
+  try {
+    const error = (JSON.parse(text) as { error?: unknown } | null)?.error;
+    if (typeof error === 'string' && /一小时|1\s*小时/.test(error)) return 'rate-limited';
+  } catch {
+    // 回的不是 JSON：按排不上算
+  }
+  return 'busy';
+}
 
 export interface CoversApi {
   fetchList(): Promise<CoverList>;
@@ -148,18 +173,30 @@ export function createCoversApi(deps: CoversApiDeps): CoversApi {
 
     async regenerate(bookId) {
       if (!isValidCoverBookId(bookId)) return 'failed';
-      try {
-        const base = await baseUrl();
-        const res = await send('POST', base + READER_COVERS_REGENERATE_PATH, JSON.stringify({ bookId }));
-        if (res.status === 429) return 'rate-limited';
-        if (res.status < 200 || res.status >= 300) return 'failed';
+      const attempt = async (): Promise<RegenerateOutcome> => {
         try {
-          return (JSON.parse(res.text) as { ok?: unknown } | null)?.ok === true ? 'ok' : 'failed';
+          const base = await baseUrl();
+          const res = await send('POST', base + READER_COVERS_REGENERATE_PATH, JSON.stringify({ bookId }));
+          if (res.status === 404) return 'not-synced';
+          if (res.status === 429) return classifyTooMany(res.text);
+          if (res.status < 200 || res.status >= 300) return 'failed';
+          try {
+            return (JSON.parse(res.text) as { ok?: unknown } | null)?.ok === true ? 'ok' : 'failed';
+          } catch {
+            return 'failed';
+          }
         } catch {
           return 'failed';
         }
-      } catch {
-        return 'failed';
+      };
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timedOut = new Promise<RegenerateOutcome>((resolve) => {
+        timer = setTimeout(() => resolve('failed'), REGENERATE_TIMEOUT_MS);
+      });
+      try {
+        return await Promise.race([attempt(), timedOut]);
+      } finally {
+        clearTimeout(timer);
       }
     },
 
