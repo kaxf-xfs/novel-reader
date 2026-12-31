@@ -57,6 +57,27 @@ node scripts/codex-audit/run.mjs replay-merge --out $V/motian --show "孙师兄,
 - **B**：A + 抽取提示词后面加约束（别名只收专名、关系用固定词表并带说明和方向、只收人）+ 进合并前机械清洗。提示词和清洗都在 chat 包装里做，`ensureCodex` / `mergeCodex` 仍是生产代码。
 - **C**：B + 合并认人规则原型（`alignResult`：名字精确优先，别名只在独属一人时才当钥匙，别名撞别人的不收）+ 同一对人同类关系只留最新（`latestRelations`）。编排照 `ensureCodex` 重写在脚本里。
 
+### pilot：用现行 `src/` 代码只重跑抽取（2026-12-30 第二轮先验加的）
+
+A / B / C 是在脚本里改提示词；`pilot` 不改，提示词、清洗、原句核对、名册都是 `src/lib/ai` 现在的样子，所以改了抽取代码想先验时用它：
+
+```bash
+V=/d/Games/ai-writer/tmp/codex-fix-verify2-20261230      # 有 summaries.json 的基线目录
+O=/d/Games/ai-writer/tmp/atlas-extract-pilot-20261230
+node scripts/codex-audit/run.mjs variant --variant pilot --chapters 320 --from $V/mushoku --out $O/mushoku              # 块 8（线上）
+node scripts/codex-audit/run.mjs variant --variant pilot --chapters 320 --block 15 --from $V/mushoku --out $O/mushoku-b15
+node scripts/codex-audit/run.mjs variant --variant pilot --replay 1 --chapters 320 --from $O/mushoku --out $O/mushoku   # 零花费重放
+node scripts/codex-audit/run.mjs bg-f3 --codex $O/mushoku/codex.json --at 120,200,321
+```
+
+- 复用 `--from` 的章小结，不做小结、不润色。编排照 `ensureCodex`（`--block` 章一块、5 块一批、一批共用名册），调模型的参数照线上抽取（16000 / 0.2 / json_object / 60 秒）。花费超过 `--max-usd`（默认 0.15）就停。
+- 除了 `codex.json`、`codex-calls.json`、`usage.json`，多写 `rejected.json`（原句核对没过、没收的亲属 / 夫妻 / 恋人，带原因和模型给的出处）和 `identity-cut.json`（被去掉亲属说法的身份）。
+- `--replay 1`：不调模型，拿 `--out` 目录里录下的回包按整份请求对号，用现行代码重新清洗、核对、合并。只改了核对 / 清洗规则（没改提示词、名册）时用它重算。名册由人物表生成，核对只动关系和身份，所以重放和实跑逐条一致；改了会影响人物表的规则就对不上号，会报错。
+- `bg-f3`：离线预览「章小结背景按 F3 算」会写出什么（身份不带亲属字眼、亲属词按哪一层关系比），同时打印线上现行 `summaryBackground` 的结果。线上代码没改。
+- 注意：v4 起亲属 / 夫妻 / 恋人没有 `evidence` 就不收，所以拿 v3 的录像（`codex-fix-verify*-20261230`）跑 `replay-merge`，这三类关系会全部被丢掉——要看 v3 录像请用 v3 的代码。
+
+结果见 `docs/reports/2026-12-30-atlas-extract-pilot.md`。
+
 ## 两个小分析脚本（Python，读 `D:/Games/ai-writer/tmp/codex-audit-out/<目录名>/`）
 
 ```bash

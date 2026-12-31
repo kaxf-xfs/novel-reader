@@ -13,6 +13,8 @@
 
 import { AiError, type ChatMessage, type ChatResult } from './client';
 import { RELATION_KINDS, type Character, type Codex, type Relation, type Term, type TermCategory } from './codex';
+import { checkEvidence, checkIdentity, EVIDENCE_KINDS, nameForms, summaryLines, type EvidenceKind, type EvidenceVerdict } from './kinEvidence';
+import { kinRole } from './kinTerm';
 import { runPool } from './summarize';
 
 export interface CodexSummaryItem {
@@ -27,6 +29,19 @@ export interface CodexBlock {
 export interface RosterEntry {
   name: string;
   aliases: string[];
+  /** 这个人最新的所属势力（v4）：只给模型认人用，见 ensureCodex 的 rosterFrom。 */
+  group?: string;
+}
+
+/** 原句核对没过、没收进图鉴的一条关系（只给离线审计看「丢的该不该丢」，不存）。 */
+export interface RejectedRelation {
+  from: string;
+  to: string;
+  kind: string;
+  note?: string;
+  evidence?: string;
+  reason: Exclude<EvidenceVerdict, 'ok'>;
+  idx: number;
 }
 
 export interface CodexBlockResult {
@@ -34,6 +49,9 @@ export interface CodexBlockResult {
   partial: Partial<Codex>;
   /** 这一块里没整理全的章（截断 / 坏 JSON，重试后仍然如此）。没有就不带。 */
   missedIdx?: number[];
+  /** 原句核对没过的关系 / 被去掉亲属说法的身份（v4）。只给离线审计用，合并、存档都不看。 */
+  rejected?: RejectedRelation[];
+  identityCut?: { name: string; before: string; after: string }[];
 }
 
 type CodexChatFn = (messages: ChatMessage[], signal?: AbortSignal) => Promise<ChatResult>;
@@ -60,6 +78,7 @@ interface RawRelation {
   to?: unknown;
   kind?: unknown;
   note?: unknown;
+  evidence?: unknown;
 }
 interface RawExtraction {
   characters?: RawCharacter[];
@@ -70,6 +89,9 @@ interface RawExtraction {
 /**
  * 抽取规矩（审计变体 B 实测过的那一段，加了「不和」一档）。
  * 改这里的措辞等于换了一版没测过的提示词：动之前先看 docs/reports/2026-12-30-codex-prompt-summary-fix.md。
+ *
+ * v4（2026-12-30，第二轮先验，docs/reports/2026-12-30-atlas-extract-pilot.md）：加第 6～8 条——
+ * 亲属 / 夫妻 / 恋人只收小结明写的、亲属说明写单边称谓由代码判方向（F1），每条带小结原句当出处（F2）。
  */
 const EXTRACT_RULES =
   '补充要求（优先于上面的说明）：\n' +
@@ -78,15 +100,30 @@ const EXTRACT_RULES =
   '3. aliases 只收这个人专有的叫法：全名、小名、绰号、封号、化名。不收：辈分和亲属称呼（师兄、老师、哥哥、夫君、三叔）、职位（门主、长老）、代词和泛称（我、主角、少女、老者）、外貌描写（白发少女）、别人的名字。' +
   '两个人是不是同一个人拿不准时，当成两个人，不要互相写进 aliases。\n' +
   `4. relations 只记到这批结束时还成立的、持续的关系，不记一次性的举动（交谈、行礼、送东西、切磋一场）。kind 只能从这些词里选一个：${RELATION_KINDS.join('、')}。` +
-  '每条再带一个 "note"（12 字以内，说清具体是什么，如「父子」「表面师徒，暗中利用」）。' +
-  '方向：师徒是师→徒，亲属是长→幼，主仆是主→仆，上下级是上→下，其余随意。同一对人在这批里关系变了，只写最后的样子。' +
+  '每条再带一个 "note"（12 字以内，说清具体是什么，如「同门师兄弟」「表面师徒，暗中利用」）。' +
+  '方向：师徒是师→徒，主仆是主→仆，上下级是上→下，其余随意（亲属见第 7 条）。同一对人在这批里关系变了，只写最后的样子。' +
   '「敌对」只用在原文明写了一方要害另一方、或两方是敌对阵营的时候；有过节、口角、吃醋、互相看不顺眼，但没到要害对方的，用「不和」；比试切磋、一时误会不算关系，不要记。每批 relations 不超过 30 条。\n' +
-  '5. 每个人的 events 不超过 6 条，只记要紧的。';
+  '5. 每个人的 events 不超过 6 条，只记要紧的。\n' +
+  '6. 亲属、夫妻、恋人只在小结里明写了这层关系时才记（如「甲是乙的父亲」「乙（甲之女）」「两人成婚」）。' +
+  '住在一家、被当成家人、称呼（叔父、父亲大人、哥哥、师兄）、玩笑、自称、旁人的猜测都不算；' +
+  '小结没明写、要靠推的（甲是乙的父亲、乙和丙是兄妹，所以甲是丙的父亲）也不记；以前可能提过、这批小结没写的也不记；拿不准就不记。' +
+  '人物 identity 里的亲属说法（「某某之父」「某某的妹妹」）同样只写小结明写的。\n' +
+  '7. 亲属的 note 写「from 是 to 的什么人」里的那个称谓，只写一头：from 是保罗、to 是鲁迪乌斯，note 写「父亲」；' +
+  'from 是艾莉丝、to 是艾伦，note 写「妹妹」。可以带「养」「继」「义」「名义上的」「远房堂」这类修饰，后面可以用逗号补半句。' +
+  '不要写「父子」「兄妹」这种两头并称的词。谁写在 from 都可以，称谓跟着 from 走。\n' +
+  '8. 亲属、夫妻、恋人每条必须带 "evidence"：从小结里原样抄一句（60 字以内，一个字都不要改，不要把两处拼在一起），' +
+  '这句话里要同时写着这两个人，并且明写了这层关系。抄不出这样的一句，就不要输出这条关系。别的关系不用带 evidence。';
+
+function rosterLine(r: RosterEntry): string {
+  const group = r.group ? `［${r.group}］` : '';
+  return `- ${r.name}${group}${r.aliases.length ? '（别名：' + r.aliases.join('、') + '）' : ''}`;
+}
 
 function extractMessages(block: CodexBlock, roster: RosterEntry[]): ChatMessage[] {
   const rosterText = roster.length
-    ? `已知人物名册（请把新信息对齐到这些人物，或明确判断为新增人物；已知人物的新称呼/别名要归并到已知条目，不要当成新人物）：\n${roster
-        .map((r) => `- ${r.name}${r.aliases.length ? '（别名：' + r.aliases.join('、') + '）' : ''}`)
+    ? `已知人物名册（请把新信息对齐到这些人物，或明确判断为新增人物；已知人物的新称呼/别名要归并到已知条目，不要当成新人物。` +
+      `名字后面方括号里是这个人所属的势力，只用来帮你认人——同一个势力里的「某师兄」多半就是名册里同姓的那一位；方括号不要写进 name）：\n${roster
+        .map(rosterLine)
         .join('\n')}`
     : '暂无已知人物名册（这是第一批抽取，出现的人物均视为新增）。';
   const summariesText = block.items.map((it, i) => `[${i + 1}] ${it.summary}`).join('\n');
@@ -97,7 +134,7 @@ function extractMessages(block: CodexBlock, roster: RosterEntry[]): ChatMessage[
         '你是中文小说的信息抽取助手。请从给定的一批章节小结中抽取人物、世界观词条、人物关系，只输出一个 JSON 对象，' +
         '格式：{"characters":[{"name":"","aliases":[""],"identity":[""],"origin":[""],"groups":[""],"events":[""]}],' +
         '"terms":[{"name":"","category":"境界|势力|功法|地理|物品|其它","def":""}],' +
-        '"relations":[{"from":"","to":"","kind":"","note":""}]}。' +
+        '"relations":[{"from":"","to":"","kind":"","note":"","evidence":""}]}。' +
         '人物的 name 用其在这批小结中首次出现时的称呼；如果小结里透露了该人物的其他称呼、真实姓名，把新称呼放进 aliases，不要修改 name。' +
         'relations 的 from/to 必须是本次输出的 characters 中的 name，或已知名册中的人物，否则不要输出这条关系。' +
         '只依据给定文本抽取，不要编造信息；输出的 JSON 不需要、也不应该包含任何章节序号或 idx 字段。\n\n' +
@@ -269,11 +306,37 @@ function rosterOwners(roster: RosterEntry[]): Map<string, string> {
   return owner;
 }
 
-function stampBlock(raw: RawExtraction, maxIdx: number, roster: RosterEntry[]): Partial<Codex> {
+interface Stamped {
+  partial: Partial<Codex>;
+  rejected: RejectedRelation[];
+  identityCut: { name: string; before: string; after: string }[];
+}
+
+function stampBlock(raw: RawExtraction, maxIdx: number, roster: RosterEntry[], block: CodexBlock): Stamped {
   const owner = rosterOwners(roster);
   const rawCharacters = arrayOf<RawCharacter>(raw.characters).filter(
     (rc) => rc && typeof rc.name === 'string' && rc.name.trim(), // 坏实体跳过，不影响其余
   );
+
+  // 原句核对（F2）要用的：这一块小结的要点，和每个人在小结里可能的写法（名册 + 这一块自己报的别名）。
+  const lines = summaryLines(block.items.map((it) => it.summary));
+  const known = new Map<string, Set<string>>(); // 人（名册里的条目名，或这一块的新名字）→ 写法
+  const addKnown = (key: string, name: string, aliases: readonly string[]) => {
+    let set = known.get(key);
+    if (!set) known.set(key, (set = new Set()));
+    for (const f of nameForms(name, aliases)) set.add(f);
+  };
+  for (const r of roster) addKnown(r.name, r.name, r.aliases);
+  for (const rc of rawCharacters) {
+    const name = (rc.name as string).trim();
+    addKnown(owner.get(name) ?? name, name, stringArray(rc.aliases).filter((a) => !isGenericAlias(a)));
+  }
+  const formsOf = (name: string): string[] => {
+    const key = owner.get(name) ?? name;
+    return [...(known.get(key) ?? nameForms(name, []))].sort((a, b) => b.length - a.length);
+  };
+  const rejected: RejectedRelation[] = [];
+  const identityCut: Stamped['identityCut'] = [];
 
   const characters: Character[] = [];
   for (const rc of rawCharacters) {
@@ -287,10 +350,21 @@ function stampBlock(raw: RawExtraction, maxIdx: number, roster: RosterEntry[]): 
       if (isGenericAlias(a)) continue; // 泛称
       aliases.push(a);
     }
+    // 身份里点了别人名字的亲属说法（「艾伦之父」）：小结里找不到出处就去掉那一段
+    const selfKey = owner.get(name) ?? name;
+    const selfForms = formsOf(name);
+    const others: string[][] = [];
+    for (const [key, set] of known) if (key !== selfKey) others.push([...set]);
+    const identity: string[] = [];
+    for (const text of stringArray(rc.identity)) {
+      const kept = checkIdentity(text, selfForms, others, lines);
+      if (kept !== text) identityCut.push({ name, before: text, after: kept });
+      if (kept) identity.push(kept);
+    }
     characters.push({
       name,
       aliases: aliases.map((text) => ({ text, idx: maxIdx })),
-      identity: stringArray(rc.identity).map((text) => ({ text, idx: maxIdx })),
+      identity: identity.map((text) => ({ text, idx: maxIdx })),
       origin: stringArray(rc.origin).map((text) => ({ text, idx: maxIdx })),
       groups: stringArray(rc.groups).map((n) => ({ name: n, idx: maxIdx })),
       firstChapterIdx: maxIdx,
@@ -311,22 +385,39 @@ function stampBlock(raw: RawExtraction, maxIdx: number, roster: RosterEntry[]): 
   const relations: Relation[] = [];
   for (const rr of arrayOf<RawRelation>(raw.relations)) {
     if (!rr || typeof rr.from !== 'string' || typeof rr.to !== 'string' || typeof rr.kind !== 'string') continue;
-    const from = rr.from.trim();
-    const to = rr.to.trim();
+    let from = rr.from.trim();
+    let to = rr.to.trim();
     if (!from || !to || !rr.kind.trim()) continue;
     if (from === to || (owner.get(from) ?? from) === (owner.get(to) ?? to)) continue; // 自己对自己
     const norm = normalizeRelationKind(rr.kind, rr.note);
     if (!norm) continue; // 词表外的关系（多半是一次性举动）
+    if (EVIDENCE_KINDS.has(norm.kind)) {
+      const evidence = typeof rr.evidence === 'string' ? rr.evidence.trim() : '';
+      if (norm.kind === '亲属') {
+        // 说明是「from 是 to 的 X」里的 X：X 是晚辈一头的称谓就对调，存下来的一律长 → 幼
+        const role = kinRole(norm.note, evidence);
+        if (role?.side === 'younger') {
+          [from, to] = [to, from];
+          norm.note = role.note;
+        }
+      }
+      const verdict = checkEvidence({
+        kind: norm.kind as EvidenceKind, note: norm.note, evidence, fromForms: formsOf(from), toForms: formsOf(to), lines,
+      });
+      if (verdict !== 'ok') {
+        rejected.push({ from, to, ...norm, ...(evidence ? { evidence } : {}), reason: verdict, idx: maxIdx });
+        continue;
+      }
+    }
     const rel: Relation = { from, to, ...norm, idx: maxIdx };
     if (relations.some((r) => sameRelation(r, rel))) continue;
     relations.push(rel);
   }
 
-  return { characters, terms, relations };
+  return { partial: { characters, terms, relations }, rejected, identityCut };
 }
 
-interface BlockOutcome {
-  partial: Partial<Codex>;
+interface BlockOutcome extends Stamped {
   missed: number[];
 }
 
@@ -353,12 +444,14 @@ async function extractOneBlock(
         relations: [...(left.partial.relations ?? []), ...(right.partial.relations ?? [])],
       },
       missed: [...left.missed, ...right.missed],
+      rejected: [...left.rejected, ...right.rejected],
+      identityCut: [...left.identityCut, ...right.identityCut],
     };
   }
 
   if (!truncated) {
     const parsed = parseJsonBlock(result.content);
-    if (parsed) return { partial: stampBlock(parsed, maxIdx, roster), missed: [] };
+    if (parsed) return { ...stampBlock(parsed, maxIdx, roster, block), missed: [] };
   }
 
   // 拆不动了还截断，或者返回的不是合法 JSON：先留下已经写完整的条目，再重试一次。
@@ -367,15 +460,15 @@ async function extractOneBlock(
   const again = await chat(messages, signal);
   if (again.finishReason !== 'length') {
     const parsed = parseJsonBlock(again.content);
-    if (parsed) return { partial: stampBlock(parsed, maxIdx, roster), missed: [] };
+    if (parsed) return { ...stampBlock(parsed, maxIdx, roster, block), missed: [] };
   }
   const second = salvageJson(again.content);
   if (entryCount(second) > entryCount(best)) best = second;
   // 还是不行：能留的留下，并把这几章记下来（不悄悄丢）。
-  return {
-    partial: best ? stampBlock(best, maxIdx, roster) : { characters: [], terms: [], relations: [] },
-    missed: block.items.map((it) => it.idx),
-  };
+  const stamped: Stamped = best
+    ? stampBlock(best, maxIdx, roster, block)
+    : { partial: { characters: [], terms: [], relations: [] }, rejected: [], identityCut: [] };
+  return { ...stamped, missed: block.items.map((it) => it.idx) };
 }
 
 export async function extractCodex(
@@ -399,8 +492,10 @@ export async function extractCodex(
     async ({ b, i }) => {
       if (signal?.aborted) throw new AiError('cancelled', 'AI 已取消');
       const maxIdx = Math.max(...b.items.map((it) => it.idx));
-      const { partial, missed } = await extractOneBlock(deps.chat, b, roster, signal, 0);
+      const { partial, missed, rejected, identityCut } = await extractOneBlock(deps.chat, b, roster, signal, 0);
       results[i] = missed.length ? { maxIdx, partial, missedIdx: missed } : { maxIdx, partial };
+      if (rejected.length) results[i].rejected = rejected;
+      if (identityCut.length) results[i].identityCut = identityCut;
       params.onBlock?.(i, results[i]);
       done += 1;
       onProgress?.(done, blocks.length);

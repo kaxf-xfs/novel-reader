@@ -53,7 +53,7 @@ export const RELATION_KINDS: readonly string[] = [
 ];
 
 /** 图鉴抽取提示词的版本。改了抽取 / 合并的规矩就升，界面据此提示「重建图鉴」。 */
-export const CODEX_PROMPT_VERSION = 'v3';
+export const CODEX_PROMPT_VERSION = 'v4';
 
 export interface Relation {
   /** 存 canonical name（Character.name）。 */

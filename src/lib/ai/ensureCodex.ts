@@ -100,8 +100,16 @@ function chunk<T>(arr: T[], size: number): T[][] {
   return out;
 }
 
-function rosterFrom(codex: Codex): RosterEntry[] {
-  return codex.characters.map((c) => ({ name: c.name, aliases: c.aliases.map((a) => a.text) }));
+/**
+ * 抽取用的名册。v4 起每个人带上最新的一个势力（F10）：帮模型把「圭师兄」对到「圭如泉」上、分清同姓的两个师兄。
+ * 不带身份：身份里可能有认错的亲属，带进去等于把错喂回去。
+ */
+export function rosterFrom(codex: Codex): RosterEntry[] {
+  return codex.characters.map((c) => {
+    const group = c.groups.length ? c.groups.reduce((best, g) => (g.idx >= best.idx ? g : best)).name.trim() : '';
+    const entry: RosterEntry = { name: c.name, aliases: c.aliases.map((a) => a.text) };
+    return group ? { ...entry, group } : entry;
+  });
 }
 
 async function isCoverageComplete(repo: BookRepository, bookId: string, cutoff: number): Promise<boolean> {

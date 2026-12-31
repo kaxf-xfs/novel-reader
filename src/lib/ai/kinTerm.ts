@@ -25,8 +25,11 @@ const ONE_SIDED: Readonly<Record<string, string>> = {
   母: '母子', 母亲: '母子', 妈妈: '母子', 娘: '母子', 娘亲: '母子',
   祖父: '祖孙', 祖母: '祖孙', 爷爷: '祖孙', 奶奶: '祖孙', 外公: '祖孙', 外婆: '祖孙', 外祖父: '祖孙', 外祖母: '祖孙',
   爷孙: '祖孙', 祖父孙: '祖孙',
-  哥哥: '兄弟', 兄长: '兄弟', 弟弟: '兄弟', 兄: '兄弟', 长兄: '兄弟',
+  哥哥: '兄弟', 兄长: '兄弟', 弟弟: '兄弟', 兄: '兄弟', 长兄: '兄弟', 大哥: '兄弟',
   姐姐: '姐妹', 妹妹: '姐妹', 长姐: '姐妹', 姊妹: '姐妹',
+  堂兄: '堂兄弟', 堂哥: '堂兄弟', 堂弟: '堂兄弟', 堂姐: '堂姐妹', 堂妹: '堂姐妹',
+  表兄: '表兄弟', 表哥: '表兄弟', 表弟: '表兄弟', 表姐: '表姐妹', 表妹: '表姐妹',
+  祖辈: '祖孙', 叔伯: '叔侄',
   叔叔: '叔侄', 叔父: '叔侄', 伯父: '叔侄', 伯伯: '叔侄', 伯侄: '叔侄',
   舅舅: '舅甥', 舅父: '舅甥',
   姑姑: '姑侄', 姑母: '姑侄',
@@ -107,4 +110,107 @@ export function kinTerm(note: string | undefined): string {
  */
 export function kinTermOf(r: { kind: string; note?: string }): string | null {
   return r.kind.trim() === '亲属' ? kinTerm(r.note) : null;
+}
+
+// ── 单边称谓（v4）────────────────────────────────────────────────────────────────────────
+// 抽取提示词让模型把亲属的说明写成「from 是 to 的 X」里的 X（父亲 / 儿子 / 妹妹）。谁长谁幼由这里判：
+// X 是晚辈一头的称谓，就把两头对调、说明换成长辈一头的称谓，存下来的一律是「长 → 幼」。
+// 模型不用再守「长辈写在前面」的约定（主角是视角人物，模型总把他写在前面）。
+
+/** 长辈 / 年长一头的称谓：方向已经对了，不用动。 */
+const ELDER_TITLES: ReadonlySet<string> = new Set(
+  (
+    '父 父亲 爸爸 爹 爹爹 母 母亲 妈妈 娘 娘亲 父母 祖父 祖母 爷爷 奶奶 外公 外婆 外祖父 外祖母 祖辈 ' +
+    '叔叔 叔父 伯父 伯伯 舅舅 舅父 姑姑 姑母 姨母 阿姨 叔伯 哥哥 兄长 兄 长兄 大哥 姐姐 长姐 姐 兄姐 ' +
+    '堂兄 堂哥 堂姐 表兄 表哥 表姐 岳父 岳母 公公 婆婆'
+  ).split(' '),
+);
+
+interface ElderGuess {
+  /** [出处原句里要有的字, 长辈称谓]：恰好只中一个才算数。 */
+  byHint: readonly (readonly [RegExp, string])[];
+  /** 出处里看不出是哪位长辈时的说法（不猜性别）。 */
+  fallback: string;
+}
+const PARENT: ElderGuess = { byHint: [[/[父爹爸]/u, '父亲'], [/[母娘妈]/u, '母亲']], fallback: '父母' };
+const GRAND: ElderGuess = { byHint: [[/祖父|爷爷|外公/u, '祖父'], [/祖母|奶奶|外婆/u, '祖母']], fallback: '祖辈' };
+const UNCLE: ElderGuess = { byHint: [[/叔/u, '叔父'], [/伯/u, '伯父'], [/姑/u, '姑姑']], fallback: '叔伯' };
+const UNCLE_M: ElderGuess = { byHint: [[/舅/u, '舅舅'], [/姨/u, '姨母']], fallback: '舅舅' };
+const SIBLING: ElderGuess = { byHint: [[/[哥兄]/u, '哥哥'], [/[姐姊]/u, '姐姐']], fallback: '兄姐' };
+const COUSIN_T: ElderGuess = { byHint: [[/堂[哥兄]/u, '堂兄'], [/堂[姐姊]/u, '堂姐']], fallback: '堂兄' };
+const COUSIN_B: ElderGuess = { byHint: [[/表[哥兄]/u, '表兄'], [/表[姐姊]/u, '表姐']], fallback: '表兄' };
+const IN_LAW_S: ElderGuess = { byHint: [[/岳父/u, '岳父'], [/岳母/u, '岳母']], fallback: '岳父' };
+const IN_LAW_D: ElderGuess = { byHint: [[/公公/u, '公公'], [/婆婆/u, '婆婆']], fallback: '婆婆' };
+
+/** 晚辈 / 年幼一头的称谓 → 对面那位长辈怎么叫。 */
+const YOUNGER_TITLES: Readonly<Record<string, ElderGuess>> = {
+  子: PARENT, 儿子: PARENT, 长子: PARENT, 次子: PARENT, 三子: PARENT, 幼子: PARENT, 独子: PARENT, 私生子: PARENT,
+  女: PARENT, 女儿: PARENT, 长女: PARENT, 次女: PARENT, 三女: PARENT, 幼女: PARENT, 独女: PARENT, 私生女: PARENT,
+  孩子: PARENT, 子女: PARENT,
+  孙: GRAND, 孙子: GRAND, 孙女: GRAND, 孙儿: GRAND, 外孙: GRAND, 外孙女: GRAND,
+  侄: UNCLE, 侄子: UNCLE, 侄女: UNCLE, 侄儿: UNCLE, 外甥: UNCLE_M, 外甥女: UNCLE_M,
+  弟: SIBLING, 弟弟: SIBLING, 妹: SIBLING, 妹妹: SIBLING, 小妹: SIBLING, 小弟: SIBLING,
+  堂弟: COUSIN_T, 堂妹: COUSIN_T, 表弟: COUSIN_B, 表妹: COUSIN_B,
+  女婿: IN_LAW_S, 儿媳: IN_LAW_D, 媳妇: IN_LAW_D,
+};
+
+/** 出处里这些是称呼或别的词，不能拿来认长辈是谁。 */
+const HONORIFIC_RE = /师父|师傅|师母|神父|教父|父老|父辈|[父母]亲大人|师兄|师姐|师弟|师妹/gu;
+
+const ROLE_RE = /^(名义上的?|名义|养|义|继|干)?(远[房方])?(亲生|同胞|嫡亲|亲|生)?(.+)$/u;
+
+export interface KinRole {
+  /** from 是长辈 / 年长的一头，还是晚辈 / 年幼的一头。 */
+  side: 'elder' | 'younger';
+  /** 按「长 → 幼」存时用的说明：长辈一头的称谓（带原来的修饰和后半句）。 */
+  note: string;
+}
+
+/**
+ * 认「from 是 to 的 X」里的 X。认得出是单边称谓才有结果；两头并称的词（父子、兄妹）、认不出的说明给 null
+ *（方向照模型写的，不动）。evidence 是这条关系的出处原句：X 是晚辈称谓时拿它看对面是父还是母、兄还是姐。
+ */
+export function kinRole(note: string | undefined, evidence?: string): KinRole | null {
+  const text = (note ?? '').trim();
+  if (!text) return null;
+  const cut = text.search(HEAD_END_RE);
+  const headRaw = cut > 0 ? text.slice(0, cut) : text;
+  const tail = cut > 0 ? text.slice(cut) : '';
+  const head = headRaw.replace(/\s+/gu, '');
+  if (!head || /[与和跟及]/u.test(head)) return null;
+
+  // 修饰（名义上的 / 养 / 远房 / 亲生）+ 称谓。这里自己拆，不用上面给 kinTerm 用的那几个正则：
+  // 它们只认后面跟着「父母兄弟…」的前缀，「名义上的儿子」「亲侄」拆不开。
+  const m = ROLE_RE.exec(head);
+  if (!m) return null;
+  const [, fosterWord = '', distant = '', blood = '', core] = m;
+
+  if (ELDER_TITLES.has(core)) return { side: 'elder', note: text };
+  const guess = YOUNGER_TITLES[core];
+  if (!guess) return null;
+  const hintText = (evidence ?? '').replace(HONORIFIC_RE, '');
+  const hits = guess.byHint.filter(([re]) => re.test(hintText));
+  const elder = hits.length === 1 ? hits[0][1] : guess.fallback;
+  // 「亲生」「生」只在认出了具体是父还是母时才带回去（「生父母」不像话）
+  const keepBlood = blood && elder !== guess.fallback ? blood : '';
+  return { side: 'younger', note: `${fosterWord}${distant}${keepBlood}${elder}${tail}` };
+}
+
+/**
+ * 亲属词（kinTerm 的结果）→ 是哪一层关系。原句核对挑「该有哪些字眼」按它算；以后背景比「说法打不打架」
+ * 也该按它（父子 / 养父子 / 名义父子是同一层，父子和兄弟、祖孙才是两回事）。认不出给空串。
+ */
+export type KinClass = '亲子' | '祖孙' | '叔侄' | '平辈' | '堂表' | '姻亲' | '亲戚' | '';
+
+export function kinClass(term: string): KinClass {
+  const core = stripBlood(splitFoster(term.trim()).core);
+  if (!core) return '';
+  if (/^(?:亲戚|堂亲|表亲|同族)$/u.test(core)) return '亲戚';
+  if (/^[堂表]/u.test(core)) return '堂表';
+  if (/[媳婿岳嫂]|公公|婆婆|妯娌|连襟/u.test(core)) return '姻亲';
+  if (/^(?:祖孙|爷孙|外祖孙|祖辈)$/u.test(core)) return '祖孙';
+  if (/^(?:叔侄|伯侄|姑侄|舅甥|姨甥|叔伯)$/u.test(core)) return '叔侄';
+  if (/^(?:父子|父女|母子|母女|父母)$/u.test(core)) return '亲子';
+  if (/^(?:兄弟|姐妹|姊妹|兄妹|姐弟|兄弟姐妹|兄姐)$/u.test(core)) return '平辈';
+  return '';
 }

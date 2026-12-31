@@ -13,8 +13,10 @@ import type { AiConfig } from '../../src/lib/ai/config';
 import { DEFAULT_AI_CONFIG } from '../../src/lib/ai/config';
 import { extractCodex, type CodexBlock, type CodexBlockResult } from '../../src/lib/ai/codexExtract';
 import { mergeCodex } from '../../src/lib/ai/codexMerge';
-import { ensureCodex } from '../../src/lib/ai/ensureCodex';
+import { ensureCodex, rosterFrom } from '../../src/lib/ai/ensureCodex';
+import { kinClass, kinTerm } from '../../src/lib/ai/kinTerm';
 import { ensureSummaries } from '../../src/lib/ai/summarize';
+import { summaryBackground } from '../../src/lib/ai/summaryBackground';
 import { decodeToUtf8, detectEncoding } from '../../src/lib/encoding';
 import { buildChapterIndex } from '../../src/lib/import/buildIndex';
 import type { FileGateway } from '../../src/lib/import/importBook';
@@ -596,9 +598,157 @@ async function replayMerge(argv: string[]): Promise<void> {
   if (save) { writeJson(save, codex); console.log(`\n重放出的图鉴写到 ${save}`); }
 }
 
+// ── pilot：用现行 src 代码只重跑「抽取 → 合并」（复用基线目录的章小结，不做小结、不润色）──────────────
+// 和 A/B/C 不同，这个变体不在脚本里改提示词：提示词、清洗、原句核对、名册都是 src/lib/ai 里现在的样子。
+// 编排照 ensureCodex（--block 章一块、5 块一批、一批共用名册、整批做完一次合并），块大小可以改（线上是 8）。
+// 调模型的参数照线上抽取（16000 token、温度 0.2、json_object、60 秒超时）。
+// 多写两个文件：rejected.json（原句核对没过、没收的关系）、identity-cut.json（被去掉亲属说法的身份）。
+
+async function variantPilot(argv: string[]): Promise<void> {
+  const from = arg(argv, 'from');
+  const outDir = arg(argv, 'out');
+  const n = Number(arg(argv, 'chapters'));
+  const blockSize = Number(arg(argv, 'block', '8'));
+  const batchSize = Number(arg(argv, 'batch', '5'));
+  mkdirSync(outDir, { recursive: true });
+  writeFileSync(path.join(outDir, 'summaries.json'), readFileSync(path.join(from, 'summaries.json')));
+  const summaries = (JSON.parse(readFileSync(path.join(from, 'summaries.json'), 'utf8')) as SummaryRecord[])
+    .filter((s) => s.level === 0 && s.idx < n).sort((a, b) => a.idx - b.idx);
+  const config: AiConfig = { ...DEFAULT_AI_CONFIG, apiKey: loadKey(), enabled: true, consentAt: 1 };
+  const usage: Usage[] = [];
+  const errors: CallError[] = [];
+  const calls: TracedCall[] = [];
+  // --replay 1：不调模型，拿 --out 目录里上次录下的回包（codex-calls.json）用现行代码重新清洗、核对、合并。
+  // 回包按整份请求（提示词 + 名册 + 小结）对号，对不上就报错。改了核对规则之后重算用，零花费。
+  const replay = arg(argv, 'replay', '0') === '1';
+  const recorded = new Map<string, TracedCall>();
+  if (replay) for (const c of readJson<TracedCall[]>(path.join(outDir, 'codex-calls.json'), [])) recorded.set(c.messages.map((m) => m.content).join('\u0000'), c);
+  const chat = async (messages: ChatMessage[], sig?: AbortSignal): Promise<ChatResult> => {
+    if (replay) {
+      const hit = recorded.get(messages.map((m) => m.content).join('\u0000'));
+      if (!hit) throw new Error('录像里没有这一次请求（提示词、名册或块大小和录的时候不一样）');
+      return { content: hit.content, finishReason: hit.finishReason };
+    }
+    const local: Usage[] = [];
+    const f = meteredFetch(local, { current: 'extract' });
+    try {
+      const r = await withRetry(
+        () => chatComplete({ config, messages, signal: sig, maxTokens: 16000, temperature: 0.2, responseFormat: 'json_object', fetchImpl: f }),
+        (kind, ms) => errors.push({ label: 'extract', kind, ms }),
+      );
+      const u = local[local.length - 1];
+      calls.push({ kind: 'extract', messages, content: r.content, finishReason: r.finishReason, out: u?.out, ms: u?.ms });
+      return r;
+    } finally { usage.push(...local); }
+  };
+  const t0 = Date.now();
+  let codex: Codex = { characters: [], terms: [], relations: [] };
+  const blocks: CodexBlock[] = [];
+  for (let i = 0; i < summaries.length; i += blockSize) blocks.push({ items: summaries.slice(i, i + blockSize).map((s) => ({ idx: s.idx, summary: s.summary })) });
+  const rejected: NonNullable<CodexBlockResult['rejected']> = [];
+  const identityCut: (NonNullable<CodexBlockResult['identityCut']>[number] & { idx: number })[] = [];
+  const missed: number[] = [];
+  for (let bi = 0; bi < blocks.length; bi += batchSize) {
+    const results = await extractCodex({ chat }, { blocks: blocks.slice(bi, bi + batchSize), roster: rosterFrom(codex) });
+    for (const r of results) {
+      rejected.push(...(r.rejected ?? []));
+      identityCut.push(...(r.identityCut ?? []).map((x) => ({ ...x, idx: r.maxIdx })));
+      missed.push(...(r.missedIdx ?? []));
+    }
+    codex = mergeCodex(codex, results);
+    const usdNow = usage.reduce((s, u) => s + u.usd, 0);
+    console.log(`  extract ${Math.min(bi + batchSize, blocks.length)}/${blocks.length}｜$${usdNow.toFixed(4)}`);
+    if (usdNow > Number(arg(argv, 'max-usd', '0.15'))) throw new Error(`花费超过上限（$${usdNow.toFixed(4)}），停`);
+  }
+  if (missed.length) codex = { ...codex, missedIdx: missed.sort((a, b) => a - b) };
+  writeJson(path.join(outDir, 'codex.json'), codex);
+  writeJson(path.join(outDir, 'rejected.json'), rejected);
+  writeJson(path.join(outDir, 'identity-cut.json'), identityCut);
+  if (replay) {
+    console.log(`pilot 重放（块 ${blockSize}）：人物 ${codex.characters.length}｜设定 ${codex.terms.length}｜关系 ${codex.relations.length}｜没收的关系 ${rejected.length}｜身份删改 ${identityCut.length}｜漏章 ${JSON.stringify(missed)}`);
+    return;
+  }
+  writeJson(path.join(outDir, 'codex-calls.json'), calls);
+  const sum = (k: 'hit' | 'miss' | 'out' | 'usd') => usage.reduce((s, u) => s + u[k], 0);
+  const wall = Math.round((Date.now() - t0) / 1000);
+  writeJson(path.join(outDir, 'usage.json'), {
+    usd: sum('usd'), calls: usage.length, hit: sum('hit'), miss: sum('miss'), out: sum('out'),
+    maxOut: Math.max(0, ...usage.map((u) => u.out)), maxMs: Math.max(0, ...usage.map((u) => u.ms)),
+    truncated: calls.filter((c) => c.finishReason === 'length').length, errors: errors.length,
+    models: [...new Set(usage.map((u) => u.model))], blockSize, wallSeconds: wall,
+  });
+  console.log(`pilot（块 ${blockSize}）：人物 ${codex.characters.length}｜设定 ${codex.terms.length}｜关系 ${codex.relations.length}｜没收的关系 ${rejected.length}｜身份删改 ${identityCut.length}｜漏章 ${JSON.stringify(missed)}｜调用 ${usage.length}｜$${sum('usd').toFixed(4)}｜${wall}s`);
+}
+
+// ── bg-f3：离线预览「背景按 F3 算」会写出什么（不改线上的 summaryBackground）──────────────────────
+// F3（docs/reports/2026-12-31-atlas-next-round-plan.md §2）：①身份取最新一条不带亲属字眼的；
+// ②亲属词按「哪一层关系」（kinClass：亲子 / 祖孙 / 叔侄 / 平辈 / 堂表…）比，同一层的不同写法不算打架，
+//   写最早那条；认不出是哪一层的说明不计票也不写；泛泛的「亲戚」只在没有别的说法时才写；
+// ③夫妻、恋人同一对只写一行。「方向写反过」（flippedAt）照旧不写（平辈不看方向）。
+// 同时打印线上现行 summaryBackground 的结果，方便对照。
+
+const F3_KIN_IDENTITY_RE = /之[父母子女兄弟姐妹妻夫孙侄]|[父母]亲|[生养继义][父母子女]|儿子|女儿|[长次幼独]子|[长次幼独]女|兄长|哥哥|弟弟|姐姐|妹妹|妻子|丈夫|夫人|未婚[夫妻]|祖父|祖母|孙[子女]|叔父|伯父|侄[子女]|堂[兄弟姐妹]|表[兄弟姐妹]|之妻|遗孀|遗孤/u;
+
+function f3Background(codex: Codex, beforeIdx: number): string {
+  const visible = codexForCutoff(codex, beforeIdx - 1);
+  const top = rankCharacters(visible.characters, visible.relations).slice(0, 12);
+  const topNames = new Set(top.map((c) => c.name));
+  const lines = top.map((c) => {
+    const aliases = c.aliases.slice(0, 3).map((a) => a.text);
+    const identity = [...c.identity].reverse().find((x) => !F3_KIN_IDENTITY_RE.test(x.text))?.text ?? '';
+    return `- ${c.name}${aliases.length ? `（又叫：${aliases.join('、')}）` : ''}${identity ? `：${[...identity].slice(0, 28).join('')}` : ''}`;
+  });
+  const cand = visible.relations.filter((r) => ['亲属', '夫妻', '恋人'].includes(r.kind) && (topNames.has(r.from) || topNames.has(r.to)));
+  const pairKey = (a: string, b: string) => [a, b].sort().join('\u0000');
+  const DIRECTED = new Set(['亲子', '祖孙', '叔侄']);
+  const pairs = new Map<string, { classes: Set<string>; froms: Set<string>; first?: Codex['relations'][number]; vague?: Codex['relations'][number] }>();
+  for (const r of cand) {
+    if (r.kind !== '亲属') continue;
+    const key = pairKey(r.from, r.to);
+    let p = pairs.get(key);
+    if (!p) pairs.set(key, (p = { classes: new Set(), froms: new Set() }));
+    const cls = kinClass(kinTerm(r.note));
+    if (!cls) continue; // 认不出是哪一层：不计票、不写
+    if (cls === '亲戚') { p.vague ??= r; continue; }
+    p.classes.add(cls);
+    p.first ??= r;
+    if (DIRECTED.has(cls)) {
+      p.froms.add(r.from);
+      if (r.flippedAt !== undefined && r.flippedAt <= beforeIdx - 1) p.froms.add(r.to);
+    }
+  }
+  const out: string[] = [];
+  const skipped: string[] = [];
+  for (const [key, p] of pairs) {
+    const [a, b] = key.split('\u0000');
+    if (p.classes.size > 1 || p.froms.size > 1) { skipped.push(`${a}—${b}（${[...p.classes].join(' / ')}${p.froms.size > 1 ? '，方向写反过' : ''}）`); continue; }
+    const r = p.first ?? p.vague;
+    if (r) out.push(`- ${r.from} → ${r.to}：亲属（${r.note ?? ''}）@${r.idx}`);
+  }
+  const seenPair = new Set<string>();
+  for (const r of cand) {
+    if (r.kind === '亲属') continue;
+    const key = `${pairKey(r.from, r.to)} ${r.kind}`;
+    if (seenPair.has(key)) continue;
+    seenPair.add(key);
+    out.push(`- ${r.from} 和 ${r.to}：${r.note ? `${r.kind}（${r.note}）` : r.kind}@${r.idx}`);
+  }
+  return `${lines.join('\n')}\n已知的亲属 / 伴侣关系：\n${out.slice(0, 16).join('\n')}${out.length > 16 ? `\n（另有 ${out.length - 16} 行超出 16 行上限没写）` : ''}\n没写的（说法打架）：${skipped.join('；') || '无'}`;
+}
+
+function bgF3(argv: string[]): void {
+  const codex = JSON.parse(readFileSync(arg(argv, 'codex'), 'utf8')) as Codex;
+  for (const at of arg(argv, 'at', '120,200,321').split(',').map(Number)) {
+    console.log(`\n===== 第 ${at} 章用的背景｜F3 算法 =====\n${f3Background(codex, at)}`);
+    console.log(`\n----- 第 ${at} 章｜线上现行 summaryBackground -----\n${summaryBackground(codex, at) ?? '（无）'}`);
+  }
+}
+
 export async function main(argv: string[]): Promise<void> {
   const cmd = argv[0];
+  if (cmd === 'bg-f3') return bgF3(argv);
   if (cmd === 'replay-merge') return replayMerge(argv);
+  if (cmd === 'variant' && arg(argv, 'variant') === 'pilot') return variantPilot(argv);
   if (cmd === 'variant' && arg(argv, 'variant') === 'C') return variantC(argv);
   if (cmd === 'variant') return variant(argv);
   if (cmd === 'dump') return dump(argv);
