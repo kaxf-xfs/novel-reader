@@ -2,7 +2,7 @@ import { FakeFileGateway, seedReader } from '../../../test-utils/fakes';
 import { InMemoryBookRepository } from '../../import/repository';
 import { codexForCutoff } from '../codex';
 import { AiError, type ChatMessage, type ChatResult } from '../client';
-import { CODEX_PROMPT_VERSION, ensureCodex, __resetCodexLocks } from '../ensureCodex';
+import { CODEX_PROMPT_VERSION, ensureCodex, rosterFrom, __resetCodexLocks } from '../ensureCodex';
 import { SUMMARY_PROMPT_VERSION } from '../summarize';
 
 function fakeCodexChat(): jest.Mock<Promise<ChatResult>, [ChatMessage[], AbortSignal?]> {
@@ -265,8 +265,20 @@ describe('ensureCodex — polish integration', () => {
     expect(res.coveredUptoIdx).toBe(9); // 和没有润色时的行为一致，润色不推高也不压低覆盖进度
   });
 
-  it('CODEX_PROMPT_VERSION is v3', () => {
-    expect(CODEX_PROMPT_VERSION).toBe('v3');
+  it('名册带每个人最新的势力（没有势力的不带）；不带身份', () => {
+    const roster = rosterFrom({
+      characters: [
+        { name: '孙师兄', aliases: [{ text: '孙二狗', idx: 3 }], identity: [{ text: '圭如泉之父', idx: 3 }], groups: [{ name: '白云观', idx: 3 }, { name: '蛮鬼宗', idx: 40 }], firstChapterIdx: 3 },
+        { name: '柳鸣', aliases: [], identity: [], groups: [], firstChapterIdx: 0 },
+      ],
+      terms: [],
+      relations: [],
+    });
+    expect(roster).toEqual([{ name: '孙师兄', aliases: ['孙二狗'], group: '蛮鬼宗' }, { name: '柳鸣', aliases: [] }]);
+  });
+
+  it('CODEX_PROMPT_VERSION is v4', () => {
+    expect(CODEX_PROMPT_VERSION).toBe('v4');
   });
 
   it('version-mismatch (v1 -> v2) does not wipe existing bio-less codex; catch-up polish still runs and adds bio without a forceRebuild', async () => {
@@ -568,7 +580,7 @@ describe('ensureCodex — v3 小结重做、人物背景、漏章', () => {
       content: JSON.stringify({
         characters: [{ name: '保罗', identity: ['剑士'] }, { name: '鲁迪乌斯', identity: ['保罗之子'] }],
         terms: [],
-        relations: [{ from: '保罗', to: '鲁迪乌斯', kind: '亲属', note: '父子' }],
+        relations: [{ from: '保罗', to: '鲁迪乌斯', kind: '亲属', note: '父子', evidence: '保罗与鲁迪乌斯是父子' }],
       }),
       finishReason: 'stop',
     }));
@@ -576,7 +588,7 @@ describe('ensureCodex — v3 小结重做、人物背景、漏章', () => {
   it.each([true, false])('重建（autoOn=%s）：旧版本小结全部重做，抽取用的是新小结', async (autoOn) => {
     const { repo, fs, book, chapters } = await seededOld(20);
     await repo.putCodex({ bookId: 'b1', coveredUptoIdx: 19, model: 'm', promptVersion: 'v2', json: JSON.stringify({ characters: [], terms: [], relations: [] }), updatedAt: 1 });
-    const summarizeChat = jest.fn(async (_m: ChatMessage[]) => '新小结');
+    const summarizeChat = jest.fn(async (_m: ChatMessage[]) => '新小结：保罗与鲁迪乌斯是父子。');
     const chat = kinChat();
     const res = await ensureCodex(
       { chat, summarizeChat, polishChat: defaultPolishChat(), fs, repo },
@@ -658,7 +670,7 @@ describe('ensureCodex — v3 小结重做、人物背景、漏章', () => {
     const users = new Map<number, string>();
     const summarizeChat = jest.fn(async (m: ChatMessage[]) => {
       users.set(chapterOf(m), m[1].content);
-      return '新';
+      return '新：保罗与鲁迪乌斯是父子。';
     });
     await ensureCodex(
       { chat: kinChat(), summarizeChat, polishChat: defaultPolishChat(), fs, repo },

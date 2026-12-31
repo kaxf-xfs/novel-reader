@@ -166,15 +166,16 @@ describe('extractCodex — v3 关系写法规矩与机械清洗', () => {
       reply({
         characters: [{ name: '艾伦' }, { name: '艾莉丝' }],
         relations: [
-          { from: '艾伦', to: '艾莉丝', kind: '亲属', note: '父女' },
-          { from: '艾伦', to: '艾莉丝', kind: '亲属', note: '兄妹' },
-          { from: '艾伦', to: '艾莉丝', kind: '亲属', note: '兄妹' },
+          { from: '艾伦', to: '艾莉丝', kind: '亲属', note: '父女', evidence: '艾伦是艾莉丝的父亲' },
+          { from: '艾伦', to: '艾莉丝', kind: '亲属', note: '兄妹', evidence: '艾伦和艾莉丝其实是兄妹' },
+          { from: '艾伦', to: '艾莉丝', kind: '亲属', note: '兄妹', evidence: '艾伦和艾莉丝其实是兄妹' },
           { from: '艾伦', to: '艾莉丝', kind: '朋友', note: '青梅竹马' },
           { from: '艾伦', to: '艾莉丝', kind: '朋友', note: '同窗' },
         ],
       }),
     );
-    const [r] = await extractCodex({ chat }, { blocks: [block([{ idx: 7, summary: 's' }])], roster: [] });
+    const summary = ['- 旁人以为艾伦是艾莉丝的父亲。', '- 艾伦和艾莉丝其实是兄妹。'].join('\n');
+    const [r] = await extractCodex({ chat }, { blocks: [block([{ idx: 7, summary }])], roster: [] });
     expect(r.partial.relations).toEqual([
       { from: '艾伦', to: '艾莉丝', kind: '亲属', note: '父女', idx: 7 },
       { from: '艾伦', to: '艾莉丝', kind: '亲属', note: '兄妹', idx: 7 },
@@ -191,13 +192,13 @@ describe('extractCodex — v3 关系写法规矩与机械清洗', () => {
           { from: '韩立', to: '张铁', kind: '举起其手摆胜利姿态' },
           { from: '韩立', to: '韩立', kind: '朋友' },
           { from: '墨大夫', to: '张铁', kind: '师徒（记名弟子）' },
-          { from: '韩立', to: '张铁', kind: '父子' },
+          { from: '韩立', to: '张铁', kind: '父子', evidence: '韩立与张铁是父子' },
           { from: '张铁', to: '韩立', kind: '不和', note: '不和' },
           { from: '张铁', to: '墨大夫', kind: '仇敌' },
         ],
       }),
     );
-    const [r] = await extractCodex({ chat }, { blocks: [block([{ idx: 7, summary: 's' }])], roster: [] });
+    const [r] = await extractCodex({ chat }, { blocks: [block([{ idx: 7, summary: '- 韩立与张铁是父子。' }])], roster: [] });
     expect(r.partial.relations).toEqual([
       { from: '墨大夫', to: '韩立', kind: '师徒', note: '表面师徒，暗中利用', idx: 7 },
       { from: '墨大夫', to: '张铁', kind: '师徒', note: '记名弟子', idx: 7 },
@@ -206,6 +207,93 @@ describe('extractCodex — v3 关系写法规矩与机械清洗', () => {
       { from: '张铁', to: '墨大夫', kind: '敌对', idx: 7 },
     ]);
     expect(r.missedIdx).toBeUndefined();
+  });
+
+  it('v4 提示词：亲属只收明写的、单边称谓、要带 evidence；名册带势力', async () => {
+    const chat = jest.fn(async (_m: ChatMessage[]): Promise<ChatResult> => reply({}));
+    const roster: RosterEntry[] = [{ name: '孙师兄', aliases: ['孙二狗'], group: '蛮鬼宗' }, { name: '柳鸣', aliases: [] }];
+    await extractCodex({ chat }, { blocks: [block([{ idx: 0, summary: 's' }])], roster });
+    const sys = chat.mock.calls[0][0][0].content;
+    expect(sys).toContain('只在小结里明写了这层关系时才记');
+    expect(sys).toContain('称呼（叔父、父亲大人、哥哥、师兄）');
+    expect(sys).toContain('「from 是 to 的什么人」');
+    expect(sys).toContain('"evidence"');
+    expect(sys).not.toContain('亲属是长→幼'); // 方向不再靠模型守约定
+    expect(sys).toContain('- 孙师兄［蛮鬼宗］（别名：孙二狗）');
+    expect(sys).toContain('\n- 柳鸣'); // 没有势力的不带方括号
+    expect(sys).not.toContain('柳鸣［');
+  });
+
+  it('亲属说明是晚辈一头的称谓：两头对调，存成长 → 幼；长辈一头的称谓不动', async () => {
+    const summary = ['- 艾伦是希尔达的儿子，希尔达是他生母。', '- 菲利普是艾伦的父亲。', '- 艾莉丝是艾伦的亲妹妹。'].join('\n');
+    const chat = jest.fn(async (): Promise<ChatResult> =>
+      reply({
+        characters: [{ name: '艾伦' }, { name: '希尔达' }, { name: '菲利普' }, { name: '艾莉丝' }],
+        relations: [
+          { from: '艾伦', to: '希尔达', kind: '亲属', note: '儿子', evidence: '艾伦是希尔达的儿子，希尔达是他生母' },
+          { from: '菲利普', to: '艾伦', kind: '亲属', note: '父亲', evidence: '菲利普是艾伦的父亲' },
+          { from: '艾莉丝', to: '艾伦', kind: '亲属', note: '妹妹', evidence: '艾莉丝是艾伦的亲妹妹' },
+        ],
+      }),
+    );
+    const [r] = await extractCodex({ chat }, { blocks: [block([{ idx: 7, summary }])], roster: [] });
+    expect(r.partial.relations).toEqual([
+      { from: '希尔达', to: '艾伦', kind: '亲属', note: '母亲', idx: 7 },
+      { from: '菲利普', to: '艾伦', kind: '亲属', note: '父亲', idx: 7 },
+      { from: '艾伦', to: '艾莉丝', kind: '亲属', note: '兄姐', idx: 7 }, // 出处里看不出是哥哥还是姐姐，不猜
+    ]);
+    expect(r.rejected).toBeUndefined();
+    // 出处只用来核对，不进图鉴
+    expect(JSON.stringify(r.partial)).not.toContain('evidence');
+  });
+
+  it('亲属 / 夫妻 / 恋人没有出处、出处不是小结原文、出处对不上：不收，记在 rejected 里；别的关系不用出处', async () => {
+    const summary = ['- 出场人物：艾伦（菲利普长子）、保罗（艾伦称“叔父”）、鲁迪乌斯。', '- 保罗与塞妮丝是夫妻。'].join('\n');
+    const chat = jest.fn(async (): Promise<ChatResult> =>
+      reply({
+        characters: [{ name: '艾伦' }, { name: '保罗' }, { name: '塞妮丝' }, { name: '鲁迪乌斯' }],
+        relations: [
+          { from: '保罗', to: '艾伦', kind: '亲属', note: '父亲', evidence: '保罗（艾伦称“叔父”）' },
+          { from: '塞妮丝', to: '艾伦', kind: '亲属', note: '母亲' },
+          { from: '艾伦', to: '鲁迪乌斯', kind: '亲属', note: '哥哥', evidence: '艾伦是鲁迪乌斯的哥哥' },
+          { from: '保罗', to: '塞妮丝', kind: '夫妻', evidence: '保罗与塞妮丝是夫妻' },
+          { from: '艾伦', to: '鲁迪乌斯', kind: '同伴', note: '一起练剑' },
+        ],
+      }),
+    );
+    const [r] = await extractCodex({ chat }, { blocks: [block([{ idx: 71, summary }])], roster: [] });
+    expect(r.partial.relations).toEqual([
+      { from: '保罗', to: '塞妮丝', kind: '夫妻', idx: 71 },
+      { from: '艾伦', to: '鲁迪乌斯', kind: '同伴', note: '一起练剑', idx: 71 },
+    ]);
+    expect(r.rejected?.map((x) => `${x.from}→${x.to}:${x.reason}`)).toEqual(['保罗→艾伦:no-cue', '塞妮丝→艾伦:no-evidence', '艾伦→鲁迪乌斯:not-in-summary']);
+  });
+
+  it('出处里的人可以用名册里的别名写（小结写「鲁迪」，名册是鲁迪乌斯）', async () => {
+    const roster: RosterEntry[] = [{ name: '鲁迪乌斯', aliases: ['鲁迪'] }, { name: '保罗', aliases: [] }];
+    const chat = jest.fn(async (): Promise<ChatResult> =>
+      reply({ characters: [], relations: [{ from: '保罗', to: '鲁迪乌斯', kind: '亲属', note: '父亲', evidence: '保罗是鲁迪的父亲' }] }),
+    );
+    const [r] = await extractCodex({ chat }, { blocks: [block([{ idx: 3, summary: '- 保罗是鲁迪的父亲。' }])], roster });
+    expect(r.partial.relations).toEqual([{ from: '保罗', to: '鲁迪乌斯', kind: '亲属', note: '父亲', idx: 3 }]);
+  });
+
+  it('身份里没有出处的亲属说法去掉，别的身份留着', async () => {
+    const summary = '- 出场人物：艾伦（菲利普长子）、保罗（艾伦称“叔父”，下级骑士）。';
+    const chat = jest.fn(async (): Promise<ChatResult> =>
+      reply({
+        characters: [
+          { name: '保罗', identity: ['艾伦之父', '下级骑士'] },
+          { name: '艾伦', identity: ['菲利普长子'] },
+          { name: '菲利普', identity: ['罗亚市市长'] },
+        ],
+      }),
+    );
+    const [r] = await extractCodex({ chat }, { blocks: [block([{ idx: 71, summary }])], roster: [] });
+    const identity = (name: string) => r.partial.characters?.find((c) => c.name === name)?.identity.map((x) => x.text);
+    expect(identity('保罗')).toEqual(['下级骑士']);
+    expect(identity('艾伦')).toEqual(['菲利普长子']);
+    expect(r.identityCut).toEqual([{ name: '保罗', before: '艾伦之父', after: '' }]);
   });
 
   it('名册里是同一个人的两个叫法之间的关系算自己对自己，不要', async () => {
