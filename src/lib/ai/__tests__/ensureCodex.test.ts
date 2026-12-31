@@ -4,6 +4,7 @@ import { codexForCutoff } from '../codex';
 import { AiError, type ChatMessage, type ChatResult } from '../client';
 import { CODEX_PROMPT_VERSION, ensureCodex, rosterFrom, __resetCodexLocks } from '../ensureCodex';
 import { SUMMARY_PROMPT_VERSION } from '../summarize';
+import { storedSummaryBackground } from '../summaryBackground';
 
 function fakeCodexChat(): jest.Mock<Promise<ChatResult>, [ChatMessage[], AbortSignal?]> {
   return jest.fn(async (_messages: ChatMessage[], _signal?: AbortSignal) => ({
@@ -117,6 +118,28 @@ describe('ensureCodex', () => {
     expect(res.versionMismatch).toBe(true);
     expect(res.codex.characters.map((c) => c.name).sort()).toEqual(['主角', '老角色']); // 旧数据保留，新数据追加
     expect(res.coveredUptoIdx).toBe(9);
+  });
+
+  it('a v3 codex keeps promptVersion v3 after two incremental runs: still prompts rebuild, not used as summary background', async () => {
+    const { repo, fs, book, chapters } = await setup(20);
+    await repo.putCodex({
+      bookId: 'b1', coveredUptoIdx: 4, model: 'm', promptVersion: 'v3',
+      json: JSON.stringify({ characters: [], terms: [], relations: [] }),
+      updatedAt: 1,
+    });
+    for (let i = 5; i <= 19; i++) {
+      await repo.putSummary({ bookId: 'b1', level: 0, idx: i, model: 'm', promptVersion: SUMMARY_PROMPT_VERSION, summary: `s${i}`, createdAt: 1 });
+    }
+    const deps = { chat: fakeCodexChat(), summarizeChat: jest.fn(async () => 'S'), polishChat: defaultPolishChat(), fs, repo };
+    const first = await ensureCodex(deps, { book, chapters, cutoff: 9, model: 'm', autoOn: false });
+    expect(first.coveredUptoIdx).toBe(9);
+    expect(first.versionMismatch).toBe(true);
+    expect((await repo.getCodex('b1'))?.promptVersion).toBe('v3');
+    const second = await ensureCodex(deps, { book, chapters, cutoff: 14, model: 'm', autoOn: false });
+    expect(second.coveredUptoIdx).toBe(14);
+    expect(second.versionMismatch).toBe(true);
+    expect((await repo.getCodex('b1'))?.promptVersion).toBe('v3');
+    expect((await storedSummaryBackground(repo, 'b1'))(100)).toBeUndefined();
   });
 
   it('forceRebuild=true starts fresh, ignoring the previously persisted codex', async () => {

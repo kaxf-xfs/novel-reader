@@ -223,7 +223,9 @@ export async function ensureCodex(deps: EnsureCodexDeps, params: EnsureCodexPara
         bookId: book.id,
         coveredUptoIdx: uptoIdx,
         model,
-        promptVersion: CODEX_PROMPT_VERSION,
+        // 旧版本图鉴只增量、不盖章：写回原来的 promptVersion（盖成当前版本的话，
+        // 「重建图鉴」的入口就没了，旧图鉴还会被当成当前版本拿去当小结背景）。
+        promptVersion: existingRecord && !strict ? existingRecord.promptVersion : CODEX_PROMPT_VERSION,
         json: JSON.stringify(snapshot),
         updatedAt: Date.now(),
       });
