@@ -2,7 +2,12 @@ import { FakeFileGateway, seedReader } from '../../../test-utils/fakes';
 import { InMemoryBookRepository } from '../../import/repository';
 import { AiError, type ChatMessage } from '../client';
 import { CODEX_PROMPT_VERSION } from '../codex';
-import { ensureSummaries, chapterSummaryMessages, SUMMARY_PROMPT_VERSION, ARC_SIZE } from '../summarize';
+import {
+  ensureSummaries, chapterSummaryMessages, SUMMARY_PROMPT_VERSION, ARC_SIZE,
+  splitBodyIntoSegments, isLongChapter, summaryVersionFor,
+  SUMMARY_LONG_PROMPT_VERSION, LONG_CHAPTER_MIN_BYTES, SEGMENT_MAX_CHARS,
+} from '../summarize';
+import { generateRecentRecap } from '../recap';
 
 describe('chapterSummaryMessages prompt v3', () => {
   it('章摘要 prompt 覆盖身世/伏笔且版本为 v3', () => {
@@ -337,5 +342,172 @@ describe('ensureSummaries — 有正文却说没有正文', () => {
     const chat = jest.fn(async () => normal);
     await ensureSummaries({ chat, fs, repo }, { book, chapters, cutoff: 0, model: 'm' });
     expect(chat).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('长章分段做小结（F9）', () => {
+  const LINE = '他推开门，看见屋里坐着一个人，那人抬头看了他一眼。\n'; // 26 字一段
+  const bodyOf = (chars: number) => LINE.repeat(Math.ceil(chars / LINE.length));
+
+  describe('splitBodyIntoSegments', () => {
+    it('不超过上限：原样一段', () => {
+      const body = bodyOf(5000);
+      expect(splitBodyIntoSegments(body)).toEqual([body]);
+    });
+
+    it('3.3 万字：切成 5 段，每段 6000～8000 字，都收在段落末尾，拼回去是原文', () => {
+      const body = bodyOf(33000);
+      const segs = splitBodyIntoSegments(body);
+      expect(segs).toHaveLength(5);
+      expect(segs.join('')).toBe(body);
+      for (const seg of segs) {
+        expect(seg.length).toBeGreaterThanOrEqual(6000);
+        expect(seg.length).toBeLessThanOrEqual(SEGMENT_MAX_CHARS);
+        expect(seg.endsWith('\n')).toBe(true);
+      }
+    });
+
+    it('1.5 万字：两段，差不多一样长', () => {
+      const segs = splitBodyIntoSegments(bodyOf(15000));
+      expect(segs).toHaveLength(2);
+      expect(Math.abs(segs[0].length - segs[1].length)).toBeLessThanOrEqual(LINE.length);
+    });
+
+    it('段落长短不一也不超上限、不丢字', () => {
+      let body = '';
+      for (let i = 0; body.length < 30000; i++) body += '甲乙丙丁戊。'.repeat(1 + ((i * 37) % 300)) + (i % 3 === 0 ? '\n\n' : '\n');
+      const segs = splitBodyIntoSegments(body);
+      expect(segs.join('')).toBe(body);
+      for (const seg of segs) {
+        expect(seg.length).toBeLessThanOrEqual(SEGMENT_MAX_CHARS);
+        expect(seg.endsWith('\n')).toBe(true);
+      }
+    });
+
+    it('整章没有换行：退到句末标点切，不切在句子中间', () => {
+      const body = '他推开门，看见屋里坐着一个人。'.repeat(1200); // 1.8 万字，一个换行都没有
+      const segs = splitBodyIntoSegments(body);
+      expect(segs.join('')).toBe(body);
+      expect(segs.length).toBeGreaterThanOrEqual(3);
+      for (const seg of segs) {
+        expect(seg.length).toBeLessThanOrEqual(SEGMENT_MAX_CHARS);
+        expect(seg.endsWith('。')).toBe(true);
+      }
+    });
+  });
+
+  describe('长度阈值和版本标记', () => {
+    it('按字节数判：刚好到线不算，多 1 字节就算', () => {
+      expect(isLongChapter({ byteStart: 100, byteEnd: 100 + LONG_CHAPTER_MIN_BYTES })).toBe(false);
+      expect(isLongChapter({ byteStart: 100, byteEnd: 101 + LONG_CHAPTER_MIN_BYTES })).toBe(true);
+      expect(LONG_CHAPTER_MIN_BYTES).toBe(36_000);
+      expect(summaryVersionFor({ byteStart: 0, byteEnd: 9000 })).toBe(SUMMARY_PROMPT_VERSION);
+      expect(summaryVersionFor({ byteStart: 0, byteEnd: 33_823 })).toBe(SUMMARY_PROMPT_VERSION); // 无职索引 215（1.19 万字）不算
+      expect(summaryVersionFor({ byteStart: 0, byteEnd: 90000 })).toBe(SUMMARY_LONG_PROMPT_VERSION);
+      expect(SUMMARY_LONG_PROMPT_VERSION).toBe('v3s');
+    });
+
+    it('分段的请求标「本章第 k / n 段」，系统提示词和不分段时一字不差', () => {
+      const plain = chapterSummaryMessages('第一章', '正文', '甲：主角');
+      const seg = chapterSummaryMessages('第一章', '正文', '甲：主角', { k: 2, n: 5 });
+      expect(seg[0]).toEqual(plain[0]);
+      expect(seg[1].content).toContain('本章第 2 / 5 段');
+      expect(seg[1].content).toContain('甲：主角');
+      expect(plain[1].content).not.toContain('段');
+    });
+  });
+
+  async function seed(bodies: string[]) {
+    const repo = new InMemoryBookRepository();
+    const fs = new FakeFileGateway();
+    const book = await seedReader(repo, fs, { bookId: 'b1', chapters: bodies.map((body, i) => ({ title: `第${i + 1}章`, body })) });
+    return { repo, fs, book, chapters: await repo.getChapters('b1') };
+  }
+  const userOf = (call: [ChatMessage[], AbortSignal?]) => String(call[0][1].content);
+
+  it('长章：每段各请求一次，按顺序拼起来存成 v3s；普通章还是一次、v3', async () => {
+    const { repo, fs, book, chapters } = await seed([bodyOf(3000), bodyOf(33000)]);
+    const chat = jest.fn(async (messages: ChatMessage[], _signal?: AbortSignal) => {
+      const m = /本章第 (\d+) \/ (\d+) 段/.exec(String(messages[1].content));
+      return m ? `- 第${m[1]}段的要点` : '- 普通章的要点';
+    });
+    await ensureSummaries({ chat, fs, repo }, { book, chapters, cutoff: 1, model: 'm', concurrency: 1, background: () => '甲：主角' });
+    expect(chat).toHaveBeenCalledTimes(1 + 5);
+    const short = await repo.getSummary('b1', 0, 0);
+    expect(short?.promptVersion).toBe(SUMMARY_PROMPT_VERSION);
+    expect(short?.summary).toBe('- 普通章的要点');
+    const long = await repo.getSummary('b1', 0, 1);
+    expect(long?.promptVersion).toBe(SUMMARY_LONG_PROMPT_VERSION);
+    expect(long?.summary).toBe([1, 2, 3, 4, 5].map((k) => `【本章第 ${k} / 5 段】\n- 第${k}段的要点`).join('\n\n'));
+    // 每段都带标题和同一份「已知人物」背景；各段正文拼起来是整章正文
+    const longCalls = chat.mock.calls.filter((c) => userOf(c).includes('章节标题：第2章'));
+    expect(longCalls).toHaveLength(5);
+    for (const c of longCalls) expect(userOf(c)).toContain('甲：主角');
+    expect(longCalls.map((c) => userOf(c).split('正文：\n')[1]).join('')).toBe(bodyOf(33000) + '\n');
+  });
+
+  it('升级后只重做长章：v3 的普通章不动，v3 的长章重做成 v3s，再跑一遍什么都不做', async () => {
+    const { repo, fs, book, chapters } = await seed([bodyOf(3000), bodyOf(15000), bodyOf(3000)]);
+    for (let i = 0; i < 3; i++) {
+      await repo.putSummary({ bookId: 'b1', level: 0, idx: i, model: 'm', promptVersion: SUMMARY_PROMPT_VERSION, summary: `旧${i}`, createdAt: 1 });
+    }
+    const chat = jest.fn(async () => '- 新');
+    for (const upgradeStale of [true, 'prompt'] as const) {
+      await ensureSummaries({ chat, fs, repo }, { book, chapters, cutoff: 2, model: 'm', upgradeStale, arcs: false });
+    }
+    expect(chat).toHaveBeenCalledTimes(2); // 只有第 2 章的两段，第二遍没有再做
+    expect((await repo.getSummary('b1', 0, 0))?.summary).toBe('旧0');
+    expect((await repo.getSummary('b1', 0, 2))?.summary).toBe('旧2');
+    const long = await repo.getSummary('b1', 0, 1);
+    expect(long?.promptVersion).toBe(SUMMARY_LONG_PROMPT_VERSION);
+    expect(long?.summary).toContain('【本章第 2 / 2 段】');
+  });
+
+  it('upgradeStale=false：v3 的长章也留着不重做', async () => {
+    const { repo, fs, book, chapters } = await seed([bodyOf(15000)]);
+    await repo.putSummary({ bookId: 'b1', level: 0, idx: 0, model: 'm', promptVersion: SUMMARY_PROMPT_VERSION, summary: '旧', createdAt: 1 });
+    const chat = jest.fn(async () => '- 新');
+    await ensureSummaries({ chat, fs, repo }, { book, chapters, cutoff: 0, model: 'm', upgradeStale: false, arcs: false });
+    expect(chat).not.toHaveBeenCalled();
+  });
+
+  it('弧小结的版本标记不变：有 v3s 的章也不会让弧小结反复重并', async () => {
+    const bodies = Array.from({ length: ARC_SIZE }, (_, i) => (i === 3 ? bodyOf(15000) : '短正文'));
+    const { repo, fs, book, chapters } = await seed(bodies);
+    const chat = jest.fn(async () => 'S');
+    await ensureSummaries({ chat, fs, repo }, { book, chapters, cutoff: ARC_SIZE - 1, model: 'm' });
+    expect((await repo.getSummary('b1', 1, 0))?.promptVersion).toBe(SUMMARY_PROMPT_VERSION);
+    const before = chat.mock.calls.length;
+    await ensureSummaries({ chat, fs, repo }, { book, chapters, cutoff: ARC_SIZE - 1, model: 'm' });
+    expect(chat.mock.calls.length).toBe(before);
+  });
+
+  it('某一段说没有正文：只重做那一段', async () => {
+    const { repo, fs, book, chapters } = await seed([bodyOf(15000)]);
+    const chat = jest.fn<Promise<string>, [ChatMessage[], AbortSignal?]>()
+      .mockResolvedValueOnce('（本章没有正文）').mockResolvedValueOnce('- 一').mockResolvedValueOnce('- 二');
+    await ensureSummaries({ chat, fs, repo }, { book, chapters, cutoff: 0, model: 'm', arcs: false });
+    expect(chat).toHaveBeenCalledTimes(3);
+    expect((await repo.getSummary('b1', 0, 0))?.summary).toBe('【本章第 1 / 2 段】\n- 一\n\n【本章第 2 / 2 段】\n- 二');
+  });
+
+  it('续读回顾认 v3s：长章不会被它当成过时、用整章一次重做盖掉', async () => {
+    const { repo, fs, book, chapters } = await seed([bodyOf(15000), bodyOf(3000)]);
+    const chat = jest.fn(async () => '- 要点');
+    await ensureSummaries({ chat, fs, repo }, { book, chapters, cutoff: 1, model: 'm', arcs: false });
+    expect(chat).toHaveBeenCalledTimes(3);
+    await generateRecentRecap({ chat, fs, repo }, { book, chapters, currentChapterIndex: 2, model: 'm' });
+    expect(chat).toHaveBeenCalledTimes(4); // 只多了合成回顾那一次
+    expect((await repo.getSummary('b1', 0, 0))?.promptVersion).toBe(SUMMARY_LONG_PROMPT_VERSION);
+  });
+
+  it('续读回顾自己补长章时也分段、也标 v3s', async () => {
+    const { repo, fs, book, chapters } = await seed([bodyOf(15000)]);
+    const chat = jest.fn(async () => '- 要点');
+    await generateRecentRecap({ chat, fs, repo }, { book, chapters, currentChapterIndex: 1, model: 'm' });
+    expect(chat).toHaveBeenCalledTimes(3); // 两段 + 合成回顾
+    const s = await repo.getSummary('b1', 0, 0);
+    expect(s?.promptVersion).toBe(SUMMARY_LONG_PROMPT_VERSION);
+    expect(s?.summary).toContain('【本章第 2 / 2 段】');
   });
 });
