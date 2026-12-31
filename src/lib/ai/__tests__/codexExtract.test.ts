@@ -209,9 +209,9 @@ describe('extractCodex — v3 关系写法规矩与机械清洗', () => {
     expect(r.missedIdx).toBeUndefined();
   });
 
-  it('v4 提示词：亲属只收明写的、单边称谓、要带 evidence；名册带势力', async () => {
+  it('v4 提示词：亲属只收明写的、单边称谓、要带 evidence；方向放开只对亲属；名册不带势力', async () => {
     const chat = jest.fn(async (_m: ChatMessage[]): Promise<ChatResult> => reply({}));
-    const roster: RosterEntry[] = [{ name: '孙师兄', aliases: ['孙二狗'], group: '蛮鬼宗' }, { name: '柳鸣', aliases: [] }];
+    const roster: RosterEntry[] = [{ name: '孙师兄', aliases: ['孙二狗'] }, { name: '柳鸣', aliases: [] }];
     await extractCodex({ chat }, { blocks: [block([{ idx: 0, summary: 's' }])], roster });
     const sys = chat.mock.calls[0][0][0].content;
     expect(sys).toContain('只在小结里明写了这层关系时才记');
@@ -219,9 +219,17 @@ describe('extractCodex — v3 关系写法规矩与机械清洗', () => {
     expect(sys).toContain('「from 是 to 的什么人」');
     expect(sys).toContain('"evidence"');
     expect(sys).not.toContain('亲属是长→幼'); // 方向不再靠模型守约定
-    expect(sys).toContain('- 孙师兄［蛮鬼宗］（别名：孙二狗）');
-    expect(sys).toContain('\n- 柳鸣'); // 没有势力的不带方括号
-    expect(sys).not.toContain('柳鸣［');
+    // 第二轮第 2 步：师徒 / 主仆 / 上下级的方向不许被第 7 条带歪
+    expect(sys).toContain('方向：师徒是师→徒，主仆是主→仆，上下级是上→下，其余随意（亲属见第 7 条）');
+    expect(sys).toContain('7. 这一条只对亲属；师徒、主仆、上下级照第 4 条，师父、主人、上级写在 from。');
+    expect(sys).toContain('亲属谁写在 from 都可以');
+    expect(sys).toContain('如「门主与弟子」');
+    expect(sys).not.toContain('同门师兄弟'); // note 的举例不用亲属词
+    // F10 拿掉：名册不带势力，提示词里也不提方括号
+    expect(sys).toContain('\n- 孙师兄（别名：孙二狗）');
+    expect(sys).toContain('\n- 柳鸣');
+    expect(sys).not.toContain('［');
+    expect(sys).not.toContain('方括号');
   });
 
   it('亲属说明是晚辈一头的称谓：两头对调，存成长 → 幼；长辈一头的称谓不动', async () => {

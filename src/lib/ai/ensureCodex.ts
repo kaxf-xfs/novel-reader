@@ -101,15 +101,12 @@ function chunk<T>(arr: T[], size: number): T[][] {
 }
 
 /**
- * 抽取用的名册。v4 起每个人带上最新的一个势力（F10）：帮模型把「圭师兄」对到「圭如泉」上、分清同姓的两个师兄。
+ * 抽取用的名册：当前图鉴里的名字和别名。
  * 不带身份：身份里可能有认错的亲属，带进去等于把错喂回去。
+ * 不带势力：先验（F10）带过，没看出认人变好，第二轮第 2 步拿掉了；要做「同一人拆多条」时再单独测。
  */
 export function rosterFrom(codex: Codex): RosterEntry[] {
-  return codex.characters.map((c) => {
-    const group = c.groups.length ? c.groups.reduce((best, g) => (g.idx >= best.idx ? g : best)).name.trim() : '';
-    const entry: RosterEntry = { name: c.name, aliases: c.aliases.map((a) => a.text) };
-    return group ? { ...entry, group } : entry;
-  });
+  return codex.characters.map((c) => ({ name: c.name, aliases: c.aliases.map((a) => a.text) }));
 }
 
 async function isCoverageComplete(repo: BookRepository, bookId: string, cutoff: number): Promise<boolean> {

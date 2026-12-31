@@ -182,10 +182,20 @@ async function build(argv: string[]): Promise<void> {
     const f = meteredFetch(local, { current: label });
     return { f, take: () => { usage.push(...local); return local[local.length - 1]; } };
   };
+  // --skip-empty 1：某一章的小结连着 3 次「没有给出正文」（实测是服务商的内容审核把露骨章节挡了）时，
+  // 不让整本停在这里：写一句占位小结接着跑，挡掉的章记进 skipped-summaries.json。线上没有这一层，会停在这一章。
+  const skipEmpty = arg(argv, 'skip-empty', '0') === '1';
+  const skippedFile = path.join(outDir, 'skipped-summaries.json');
+  const skipped: { head: string; detail: string }[] = readJson(skippedFile, []);
   const summarizeChat = async (messages: ChatMessage[], sig?: AbortSignal) => {
     const m = metered('summarize');
     try {
       return (await withRetry(() => chatComplete({ config, messages, signal: sig, maxTokens: 1600, temperature: 0.3, fetchImpl: m.f }), (kind, ms) => errors.push({ label: 'summarize', kind, ms }))).content;
+    } catch (e) {
+      if (!skipEmpty || !(e instanceof AiError) || e.kind !== 'empty-response') throw e;
+      skipped.push({ head: [...(messages[messages.length - 1]?.content ?? '')].slice(0, 60).join(''), detail: e.detail ?? '' });
+      writeJson(skippedFile, skipped);
+      return '- （这一章的小结没做出来：模型没有给出正文。）';
     } finally { m.take(); }
   };
   const traced = (kind: string, maxTokens: number, temperature: number) => async (messages: ChatMessage[], sig?: AbortSignal): Promise<ChatResult> => {
@@ -197,11 +207,18 @@ async function build(argv: string[]): Promise<void> {
       taken = true;
       calls.push({ kind, messages, content: r.content, finishReason: r.finishReason, out: u?.out, ms: u?.ms });
       return r;
+    } catch (e) {
+      if (!skipEmpty || !(e instanceof AiError) || e.kind !== 'empty-response') throw e;
+      // 抽取也会被挡（小结里带着露骨内容）：当成「截断」交回去，让生产代码把这一块对半拆开再试，
+      // 拆到一章还不行的进 missedIdx。润色被挡就当这一批没润色。
+      skipped.push({ head: `[${kind}] ${[...(messages[messages.length - 1]?.content ?? '')].slice(0, 60).join('')}`, detail: e.detail ?? '' });
+      writeJson(skippedFile, skipped);
+      return kind === 'extract' ? { content: '', finishReason: 'length' } : { content: '{}', finishReason: 'stop' };
     } finally { if (!taken) m.take(); }
   };
 
   const t0 = Date.now();
-  const total = () => usage.reduce((s, u) => s + u.usd, 0);
+  const total =() => usage.reduce((s, u) => s + u.usd, 0);
   const save = () => {
     repo.flush();
     const wallSeconds = prior.wallSeconds + Math.round((Date.now() - t0) / 1000);
@@ -622,10 +639,18 @@ async function variantPilot(argv: string[]): Promise<void> {
   // 回包按整份请求（提示词 + 名册 + 小结）对号，对不上就报错。改了核对规则之后重算用，零花费。
   const replay = arg(argv, 'replay', '0') === '1';
   const recorded = new Map<string, TracedCall>();
+  let replayMissing = 0;
   if (replay) for (const c of readJson<TracedCall[]>(path.join(outDir, 'codex-calls.json'), [])) recorded.set(c.messages.map((m) => m.content).join('\u0000'), c);
+  // --loose 1：整份请求对不上时，退一步只按小结正文（最后一条消息）对号。build 中途断过、续跑的录像用：
+  // 续跑后每批的名册和从头跑不一样，回包还是当时那份，只是清洗时用的名册略有出入，重放出的图鉴和实跑不保证逐条一致。
+  const loose = arg(argv, 'loose', '0') === '1';
+  const byUser = new Map<string, TracedCall>();
+  if (replay && loose) for (const c of recorded.values()) if (c.kind === 'extract') byUser.set(c.messages[c.messages.length - 1].content, c);
   const chat = async (messages: ChatMessage[], sig?: AbortSignal): Promise<ChatResult> => {
     if (replay) {
-      const hit = recorded.get(messages.map((m) => m.content).join('\u0000'));
+      const hit = recorded.get(messages.map((m) => m.content).join('\u0000')) ?? (loose ? byUser.get(messages[messages.length - 1].content) : undefined);
+      // 带 --skip-empty 1 录的（build）：被服务商挡掉的请求没有录像，重放时同样当成「截断」让它对半拆。
+      if (!hit && arg(argv, 'skip-empty', '0') === '1') { replayMissing++; return { content: '', finishReason: 'length' }; }
       if (!hit) throw new Error('录像里没有这一次请求（提示词、名册或块大小和录的时候不一样）');
       return { content: hit.content, finishReason: hit.finishReason };
     }
@@ -665,7 +690,7 @@ async function variantPilot(argv: string[]): Promise<void> {
   writeJson(path.join(outDir, 'rejected.json'), rejected);
   writeJson(path.join(outDir, 'identity-cut.json'), identityCut);
   if (replay) {
-    console.log(`pilot 重放（块 ${blockSize}）：人物 ${codex.characters.length}｜设定 ${codex.terms.length}｜关系 ${codex.relations.length}｜没收的关系 ${rejected.length}｜身份删改 ${identityCut.length}｜漏章 ${JSON.stringify(missed)}`);
+    console.log(`pilot 重放（块 ${blockSize}）：人物 ${codex.characters.length}｜设定 ${codex.terms.length}｜关系 ${codex.relations.length}｜没收的关系 ${rejected.length}｜身份删改 ${identityCut.length}｜漏章 ${JSON.stringify(missed)}${replayMissing ? `｜录像里没有的请求 ${replayMissing} 次（当成被挡）` : ''}`);
     return;
   }
   writeJson(path.join(outDir, 'codex-calls.json'), calls);
