@@ -6,7 +6,8 @@
  * 当成「说法不一」整对不写。这里把说明归成一个短词，合并去重、背景比较、人物卡显示都按它算。
  *
  * 只归有把握的：头一段是常见称谓、或常见关系词加修饰的才归；归不了的（「被保罗一家视为家人」
- * 「称其为儿子」）原样留着，各算各的，不硬猜。
+ * 「称其为儿子」）原样留着，各算各的，不硬猜。说明里在否定、存疑亲属词本身的（「父子，实为叔侄」
+ * 「母子（假的）」）也不归：整句原样留着，自成一个说法，不和真的「父子」并成一条。
  */
 
 /** 说明里头一段之后的都是补充（「父子，关系疏远」「母子（尚未相认）」）。 */
@@ -56,6 +57,18 @@ const VAGUE: Readonly<Record<string, string>> = {
   同族: '同族', 族人: '同族', 同宗: '同族',
 };
 
+/**
+ * 否定、存疑亲属词本身的字眼。只收说「这层关系不是真的 / 说不准」的词，
+ * 「误会」「不认亲」「隐瞒」这类说两人处得怎样的不算。
+ */
+const NEGATION_RE =
+  /实为|实则|实际上?[是为]|其实|并非|并不是|不是|而非|误认|误以为|误传|假的|假扮|假冒|假称|冒充|冒认|谎称|伪装|疑似|疑为|自称|传言|谣传|据传/u;
+
+/** 这条亲属说明是不是在否定、存疑亲属词本身（「父子，实为叔侄」「母子（假的）」「自称兄妹」）。 */
+export function kinNegated(note: string | undefined): boolean {
+  return NEGATION_RE.test((note ?? '').replace(/\s+/gu, ''));
+}
+
 function splitFoster(text: string): { prefix: string; core: string } {
   const m = FOSTER_PREFIX_RE.exec(text);
   if (!m || m[0].length === text.length) return { prefix: '', core: text };
@@ -84,11 +97,12 @@ function fromPair(head: string): string | null {
  * 亲属说明 → 亲属词。空说明给空串。
  * 「生父」「父子，表面不认亲」「父子关系」→「父子」；「养父」「养父子」「养母与养子」→「养父子」/「养母子」；
  * 「远方堂兄妹」→「堂兄妹」；「同胞兄弟」「哥哥」→「兄弟」；「远房亲戚」→「亲戚」。
- * 归不了的给头一段原文（「被保罗一家视为家人」「称其为儿子」）。
+ * 归不了的给头一段原文（「被保罗一家视为家人」「称其为儿子」）；带否定字眼的（「父子，实为叔侄」）给整句原文。
  */
 export function kinTerm(note: string | undefined): string {
   const text = (note ?? '').trim();
   if (!text) return '';
+  if (kinNegated(text)) return text;
   const cut = text.search(HEAD_END_RE);
   let head = (cut > 0 ? text.slice(0, cut) : text).replace(/\s+/gu, '');
   if (!head) return text;
@@ -197,10 +211,28 @@ export function kinRole(note: string | undefined, evidence?: string): KinRole | 
 }
 
 /**
- * 亲属词（kinTerm 的结果）→ 是哪一层关系。原句核对挑「该有哪些字眼」按它算；以后背景比「说法打不打架」
- * 也该按它（父子 / 养父子 / 名义父子是同一层，父子和兄弟、祖孙才是两回事）。认不出给空串。
+ * 亲属词（kinTerm 的结果）→ 是哪一层关系。原句核对挑「该有哪些字眼」按它算；章小结背景比「说法打不打架」
+ * 也按它（父子 / 养父子 / 名义父子是同一层，父子和兄弟、祖孙才是两回事）。认不出给空串。
  */
 export type KinClass = '亲子' | '祖孙' | '叔侄' | '平辈' | '堂表' | '姻亲' | '亲戚' | '';
+
+/** 带排行的称谓（「二哥」「三叔」「小妹」）→ 不带排行的说法。 */
+const ORDINAL_RE = /^[大二三四五六七八九十小幺]([哥姐弟妹叔伯舅姑姨])$/u;
+const ORDINAL_PLAIN: Readonly<Record<string, string>> = {
+  哥: '哥哥', 姐: '姐姐', 弟: '弟弟', 妹: '妹妹', 叔: '叔叔', 伯: '伯父', 舅: '舅舅', 姑: '姑姑', 姨: '姨母',
+};
+
+/**
+ * 一条亲属说明是哪一层关系（章小结背景比「说法打不打架」用）。比 kinClass(kinTerm(note)) 多认带排行的称谓
+ *（「二哥」「三叔」）——合并去重的键还是 kinTerm，这里只管分层。认不出给空串。
+ */
+export function kinClassOfNote(note: string | undefined): KinClass {
+  const term = kinTerm(note);
+  const cls = kinClass(term);
+  if (cls) return cls;
+  const m = ORDINAL_RE.exec(term);
+  return m ? kinClass(kinTerm(ORDINAL_PLAIN[m[1]])) : '';
+}
 
 export function kinClass(term: string): KinClass {
   const core = stripBlood(splitFoster(term.trim()).core);

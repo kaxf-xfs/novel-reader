@@ -759,7 +759,9 @@ async function variantPilot(argv: string[]): Promise<void> {
   console.log(`pilot（块 ${blockSize}）：人物 ${codex.characters.length}｜设定 ${codex.terms.length}｜关系 ${codex.relations.length}｜没收的关系 ${rejected.length}｜身份删改 ${identityCut.length}｜漏章 ${JSON.stringify(missed)}｜调用 ${usage.length}｜$${sum('usd').toFixed(4)}｜${wall}s`);
 }
 
-// ── bg-f3：离线预览「背景按 F3 算」会写出什么（不改线上的 summaryBackground）──────────────────────
+// ── bg-f3：离线打出章小结背景（线上 summaryBackground 已按 F3 算，2026-12-30 第二轮 B2）──────────────────
+// 下面的 f3Background 是当初预览用的原型，留着对照：它和线上只差两处——平辈（兄弟 / 姐妹）不看方向写反、
+// 不认否定字眼（「父子，实为叔侄」）；线上这两处都更保守（不写）。「没写的」那一行也靠它列。
 // F3（docs/reports/2026-12-31-atlas-next-round-plan.md §2）：①身份取最新一条不带亲属字眼的；
 // ②亲属词按「哪一层关系」（kinClass：亲子 / 祖孙 / 叔侄 / 平辈 / 堂表…）比，同一层的不同写法不算打架，
 //   写最早那条；认不出是哪一层的说明不计票也不写；泛泛的「亲戚」只在没有别的说法时才写；
@@ -818,8 +820,8 @@ function f3Background(codex: Codex, beforeIdx: number): string {
 function bgF3(argv: string[]): void {
   const codex = JSON.parse(readFileSync(arg(argv, 'codex'), 'utf8')) as Codex;
   for (const at of arg(argv, 'at', '120,200,321').split(',').map(Number)) {
-    console.log(`\n===== 第 ${at} 章用的背景｜F3 算法 =====\n${f3Background(codex, at)}`);
-    console.log(`\n----- 第 ${at} 章｜线上现行 summaryBackground -----\n${summaryBackground(codex, at) ?? '（无）'}`);
+    console.log(`\n===== 第 ${at} 章用的背景｜原型（预览时的 F3 算法）=====\n${f3Background(codex, at)}`);
+    console.log(`\n----- 第 ${at} 章｜线上 summaryBackground -----\n${summaryBackground(codex, at) ?? '（无）'}`);
   }
 }
 

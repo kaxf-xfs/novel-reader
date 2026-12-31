@@ -7,10 +7,14 @@
  *  B. 说明里带人名，句式看得出谁在下（「乙称甲为主人」「甲是乙的弟子」「甲在乙麾下」「甲受雇于乙」「受其差遣」）；
  *  C. 说明只有一个纯隶属词（麾下 / 手下 / 属下 / 部下）→ from 是 to 的手下，对调；
  *  E.（复审里的可选第 5 条，默认关）并列式里甲的身份词出现在 to 的名字里 → 词序和 from / to 是反的。
+ * A 另有一道「名字否决」（一直开着）：名字说明词序和 from / to 是反的（低位那个身份词就在 to 的名字里），A 就不动
+ *（「艾伦 → 猫耳娘女仆：女仆与主人」箭头本来是对的）。只会让规则少动，不会多出对调。
  * 同一对人两个方向都有的只留一条（D）不在这里，在 codexExtract 的块内去重和 codexMerge 的去重键里。
  *
  * 专门避开的写法（单测里都有）：说明只有一个下位词（弟子 / 护卫 / 女仆——说的是哪一头看不出）、「其为 X」、
- * 带「副」的职位、没有主语的「奉命」、单说一头的职位（「乙为帮主」）、高低说不清的职位（王子 / 宰相、门主 / 师叔）。
+ * 带「副」的职位、没有主语的「奉命」、单说一头的职位（「乙为帮主」）、高低说不清的职位（王子 / 宰相、门主 / 师叔）、
+ * 属格后面跟底层词（「乙的第一位弟子」：是说另一头是乙的弟子，还是乙是另一头的弟子，看不出；
+ * 「乙最信任的将领」这类官职照判）、师徒里把家教当雇员比（「家庭教师与大小姐」记在师徒下，家教是师）。
  *
  * 词表按通用的职位分档写，不照哪一本书加词。动词表之前先看复审 §1.3「防过拟合」。
  */
@@ -95,11 +99,13 @@ function roleWord(text: string): string | null {
 }
 
 /** 两个身份词谁高：1 = a 高，-1 = b 高，0 = 不比。 */
-function compare(a: string, b: string): number {
+function compare(a: string, b: string, kind: string): number {
   const teacherA = TEACHER.has(a) || TUTOR.has(a);
   const teacherB = TEACHER.has(b) || TUTOR.has(b);
   if (teacherA && STUDENT.has(b)) return 1;
   if (teacherB && STUDENT.has(a)) return -1;
+  // 师徒类别下家教只算师：不拿它当雇员去和「大小姐」「家主」比
+  if (kind === '师徒' && (TUTOR.has(a) || TUTOR.has(b))) return 0;
   if (HOST.has(a) && SERVANT.has(b)) return 1;
   if (HOST.has(b) && SERVANT.has(a)) return -1;
   if (TEACHER.has(a) || TEACHER.has(b) || HOST.has(a) || HOST.has(b)) return 0;
@@ -122,6 +128,13 @@ function level(w: string, kind: string): 'high' | 'low' | null {
 
 const SINGLE_HIGH: ReadonlySet<string> = new Set(['主', '师']);
 const SINGLE_LOW: ReadonlySet<string> = new Set(['徒', '仆', '奴', '臣']);
+
+/** 最底一档的身份词（弟子 / 护卫 / 女仆 / 骑士一类）。 */
+function isBottom(tail: string): boolean {
+  if (SINGLE_LOW.has(tail)) return true;
+  const w = roleWord(tail);
+  return w !== null && (RANK.get(w) === 1 || STUDENT.has(w));
+}
 
 function tailLevel(tail: string, kind: string): 'high' | 'low' | null {
   if (SINGLE_HIGH.has(tail)) return 'high';
@@ -219,8 +232,7 @@ function lowerSide(seg: string, kind: string): string | null {
     if (lv === 'high') return bestows ? null : p1; // 「甲称 / 认 / 拜乙为主人 / 师」：甲在下
     // 「乙收 / 封 / 任命甲为 X」：甲在下；「乙称甲为骑士 / 弟子」只认最底一档
     if (bestows) return p2;
-    const w = roleWord(tail);
-    return verb.startsWith('称') && (SINGLE_LOW.has(tail) || (w !== null && (RANK.get(w) === 1 || STUDENT.has(w)))) ? p2 : null;
+    return verb.startsWith('称') && isBottom(tail) ? p2 : null;
   }
   m = RE_IS.exec(seg);
   if (m) {
@@ -242,6 +254,9 @@ function lowerSide(seg: string, kind: string): string | null {
   if (m) {
     const lv = tailLevel(m[3], kind);
     if (!lv) return null;
+    // 「乙的第一位弟子」：和「说明只有一个下位词」是同一种歧义（也可能是说乙是另一头的弟子），不判；
+    // 官职（「乙最信任的将领」）照判
+    if (lv === 'low' && isBottom(m[3])) return null;
     return lv === 'low' ? other(m[1]) : m[1];
   }
   return null;
@@ -277,13 +292,13 @@ export function rankDirection(input: DirectionInput, opts: { nameHint?: boolean 
   const pair = pairWords(segs[0]);
   if (!pair) return null;
   const [x, y] = pair;
-  const c = compare(x, y);
+  const c = compare(x, y, input.kind);
   if (c === 0) return null;
-  if (opts.nameHint) {
-    const inForms = (w: string, forms: readonly string[]) => forms.some((f) => f.includes(w));
-    const xSaysTo = inForms(x, input.toForms) && !inForms(x, input.fromForms) && !inForms(y, input.toForms);
-    const ySaysFrom = inForms(y, input.fromForms) && !inForms(y, input.toForms) && !inForms(x, input.fromForms);
-    if (xSaysTo || ySaysFrom) return c === 1 ? 'E' : null; // 词序是反的：甲其实说的是 to
-  }
+  // 名字和词序矛盾（甲的身份词在 to 的名字里，或乙的在 from 的名字里）：词序没跟着 from 走。
+  // 第 5 条打开时按名字读（E）；默认只当否决用——A 不动，不新增对调。
+  const inForms = (w: string, forms: readonly string[]) => forms.some((f) => f.includes(w));
+  const xSaysTo = inForms(x, input.toForms) && !inForms(x, input.fromForms) && !inForms(y, input.toForms);
+  const ySaysFrom = inForms(y, input.fromForms) && !inForms(y, input.toForms) && !inForms(x, input.fromForms);
+  if (xSaysTo || ySaysFrom) return opts.nameHint && c === 1 ? 'E' : null;
   return c === -1 ? 'A' : null;
 }

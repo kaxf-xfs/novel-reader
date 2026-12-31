@@ -271,6 +271,31 @@ describe('v3 关系词表接到界面', () => {
     expect(relationShortLabel({ kind: '仇敌' })).toBe('仇敌');
   });
 
+  it('relationShortLabel（S3）：亲属的说明够短就显示原称谓，不把单边称谓的性别抹掉；太长才用亲属词顶上', () => {
+    expect(relationShortLabel({ kind: '亲属', note: '生父' })).toBe('生父'); // 父亲和女儿：不该显示「父子」
+    expect(relationShortLabel({ kind: '亲属', note: '哥哥' })).toBe('哥哥'); // 哥哥和妹妹：不该显示「兄弟」
+    expect(relationShortLabel({ kind: '亲属', note: '姐姐' })).toBe('姐姐');
+    expect(relationShortLabel({ kind: '亲属', note: '养父子' })).toBe('养父子');
+    expect(relationShortLabel({ kind: '亲属', note: '父子，表面不认亲' })).toBe('父子');
+    expect(relationShortLabel({ kind: '亲属', note: '亲生父亲，暗中庇佑' })).toBe('父子');
+    expect(relationShortLabel({ kind: '亲属', note: '被保罗一家视为家人' })).toBe('亲属');
+    expect(relationShortLabel({ kind: '亲属' })).toBe('亲属');
+    expect(relationShortLabel({ kind: '亲属（父子）' })).toBe('亲属');
+  });
+
+  it('neighborRelations：连线短写法显示原称谓，去重仍按亲属词（「生父」「父子」只出最早那条）', () => {
+    const characters = [char({ name: '菲利普' }), char({ name: '艾莉丝' })];
+    const relations: Relation[] = [
+      { from: '菲利普', to: '艾莉丝', kind: '亲属', note: '生父', idx: 1 },
+      { from: '菲利普', to: '艾莉丝', kind: '亲属', note: '父子', idx: 9 },
+      { from: '菲利普', to: '艾莉丝', kind: '亲属', note: '父子，关系疏远', idx: 20 },
+      { from: '菲利普', to: '艾莉丝', kind: '亲属', note: '养父子', idx: 30 },
+      { from: '菲利普', to: '艾莉丝', kind: '不和', note: '吵过架', idx: 31 },
+      { from: '艾莉丝', to: '菲利普', kind: '不和', note: '顶过嘴', idx: 32 },
+    ];
+    expect(neighborRelations('艾莉丝', characters, relations)[0].shortKinds).toEqual(['生父', '养父子', '不和']);
+  });
+
   it('家谱树：亲属（长→幼）挂成上下级，括注不同的同一对只算一条树边；别的关系进标签并带说明', () => {
     const characters = [
       char({ name: '保罗', groups: [{ name: '格雷拉特家', idx: 1 }] }),
@@ -323,7 +348,7 @@ describe('v3 关系词表接到界面', () => {
     ]);
   });
 
-  it('人物卡：同一对人、同一个亲属词只出一行（最早那条），亲属词不同的各出一行；连线上写亲属词', () => {
+  it('人物卡：同一对人、同一个亲属词只出一行（最早那条），亲属词不同的各出一行；连线上写最早那条的原称谓', () => {
     const characters = [char({ name: '艾伦' }), char({ name: '菲利普' })];
     const relations: Relation[] = [
       { from: '菲利普', to: '艾伦', kind: '亲属', note: '生父', idx: 15 },
@@ -337,7 +362,7 @@ describe('v3 关系词表接到界面', () => {
       {
         name: '菲利普',
         kinds: ['亲属（生父）', '亲属（养父子）', '亲属（菲利普为艾伦生父）', '不和（表面不认亲）'],
-        shortKinds: ['父子', '养父子', '亲属', '不和'],
+        shortKinds: ['生父', '养父子', '亲属', '不和'],
       },
     ]);
     // 关系页的标签同样按亲属词并

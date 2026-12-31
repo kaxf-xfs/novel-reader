@@ -78,7 +78,7 @@ node scripts/codex-audit/run.mjs bg-f3 --codex $O/mushoku/codex.json --at 120,20
 - `build` 有单实例锁和停线（2026-12-30 加）：启动时在 `--out` 目录写 `build.pid`，里面记的进程还活着就拒绝启动（第二轮实跑误以为进程卡死又起了一个，两个各记各的账，多花约 $0.05）；正常结束或报错退出会删掉它，被强杀留下的旧文件下次启动时发现进程不在了会自动接手。每次请求前把账加一遍：这个目录 `usage.json` 的累计 + `--budget-dirs a,b` 点名的别的目录（几本书共用一条停线时用），到了 `--max-usd`（默认 0.3）就停、不再发请求。日志停住不等于进程死了，先用 `tasklist` 看。
 - `pilot` 的 `--direction on|off|name`（2026-12-30 加）：代码判方向（`src/lib/ai/rankDirection.ts`，只动上下级 / 主仆 / 师徒）开（默认，线上的样子）、关（对照）、加可选的第 5 条。对调过的条目写在 `direction-fixed.json`（`from` / `to` 是对调之后的，`rule` 是 A / B / C / E）。
 - `dir-fix --codex <codex.json> [--save <文件>] [--name-hint 1]`：没有录像的图鉴（如 v3 基线）直接逐条套方向规则，打印对调了哪些，再过一遍合并的去重（两向都有的只留最早）。零花费。
-- `bg-f3`：离线预览「章小结背景按 F3 算」会写出什么（身份不带亲属字眼、亲属词按哪一层关系比），同时打印线上现行 `summaryBackground` 的结果。线上代码没改。
+- `bg-f3`：离线打出章小结背景。线上 `summaryBackground` 已按 F3 算（2026-12-30 第二轮 B2：身份不带亲属字眼、亲属词按哪一层关系比、夫妻一行）；同时打印当初预览用的原型，它比线上少两处保守（平辈不看方向写反、不认否定字眼），「没写的」一行靠它列。
 - 注意：v4 起亲属 / 夫妻 / 恋人没有 `evidence` 就不收，所以拿 v3 的录像（`codex-fix-verify*-20261230`）跑 `replay-merge`，这三类关系会全部被丢掉——要看 v3 录像请用 v3 的代码。
 
 结果见 `docs/reports/2026-12-30-atlas-extract-pilot.md`。

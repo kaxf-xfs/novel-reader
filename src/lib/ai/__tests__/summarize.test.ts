@@ -266,7 +266,7 @@ describe('章小结 v3', () => {
   it('不传 background 时读已存的图鉴（当前版本），并且只给这一章之前揭示的内容', async () => {
     const { repo, fs, book, chapters } = await setup(4);
     const codex = {
-      characters: [{ name: '艾伦', aliases: [], identity: [{ text: '转生者', idx: 0 }, { text: '菲利普的长子', idx: 2 }], groups: [], firstChapterIdx: 0 }],
+      characters: [{ name: '艾伦', aliases: [], identity: [{ text: '转生者', idx: 0 }, { text: '伯雷亚斯家家庭教师', idx: 2 }], groups: [], firstChapterIdx: 0 }],
       terms: [],
       relations: [],
     };
@@ -280,8 +280,8 @@ describe('章小结 v3', () => {
     const of = (n: number) => users.find((u) => u.includes(`章节标题：第${n}章`))!;
     expect(of(1)).not.toContain('已知人物'); // 第 0 章之前什么都没有
     expect(of(2)).toContain('- 艾伦：转生者');
-    expect(of(2)).not.toContain('菲利普的长子'); // idx 2 才揭示，给 idx 1 的章不能带
-    expect(of(4)).toContain('- 艾伦：菲利普的长子');
+    expect(of(2)).not.toContain('伯雷亚斯家家庭教师'); // idx 2 才揭示，给 idx 1 的章不能带
+    expect(of(4)).toContain('- 艾伦：伯雷亚斯家家庭教师');
   });
 
   it('cached / onSummary / arcs：调用方给了缓存就不读库，写下的每条都报回去，arcs=false 不并弧', async () => {

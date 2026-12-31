@@ -1,4 +1,4 @@
-import { kinClass, kinRole, kinTerm, kinTermOf } from '../kinTerm';
+import { kinNegated, kinClass, kinClassOfNote, kinRole, kinTerm, kinTermOf } from '../kinTerm';
 
 describe('kinTerm：亲属说明 → 亲属词', () => {
   it('补充说明不算：只看「，」「（」前的头一段', () => {
@@ -129,5 +129,53 @@ describe('kinRole：修饰词后面不是「父母兄弟」也拆得开', () => 
     expect(kinRole('亲侄', '雷震是雷师弟亲侄')).toEqual({ side: 'younger', note: '叔伯' });
     expect(kinRole('义女')).toEqual({ side: 'younger', note: '义父母' });
     expect(kinRole('亲戚')).toBeNull();
+  });
+});
+
+describe('kinClassOfNote：说明 → 哪一层关系（背景用）', () => {
+  it('和 kinClass(kinTerm()) 一样，另外认带排行的称谓', () => {
+    expect(kinClassOfNote('生父')).toBe('亲子');
+    expect(kinClassOfNote('养父子，关系疏远')).toBe('亲子');
+    expect(kinClassOfNote('二哥')).toBe('平辈');
+    expect(kinClassOfNote('小妹')).toBe('平辈');
+    expect(kinClassOfNote('三叔')).toBe('叔侄');
+    expect(kinClassOfNote('大舅')).toBe('叔侄');
+    expect(kinClassOfNote('远房亲戚')).toBe('亲戚');
+    expect(kinClassOfNote('称其为儿子')).toBe('');
+    expect(kinClassOfNote('父子，实为叔侄')).toBe('');
+    expect(kinClassOfNote(undefined)).toBe('');
+    // 合并去重的键不变：「二哥」还是「二哥」
+    expect(kinTerm('二哥')).toBe('二哥');
+  });
+});
+
+describe('S1：后半句在否定亲属词本身的不归并', () => {
+  it('「父子，实为叔侄」「母子（假的）」：给整句原文，不归成「父子」「母子」', () => {
+    expect(kinTerm('父子，实为叔侄')).toBe('父子，实为叔侄');
+    expect(kinTerm('母子（假的）')).toBe('母子（假的）');
+    expect(kinTerm('父子，其实是养父子')).toBe('父子，其实是养父子');
+    expect(kinTerm('兄妹（并非亲生）')).toBe('兄妹（并非亲生）');
+    expect(kinTerm('生父，但不是亲生父亲')).toBe('生父，但不是亲生父亲');
+    expect(kinTerm('姐妹，对外自称')).toBe('姐妹，对外自称');
+    expect(kinTerm('疑似父子')).toBe('疑似父子');
+    expect(kinTermOf({ kind: '亲属', note: '父子，实为叔侄' })).toBe('父子，实为叔侄');
+    // 认不出是哪一层：背景不拿它计票
+    expect(kinClass(kinTerm('父子，实为叔侄'))).toBe('');
+  });
+
+  it('后半句只是说两人处得怎样的（录像里实际出现的那些）照旧归并', () => {
+    for (const tail of ['表面不认亲', '关系疏远', '尚未相认', '刚相认', '詹姆士欲杀艾伦', '已断绝关系', '艾伦隐瞒亲妹妹事实', '误会已解开', '暗中庇佑']) {
+      expect(kinTerm(`父子，${tail}`)).toBe('父子');
+      expect(kinNegated(`父子，${tail}`)).toBe(false);
+    }
+    expect(kinTerm('母子（尚未相认）')).toBe('母子');
+  });
+
+  it('kinNegated：说明里有否定 / 存疑字眼', () => {
+    expect(kinNegated('父子，实为叔侄')).toBe(true);
+    expect(kinNegated('并非父子')).toBe(true);
+    expect(kinNegated('冒充兄长')).toBe(true);
+    expect(kinNegated('父子')).toBe(false);
+    expect(kinNegated(undefined)).toBe(false);
   });
 });
