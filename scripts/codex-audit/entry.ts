@@ -521,8 +521,84 @@ async function variantC(argv: string[]): Promise<void> {
   console.log(`变体 C：人物 ${codex.characters.length}｜设定 ${codex.terms.length}｜关系 ${codex.relations.length}｜调用 ${usage.length}（截断 ${truncated}）｜$${usd.toFixed(4)}｜${wall}s｜清洗 ${JSON.stringify(stats)}`);
 }
 
+// ── 录像重放：不调模型，用现行代码把录下的抽取回包重新合并一遍 ─────────────────────────────
+// 读 --out 目录里的 summaries.json（章小结）和 codex-calls.json（每条 kind: extract 的 content 是模型原始输出），
+// 按 --block 章一块（默认 15，录像是这个大小）、--batch 块一批（默认 5，一批共用名册）喂给现行的
+// extractCodex → mergeCodex，再和同目录的 codex.json 比人物表。回包按「请求里的小结正文」对号，
+// 对不上（块大小和录的时候不一样）就报错，不会去调模型。改合并规则前后各跑一遍，零花费。
+
+async function replayMerge(argv: string[]): Promise<void> {
+  const outDir = arg(argv, 'out');
+  const blockSize = Number(arg(argv, 'block', '15'));
+  const batchSize = Number(arg(argv, 'batch', '5'));
+  const summaries = (JSON.parse(readFileSync(path.join(outDir, 'summaries.json'), 'utf8')) as SummaryRecord[])
+    .filter((s) => s.level === 0).sort((a, b) => a.idx - b.idx);
+  const recorded = (JSON.parse(readFileSync(path.join(outDir, 'codex-calls.json'), 'utf8')) as TracedCall[]).filter((c) => c.kind === 'extract');
+  const byUser = new Map<string, TracedCall>();
+  for (const c of recorded) byUser.set(c.messages[c.messages.length - 1].content, c); // 同一块重试过的，用最后一次
+  let used = 0;
+  const chat = async (messages: ChatMessage[]): Promise<ChatResult> => {
+    const hit = byUser.get(messages[messages.length - 1].content);
+    if (!hit) throw new Error(`录像里没有这一块的回包（--block ${blockSize} 和录的时候一样吗？）：${messages[messages.length - 1].content.slice(0, 40)}…`);
+    used += 1;
+    return { content: hit.content, finishReason: hit.finishReason };
+  };
+
+  let codex: Codex = { characters: [], terms: [], relations: [] };
+  const blocks: CodexBlock[] = [];
+  for (let i = 0; i < summaries.length; i += blockSize) blocks.push({ items: summaries.slice(i, i + blockSize).map((s) => ({ idx: s.idx, summary: s.summary })) });
+  const missed: number[] = [];
+  for (let bi = 0; bi < blocks.length; bi += batchSize) {
+    const roster = codex.characters.map((c) => ({ name: c.name, aliases: c.aliases.map((a) => a.text) }));
+    const results: CodexBlockResult[] = await extractCodex({ chat }, { blocks: blocks.slice(bi, bi + batchSize), roster });
+    for (const r of results) missed.push(...(r.missedIdx ?? []));
+    codex = mergeCodex(codex, results);
+  }
+
+  const base = JSON.parse(readFileSync(path.join(outDir, 'codex.json'), 'utf8')) as Codex;
+  const L: string[] = [];
+  L.push(`重放：${summaries.length} 章，${blocks.length} 块，用了 ${used}/${recorded.length} 条录像${missed.length ? `，没整理全的章 ${JSON.stringify(missed)}` : ''}`);
+  L.push(`人物 ${base.characters.length} → ${codex.characters.length}｜设定 ${base.terms.length} → ${codex.terms.length}｜关系 ${base.relations.length} → ${codex.relations.length}（左：目录里的 codex.json；右：现行代码重放）`);
+  const now = new Map(codex.characters.map((c) => [c.name, c]));
+  const before = new Map(base.characters.map((c) => [c.name, c]));
+  const texts = (c: Codex['characters'][number] | undefined) => (c ? c.aliases.map((a) => a.text) : []);
+  const gone = base.characters.filter((c) => !now.has(c.name));
+  L.push(`\n原来有、现在没有的人物 ${gone.length}：`);
+  for (const c of gone) {
+    const into = codex.characters.filter((x) => x.aliases.some((a) => a.text === c.name)).map((x) => x.name);
+    L.push(`- ${c.name} → ${into.length ? `并进了「${into.join('」「')}」` : '不见了（没有成为谁的别名）'}`);
+  }
+  const fresh = codex.characters.filter((c) => !before.has(c.name));
+  L.push(`\n原来没有、现在多出来的人物 ${fresh.length}：`);
+  for (const c of fresh) L.push(`- ${c.name}${c.aliases.length ? `（别名：${texts(c).join('、')}）` : ''}`);
+  const aliasDiff: string[] = [];
+  for (const c of codex.characters) {
+    const old = before.get(c.name);
+    if (!old) continue;
+    const a = new Set(texts(old));
+    const b = new Set(texts(c));
+    const plus = [...b].filter((t) => !a.has(t));
+    const minus = [...a].filter((t) => !b.has(t));
+    const ev = (c.events?.length ?? 0) - (old.events?.length ?? 0);
+    if (plus.length || minus.length || ev) aliasDiff.push(`- ${c.name}：${plus.length ? `别名 +${plus.join('、')} ` : ''}${minus.length ? `别名 -${minus.join('、')} ` : ''}${ev ? `经历 ${ev > 0 ? '+' : ''}${ev}` : ''}`);
+  }
+  L.push(`\n两边都有、别名或经历条数变了的人物 ${aliasDiff.length}：`, ...aliasDiff);
+  const show = arg(argv, 'show', '').split(',').map((s) => s.trim()).filter(Boolean);
+  if (show.length) L.push('\n点名要看的：');
+  for (const name of show) {
+    const c = now.get(name);
+    const owners = codex.characters.filter((x) => x.aliases.some((a) => a.text === name)).map((x) => x.name);
+    if (!c) { L.push(`- ${name}：没有这一条${owners.length ? `；它是「${owners.join('」「')}」的别名` : ''}`); continue; }
+    L.push(`- ${name}（首见 ≤${c.firstChapterIdx}）别名[${texts(c).join('、')}] 身份 ${c.identity.length} 经历 ${c.events?.length ?? 0}：${(c.events ?? []).map((e) => `${e.text}@${e.idx}`).join('；')}`);
+  }
+  console.log(L.join('\n'));
+  const save = arg(argv, 'save', '');
+  if (save) { writeJson(save, codex); console.log(`\n重放出的图鉴写到 ${save}`); }
+}
+
 export async function main(argv: string[]): Promise<void> {
   const cmd = argv[0];
+  if (cmd === 'replay-merge') return replayMerge(argv);
   if (cmd === 'variant' && arg(argv, 'variant') === 'C') return variantC(argv);
   if (cmd === 'variant') return variant(argv);
   if (cmd === 'dump') return dump(argv);
