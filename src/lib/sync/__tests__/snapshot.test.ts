@@ -185,6 +185,32 @@ describe('buildSnapshot', () => {
     expect(b.roleplay.prefs).toEqual({ chatQuality: 'fast', storyQuality: 'fine' });
   });
 
+  it('封面两个字段：有没有内置插画（按书名查）、手机本地已下载的封面版本号', async () => {
+    const { repo, sources } = await seeded({ localCoverVersions: async () => new Map([['b1', 3]]) });
+    await repo.addBook(book('b3', '凡人修仙传（精校版）'));
+    const snap = await buildSnapshot(sources);
+    const pick = (id: string) => {
+      const b = snap.books.find((x) => x.id === id)!;
+      return { hasBuiltinCover: b.hasBuiltinCover, coverVersion: b.coverVersion };
+    };
+    expect(pick('b1')).toEqual({ hasBuiltinCover: false, coverVersion: 3 });
+    expect(pick('b2')).toEqual({ hasBuiltinCover: false, coverVersion: null });
+    // 书名对得上内置插画：明确报 true，电脑不给它排队
+    expect(pick('b3')).toEqual({ hasBuiltinCover: true, coverVersion: null });
+    expect(snap.errors).toEqual([]);
+  });
+
+  it('封面字段：没接本地封面时版本号都是 null；读版本号出错只记一句，别的照常', async () => {
+    const plain = await buildSnapshot((await seeded()).sources);
+    expect(plain.books.map((b) => b.coverVersion)).toEqual([null, null]);
+    expect(plain.books.every((b) => b.hasBuiltinCover === false)).toBe(true);
+
+    const broken = await buildSnapshot((await seeded({ localCoverVersions: async () => { throw new Error('目录坏了'); } })).sources);
+    expect(broken.books.map((b) => b.coverVersion)).toEqual([null, null]);
+    expect(broken.errors.some((e) => e.startsWith('covers'))).toBe(true);
+    expect(broken.books).toHaveLength(2);
+  });
+
   it('什么都还没有的书：各块是空的，不是缺字段', async () => {
     const { sources } = await seeded();
     const b = (await buildSnapshot(sources)).books.find((x) => x.id === 'b2')!;

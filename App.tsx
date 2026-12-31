@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { StatusBar } from 'expo-status-bar';
 import { StyleSheet, View } from 'react-native';
 import { useFonts } from 'expo-font';
@@ -15,6 +15,7 @@ import { StatsScreen } from './src/screens/StatsScreen';
 import { HomeTabs } from './src/writer/HomeTabs';
 import { createDeviceServices } from './src/writer/deviceServices';
 import { GATEWAY_WRITE_METHODS, REPO_WRITE_METHODS, notifyOnWrite } from './src/lib/sync/dataChanged';
+import { createDeviceCovers } from './src/lib/sync/deviceCovers';
 import { createDeviceReaderSync } from './src/lib/sync/deviceSync';
 import { ReaderSyncProvider } from './src/settings/ReaderSyncContext';
 
@@ -38,6 +39,16 @@ export default function App() {
   // AI 写作功能区（「创作」tab）：网络和落盘的实现从这里注入
   const writerServices = useMemo(() => createDeviceServices(), []);
   // 数据同步：手机上的读书数据自动推到电脑（地址用「创作」那份，见 src/lib/sync）
+  // 自动封面：电脑画好的封面下载到手机本地（见 src/lib/sync/coversClient.ts）
+  const covers = useMemo(
+    () =>
+      createDeviceCovers({
+        repo: rawRepo,
+        writerConfigGateway: writerServices.configGateway,
+        transport: writerServices.transport,
+      }),
+    [rawRepo, writerServices],
+  );
   const readerSync = useMemo(
     () =>
       createDeviceReaderSync({
@@ -47,9 +58,12 @@ export default function App() {
         writerConfigGateway: writerServices.configGateway,
         transport: writerServices.transport,
         stateGateway: new ExpoSettingsGateway('reader-sync-state.json'),
+        localCoverVersions: covers.versions,
       }),
-    [rawRepo, settingsGateway, aiGateway, writerServices],
+    [rawRepo, settingsGateway, aiGateway, writerServices, covers],
   );
+  // 每次同步成功、每次回到前台，问一次电脑「哪些封面画好了」
+  useEffect(() => covers.attach(readerSync), [covers, readerSync]);
 
   const openBook = useCallback((bookId: string) => {
     setScreen({ name: 'reader', bookId });
@@ -71,7 +85,7 @@ export default function App() {
             <StatusBar style="dark" />
             {screen.name === 'library' ? (
               <HomeTabs
-                library={<LibraryScreen repo={repo} fs={fs} onOpenBook={openBook} onOpenStats={openStats} />}
+                library={<LibraryScreen repo={repo} fs={fs} covers={covers} onOpenBook={openBook} onOpenStats={openStats} />}
                 services={writerServices}
               />
             ) : screen.name === 'reader' ? (

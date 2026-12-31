@@ -69,6 +69,8 @@ export interface DeviceSyncDeps {
   stateGateway?: SettingsGateway;
   chatStore?: ChatStore;
   roleplayStore?: RoleplayStore;
+  /** 手机本地已下载的封面版本号（进快照的 coverVersion）。 */
+  localCoverVersions?: () => Promise<ReadonlyMap<string, number>>;
 }
 
 type SavedState = Pick<SyncStatus, 'lastSuccessAt' | 'lastAttemptAt' | 'lastError' | 'lastBytes' | 'lastVia'>;
@@ -112,6 +114,7 @@ export function createDeviceReaderSync(deps: DeviceSyncDeps): ReaderSync {
         readWriterConfig: () => loadWriterConfig(deps.writerConfigGateway),
         app,
         chapterCountCache,
+        localCoverVersions: deps.localCoverVersions,
       });
       return upload({ device, appVersion: app.version, at: Date.now(), snapshot });
     },

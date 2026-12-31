@@ -6,7 +6,8 @@
  *    followed by a clean list of the rest.
  *  - cards: every book as a floating card with a progress bar.
  *
- * Import (top-right) adds a .txt; long-press a book for a 重命名/删除 menu.
+ * Import (top-right) adds a .txt; long-press a book for a 重命名/删除 menu
+ * （没有内置插画的书多一项「重新生成封面」：让电脑重画，画好自动换上）.
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -26,10 +27,12 @@ import type { FileGateway } from '../lib/import/importBook';
 import type { BookRecord, BookRepository } from '../lib/import/repository';
 import { chapterProgressPercent } from '../lib/reader/progress';
 import { perBookMs, formatDuration } from '../lib/stats/aggregate';
+import { getCoverArt } from '../lib/library/coverArt';
 import { sortByRecent } from '../lib/library/sort';
 import { selectHero } from '../lib/library/hero';
 import { formatRelativeTime } from '../lib/library/time';
 import type { LibraryLayout } from '../lib/settings/settings';
+import type { LibraryCoverActions } from '../lib/sync/deviceCovers';
 import { useSettings } from '../settings/SettingsContext';
 import { BookCover } from '../library/BookCover';
 import { RenameBookModal } from '../library/RenameBookModal';
@@ -38,6 +41,8 @@ import { stopCodexJob } from '../reader/codexJobs';
 interface LibraryScreenProps {
   repo: BookRepository;
   fs: FileGateway;
+  /** 自动封面的两个动作（重新生成 / 删书时清本地图）。不给就没有「重新生成封面」这一项。 */
+  covers?: LibraryCoverActions;
   onOpenBook: (bookId: string) => void;
   onOpenStats: () => void;
 }
@@ -86,7 +91,7 @@ function progressLabel(item: BookListItem): string {
   return `已读 ${item.progressPercent}%`;
 }
 
-export function LibraryScreen({ repo, fs, onOpenBook, onOpenStats }: LibraryScreenProps) {
+export function LibraryScreen({ repo, fs, covers, onOpenBook, onOpenStats }: LibraryScreenProps) {
   const { settings, update } = useSettings();
   const layout = settings.libraryLayout;
 
@@ -111,7 +116,27 @@ export function LibraryScreen({ repo, fs, onOpenBook, onOpenStats }: LibraryScre
 
   const handleBookMenu = useCallback(
     (book: BookRecord) => {
+      // 有内置插画的书用不着重画（电脑也不会给它画）
+      const canRegenerate = covers !== undefined && getCoverArt(book.title) === null;
       Alert.alert(book.title, undefined, [
+        ...(canRegenerate
+          ? [
+              {
+                text: '重新生成封面',
+                onPress: async () => {
+                  let outcome: Awaited<ReturnType<LibraryCoverActions['regenerate']>> = 'failed';
+                  try {
+                    outcome = await covers.regenerate(book.id);
+                  } catch {
+                    outcome = 'failed';
+                  }
+                  if (outcome === 'ok') Alert.alert('已经让电脑重画了', '大约几分钟，画好会自动换上。');
+                  else if (outcome === 'rate-limited') Alert.alert('刚重画过', '同一本书一小时只能重画一次，晚点再试。');
+                  else Alert.alert('没连上电脑', '电脑上的写作服务没开，或者现在连不到它。');
+                },
+              },
+            ]
+          : []),
         { text: '重命名', onPress: () => setRenamingBook(book) },
         {
           text: '删除',
@@ -119,13 +144,15 @@ export function LibraryScreen({ repo, fs, onOpenBook, onOpenStats }: LibraryScre
           onPress: async () => {
             stopCodexJob(book.id); // 这本书要删了：还在跑的整理先停下
             await repo.deleteBook(book.id);
+            // 这本书下载的封面一起删（删不掉不影响删书）
+            await covers?.remove(book.id).catch(() => undefined);
             await reload();
           },
         },
         { text: '取消', style: 'cancel' },
       ]);
     },
-    [repo, reload],
+    [repo, reload, covers],
   );
 
   const handleRenameSave = useCallback(
@@ -173,6 +200,7 @@ export function LibraryScreen({ repo, fs, onOpenBook, onOpenStats }: LibraryScre
         >
           <BookCover
             title={item.book.title}
+            bookId={item.book.id}
             width={44}
             radius={6}
             placeholderPadding={6}
@@ -209,6 +237,7 @@ export function LibraryScreen({ repo, fs, onOpenBook, onOpenStats }: LibraryScre
         >
           <BookCover
             title={item.book.title}
+            bookId={item.book.id}
             width={50}
             radius={7}
             placeholderPadding={7}
@@ -246,6 +275,7 @@ export function LibraryScreen({ repo, fs, onOpenBook, onOpenStats }: LibraryScre
           >
             <BookCover
               title={hero.book.title}
+              bookId={hero.book.id}
               width={72}
               radius={8}
               placeholderPadding={8}
