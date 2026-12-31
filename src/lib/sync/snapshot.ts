@@ -16,6 +16,7 @@
 import type { AiConfig } from '../ai/config';
 import type { ChatStore, ChatTurn } from '../ai/chatThread';
 import type { BookRecord, BookRepository, Bookmark, ReadingSession, SummaryRecord } from '../import/repository';
+import { getCoverArt } from '../library/coverArt';
 import type { Dossier } from '../roleplay/dossier';
 import type { ReadPos } from '../roleplay/position';
 import type { RoleplayStore } from '../roleplay/store';
@@ -47,6 +48,8 @@ export interface SnapshotSources {
   app: SnapshotAppInfo;
   /** 每本书有多少章：导入之后不会变，记下来就不用每次把几千行章节目录读一遍。 */
   chapterCountCache?: Map<string, number>;
+  /** 手机本地已经下载的封面版本号（书 id → 版本）。不给就都当没有。 */
+  localCoverVersions?: () => Promise<ReadonlyMap<string, number>>;
 }
 
 export interface SnapshotAiConfig extends Omit<AiConfig, 'apiKey'> {
@@ -81,6 +84,10 @@ export interface SnapshotBook {
   /** 书库里没有作者这一栏，一直是 null（不硬猜）。 */
   author: string | null;
   chapterCount: number | null;
+  /** 书名对不对得上内置插画（coverArt.ts）。电脑只给明确是 false 的书排队画封面。 */
+  hasBuiltinCover: boolean;
+  /** 手机本地已下载的封面版本号；没有就是 null。 */
+  coverVersion: number | null;
   meta: Omit<BookRecord, 'id' | 'title'>;
   /** 眼下读到哪。blockIndex = 章内段落序号。 */
   progress: { chapterIndex: number; blockIndex: number; updatedAt: number } | null;
@@ -244,6 +251,10 @@ export async function buildSnapshot(sources: SnapshotSources, now: number = Date
     else sessionsByBook.set(s.bookId, [s]);
   }
 
+  const coverVersions = await safe<ReadonlyMap<string, number>>('covers', new Map(), async () =>
+    sources.localCoverVersions ? sources.localCoverVersions() : new Map<string, number>(),
+  );
+
   const books: SnapshotBook[] = [];
   // 一本一本来：书不多，逐本读不会一下子把几十个文件同时打开
   for (const b of bookRecords) {
@@ -278,6 +289,8 @@ export async function buildSnapshot(sources: SnapshotSources, now: number = Date
       title,
       author: null,
       chapterCount,
+      hasBuiltinCover: getCoverArt(title) !== null,
+      coverVersion: coverVersions.get(id) ?? null,
       meta,
       progress: progress
         ? { chapterIndex: progress.chapterIndex, blockIndex: progress.charOffset, updatedAt: progress.updatedAt }

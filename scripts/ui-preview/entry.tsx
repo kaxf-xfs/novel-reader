@@ -10,6 +10,7 @@ import { EMPTY_PACE, recordAdvance } from '../../src/lib/atlas/pace';
 import { savePace } from '../../src/lib/atlas/paceStore';
 import type { AtlasChapter } from '../../src/lib/atlas/sections';
 import { InMemoryBookRepository, type Bookmark } from '../../src/lib/import/repository';
+import { createLocalCoverStore, installLocalCovers } from '../../src/lib/library/localCovers';
 import type { ThemeId } from '../../src/lib/settings/settings';
 import { InMemorySettingsGateway } from '../../src/lib/settings/store';
 import { computeReaderStyles } from '../../src/lib/settings/styles';
@@ -28,6 +29,8 @@ import type { AiChat } from '../../src/reader/useAiChat';
 import type { ChatTurn } from '../../src/lib/ai/chatThread';
 import { SettingsProvider, useSettings } from '../../src/settings/SettingsContext';
 import { FakeFileGateway, seedReader } from '../../src/test-utils/fakes';
+// @ts-expect-error 预览打包时图片内联成 data URL（见 build.mjs 的 loader）
+import previewLocalCover from '../../assets/covers/wanming.jpg';
 import { RoleplayScene } from './roleplayScenes';
 
 (globalThis as unknown as { Buffer: typeof Buffer }).Buffer = Buffer;
@@ -295,7 +298,7 @@ function SettingsScene() {
 const OFF = { typesetLayout: false, typesetDialogue: false, typesetCleanup: false };
 
 // ── 书架：九本有定稿封面的书 + 一本没有封面的（看占位还在） ───────────────
-const SHELF: Array<{ title: string; read?: number }> = [
+const DEFAULT_SHELF: Array<{ title: string; read?: number }> = [
   { title: '春秋风华录', read: 1 },
   { title: '如影逐形' },
   { title: '昊天传' },
@@ -308,11 +311,38 @@ const SHELF: Array<{ title: string; read?: number }> = [
   { title: '风月大陆' },
 ];
 
-function LibraryScene() {
+/**
+ * 「电脑自动画的封面」那一档：三本没有内置插画的书（一本在读、一本书名很长），本地各有一张图。
+ * 真的图上没有字；预览里没有那样的图，拿一张定稿插画顶替——只看书名叠字的位置、大小、压底。
+ */
+const LOCAL_SHELF: Array<{ title: string; read?: number }> = [
+  { title: '长夜行', read: 2 },
+  { title: '重生之我在大明当首辅（精校全本）' },
+  { title: '雪中' },
+  { title: '春秋风华录', read: 1 },
+  { title: '还没封面的新书' },
+];
+
+function installPreviewCovers(count: number): void {
+  const names = Array.from({ length: count }, (_, i) => `shelf-${i}-v1.jpg`);
+  const store = createLocalCoverStore({
+    list: async () => names,
+    uri: () => previewLocalCover as unknown as string,
+    download: async () => 0,
+    canDecode: async () => false,
+    rename: async () => {},
+    remove: async () => {},
+  });
+  installLocalCovers(store);
+}
+
+function LibraryScene({ local = false }: { local?: boolean }) {
   const [deps, setDeps] = useState<{ repo: InMemoryBookRepository; fs: FakeFileGateway } | null>(null);
   useEffect(() => {
     const repo = new InMemoryBookRepository();
     const fs = new FakeFileGateway();
+    const SHELF = local ? LOCAL_SHELF : DEFAULT_SHELF;
+    if (local) installPreviewCovers(3);
     (async () => {
       for (let i = 0; i < SHELF.length; i++) {
         const b = SHELF[i];
@@ -326,13 +356,13 @@ function LibraryScene() {
             { title: '第四章 归途', body: '示例正文。' },
           ],
           progressChapterIndex: b.read,
-          lastReadAt: b.read != null ? NOW : undefined,
+          lastReadAt: b.read != null ? NOW - i * 1000 : undefined,
           importedAt: NOW - i * 60_000,
         });
       }
       setDeps({ repo, fs });
     })();
-  }, []);
+  }, [local]);
   if (!deps) return null;
   return <LibraryScreen repo={deps.repo} fs={deps.fs} onOpenBook={() => {}} onOpenStats={() => {}} />;
 }
@@ -454,7 +484,7 @@ function App() {
     case 'aisync':
       return <Provider theme={theme}><AiSyncScene variant={arg} /></Provider>;
     case 'library':
-      return <Provider theme={theme} extra={arg === 'cards' ? { libraryLayout: 'cards' } : undefined}><LibraryScene /></Provider>;
+      return <Provider theme={theme} extra={arg === 'cards' || arg === 'localcards' ? { libraryLayout: 'cards' } : undefined}><LibraryScene local={arg === 'local' || arg === 'localcards'} /></Provider>;
     default:
       // 「入戏」的场景（rp* / readerbar）在 roleplayScenes.tsx
       return <Provider theme={theme}><RoleplayScene scene={scene} arg={arg} /></Provider>;
